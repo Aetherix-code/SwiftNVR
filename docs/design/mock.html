@@ -1,0 +1,1204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SwiftNVR — UI design mock</title>
+<style>
+:root{
+  --bg:#05060a; --window:#0b0e14; --panel:#11151d; --card:#141922; --card2:#1a2130;
+  --line:rgba(255,255,255,.07); --line2:rgba(255,255,255,.12);
+  --tx:#f2f5f9; --tx2:#9aa4b2; --tx3:#687384;
+  --blue:#0a84ff; --blue2:#4da3ff; --red:#ff453a; --green:#32d74b; --amber:#ff9f0a; --lime:#b9f24c; --purple:#bf5af2;
+  --mono: ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+  --r:14px; --rs:10px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif;
+  font-size:13px;color:var(--tx);background:var(--bg);-webkit-font-smoothing:antialiased;
+  overflow:hidden;user-select:none;
+}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+svg.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+svg.ic.fill{fill:currentColor;stroke:none}
+svg.ic.sm{width:13px;height:13px}
+
+/* ---------- stage & window ---------- */
+.stage{position:fixed;inset:0;display:grid;place-items:center;overflow:hidden;
+  background:
+    radial-gradient(1100px 700px at 12% -10%, #17233f 0%, transparent 60%),
+    radial-gradient(900px 700px at 105% 110%, #1d1933 0%, transparent 55%),
+    #05060a;}
+.frame{position:absolute;left:50%;top:50%;width:1472px;height:952px;padding:16px;transform:translate(-50%,-50%) scale(var(--s,1));transform-origin:center center}
+.window{width:100%;height:100%;display:flex;overflow:hidden;
+  background:var(--window);border-radius:16px;border:1px solid rgba(255,255,255,.09);
+  box-shadow:0 40px 120px rgba(0,0,0,.65), 0 0 0 .5px rgba(0,0,0,.7);position:relative}
+.window.ob-mode .sidebar{display:none}
+
+/* ---------- sidebar ---------- */
+.sidebar{width:232px;flex:none;display:flex;flex-direction:column;padding:14px 12px 12px;gap:2px;
+  background:linear-gradient(180deg,rgba(22,27,38,.96),rgba(13,17,25,.96));
+  border-right:1px solid var(--line)}
+.lights{display:flex;gap:8px;padding:2px 4px 14px}
+.lights i{width:12px;height:12px;border-radius:50%;display:block}
+.lights .r{background:#ff5f57}.lights .y{background:#febc2e}.lights .g{background:#28c840}
+.brand{display:flex;align-items:center;gap:8px;padding:0 4px 14px}
+.brand .logo{width:24px;height:24px;flex:none;display:block}
+.brand-name{font-size:14px;font-weight:650;letter-spacing:.01em}
+.brand-ver{font-size:10.5px;color:var(--tx3);background:rgba(255,255,255,.06);padding:1px 6px;border-radius:99px;margin-left:auto}
+.nav{display:flex;flex-direction:column;gap:1px}
+.nav-item{display:flex;align-items:center;gap:10px;width:100%;padding:7px 9px;border-radius:8px;
+  color:var(--tx2);font-size:13px;font-weight:500;text-align:left;transition:background .12s,color .12s}
+.nav-item:hover{background:rgba(255,255,255,.05);color:var(--tx)}
+.nav-item.active{background:rgba(255,255,255,.085);color:var(--tx);box-shadow:inset 0 0 0 1px rgba(255,255,255,.04)}
+.nav-item.active svg.ic{color:var(--blue2)}
+.nav-item .count{margin-left:auto;font-size:11px;font-weight:600;color:#cfe4ff;background:rgba(10,132,255,.32);padding:1px 6px;border-radius:99px}
+.sec{display:flex;justify-content:space-between;padding:16px 9px 6px;font-size:10.5px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--tx3)}
+.cams{display:flex;flex-direction:column;gap:1px}
+.cam{display:flex;align-items:center;gap:9px;padding:4px 8px 4px 6px;border-radius:8px;width:100%;text-align:left;color:var(--tx2);font-size:12.5px;font-weight:500}
+.cam:hover{background:rgba(255,255,255,.05);color:var(--tx)}
+.cam.active{background:rgba(255,255,255,.085);color:var(--tx)}
+.cam .cthumb{width:30px;height:20px;border-radius:5px;overflow:hidden;flex:none;position:relative;background:#000}
+.cam .cthumb .feed{position:absolute;inset:0}
+.cam .cname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cam .sdot{width:6px;height:6px;border-radius:50%;background:var(--tx3);flex:none}
+.cam .sdot.rec{background:var(--red)}
+.add-cam{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:8px;color:var(--tx3);font-size:12.5px;font-weight:500;width:100%;text-align:left}
+.add-cam:hover{background:rgba(255,255,255,.04);color:var(--tx2)}
+.spacer{flex:1;min-height:8px}
+.sys{background:rgba(255,255,255,.035);border:1px solid var(--line);border-radius:12px;padding:10px 11px;margin-bottom:8px;display:flex;flex-direction:column;gap:6px}
+.sys-row{display:flex;justify-content:space-between;align-items:center;font-size:11.5px}
+.sys-k{color:var(--tx3)}.sys-v{color:var(--tx2);font-weight:550;display:inline-flex;align-items:center;gap:5px}
+.sys-v.ok{color:#b9e8c2}
+.sys-bar{height:4px;border-radius:4px;background:rgba(255,255,255,.07);overflow:hidden}
+.sys-bar i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,#2f7dff,#4da3ff)}
+.sys-bar i.amber{background:linear-gradient(90deg,#c77b12,#ffb340)}
+.dot{width:6px;height:6px;border-radius:50%;display:inline-block;background:var(--tx3)}
+.dot.green{background:var(--green)}
+.dot.red{background:var(--red)}
+
+/* ---------- main / screens ---------- */
+.main{flex:1;min-width:0;display:flex;flex-direction:column;position:relative;overflow:hidden;
+  background:radial-gradient(900px 480px at 88% -25%, rgba(10,132,255,.10), transparent 60%), var(--window)}
+.screen{display:none;flex-direction:column;height:100%;min-height:0;overflow:hidden}
+.screen.active{display:flex}
+.top{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 22px 14px;flex:none}
+h1{font-size:22px;font-weight:650;letter-spacing:-.02em;line-height:1.15}
+.sub{font-size:12px;color:var(--tx2);margin-top:3px;display:flex;align-items:center;gap:6px}
+.tools{display:flex;align-items:center;gap:8px}
+.btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;border-radius:8px;font-size:12.5px;font-weight:550;color:var(--tx);
+  background:rgba(255,255,255,.06);border:1px solid var(--line);white-space:nowrap}
+.btn:hover{background:rgba(255,255,255,.09)}
+.btn.primary{background:var(--blue);border-color:transparent;color:#fff;box-shadow:0 4px 16px rgba(10,132,255,.35)}
+.btn.primary:hover{background:#2492ff}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--tx2)}
+.btn.ghost:hover{background:rgba(255,255,255,.05);color:var(--tx)}
+.btn.icon{width:30px;padding:0;justify-content:center}
+.btn.sm{height:26px;padding:0 8px;font-size:12px;border-radius:7px}
+.btn.icon.sm{width:26px;padding:0}
+.link{color:var(--blue2);font-size:12px;font-weight:550}
+.seg{display:inline-flex;padding:2px;border-radius:9px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.04)}
+.seg button{height:24px;padding:0 9px;border-radius:7px;font-size:11.5px;font-weight:550;color:var(--tx2)}
+.seg button.on{background:rgba(255,255,255,.13);color:var(--tx);box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{height:28px;padding:0 11px;border-radius:99px;background:rgba(255,255,255,.05);border:1px solid var(--line);font-size:12px;font-weight:550;color:var(--tx2);display:inline-flex;align-items:center;gap:6px}
+.chip.on{background:rgba(10,132,255,.2);border-color:rgba(10,132,255,.5);color:#d6e9ff}
+.chip:hover{color:var(--tx)}
+
+/* ---------- feeds / scenes ---------- */
+.feed{position:relative;overflow:hidden;background:#04060a;isolation:isolate}
+.feed svg.scene{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:0}
+.feed::before{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;
+  background:radial-gradient(115% 90% at 50% 42%, transparent 52%, rgba(0,0,0,.5) 100%)}
+.feed::after{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;opacity:.055;mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='140' height='140'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .6 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")}
+.boxes{position:absolute;inset:0;z-index:4;pointer-events:none}
+.bbox{position:absolute;border:1.5px solid var(--lime);border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,.35)}
+.bbox span{position:absolute;top:-18px;left:-1.5px;background:var(--lime);color:#0b1402;font-size:9.5px;font-weight:700;letter-spacing:.01em;padding:1px 5px;border-radius:4px 4px 4px 0;white-space:nowrap}
+.bbox span.r{left:auto;right:-1.5px;border-radius:4px 4px 0 4px}
+.ov{position:absolute;z-index:5;display:flex;gap:6px;align-items:center}
+.ov.tl{top:9px;left:9px}.ov.tr{top:9px;right:9px}.ov.bl{bottom:8px;left:10px}.ov.br{bottom:8px;right:10px}
+.pill{display:inline-flex;align-items:center;gap:5px;height:21px;padding:0 7px;border-radius:7px;background:rgba(7,9,13,.62);border:1px solid rgba(255,255,255,.1);
+  backdrop-filter:blur(10px);font-size:10.5px;font-weight:600;color:#eef2f8;white-space:nowrap}
+.pill.live{font-family:var(--mono);font-size:9.5px;font-weight:500;color:#cfe0f6}
+.pill.rec{color:#fff}
+.rdot{width:6px;height:6px;border-radius:50%;background:var(--red);box-shadow:0 0 8px rgba(255,69,58,.8);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.ts{font-family:var(--mono);font-size:10px;color:rgba(255,255,255,.86);text-shadow:0 1px 3px rgba(0,0,0,.8);letter-spacing:.01em}
+
+/* ---------- live wall ---------- */
+.live-grid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);gap:12px;padding:0 22px 12px;overflow:hidden}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;display:flex;flex-direction:column;min-height:0;cursor:pointer;
+  box-shadow:0 12px 32px rgba(0,0,0,.28);transition:border-color .15s,transform .15s}
+.tile:hover{border-color:rgba(255,255,255,.18)}
+.tile .feed{flex:1;min-height:0}
+.tile .meta{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 12px;flex:none}
+.tname{font-size:13px;font-weight:620;letter-spacing:-.01em}
+.tsub{font-size:11.5px;color:var(--tx3);margin-top:1px}
+.tright{display:flex;gap:5px;align-items:center}
+.tag{font-size:10.5px;font-weight:600;padding:2px 7px;border-radius:99px;background:rgba(255,255,255,.06);color:var(--tx2);border:1px solid var(--line)}
+.tag.warn{background:rgba(255,159,10,.14);color:#ffc266;border-color:rgba(255,159,10,.3)}
+.tag.calm{background:rgba(255,255,255,.04);color:var(--tx3)}
+.strip{flex:none;margin:0 22px 16px;padding:11px 13px 12px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);display:flex;flex-direction:column;gap:9px}
+.strip-head{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:600;color:var(--tx)}
+.strip-row{display:flex;gap:10px}
+.mini{width:128px;flex:none;cursor:pointer}
+.mini .feed{width:100%;aspect-ratio:16/9;border-radius:8px;border:1px solid var(--line)}
+.mini .mcap{display:flex;flex-direction:column;margin-top:4px;line-height:1.25}
+.mini .mcap b{font-size:11.5px;font-weight:600}
+.mini .mcap span{font-size:10.5px;color:var(--tx3)}
+.mini .bbox span{display:none}
+
+/* ---------- camera page ---------- */
+.cam-title{display:flex;align-items:center;gap:10px}
+.cam-wrap{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 312px;gap:14px;padding:0 22px 18px}
+.cam-left{display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0}
+.hero{flex:1;min-height:0;border-radius:16px;border:1px solid var(--line);box-shadow:0 18px 50px rgba(0,0,0,.4)}
+.hero-ctl{position:absolute;left:0;right:0;bottom:0;z-index:6;display:flex;align-items:center;gap:10px;padding:30px 14px 12px;
+  background:linear-gradient(180deg,transparent,rgba(3,5,8,.78))}
+.hero-ctl .play{width:32px;height:32px;border-radius:50%;background:rgba(255,255,255,.16);backdrop-filter:blur(12px);display:inline-flex;align-items:center;justify-content:center;border:1px solid rgba(255,255,255,.18)}
+.hero-ctl .time{font-family:var(--mono);font-size:12px;font-weight:500}
+.hero-ctl .sp{flex:1}
+.tl-panel{flex:none;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:11px 13px 11px;display:flex;flex-direction:column;gap:9px}
+.tl-head{display:flex;align-items:center;gap:12px}
+.tl-date{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600}
+.legend{display:flex;gap:11px;font-size:11px;color:var(--tx3);margin-left:4px}
+.legend span{display:inline-flex;align-items:center;gap:5px}
+.lg{width:8px;height:8px;border-radius:2px;display:inline-block}
+.lg.person{background:var(--amber)}.lg.veh{background:var(--blue)}.lg.motion{background:rgba(160,180,210,.5)}
+.tl-head .tools{margin-left:auto}
+.track{height:46px;border-radius:8px;background:rgba(255,255,255,.028);border:1px solid rgba(255,255,255,.04);position:relative;overflow:hidden}
+.recbar{position:absolute;left:0;right:0;top:8px;height:10px;background:rgba(110,145,190,.17);border-radius:3px}
+.segm{position:absolute;height:10px;top:8px;border-radius:3px}
+.segm.person{background:var(--amber)}.segm.veh{background:var(--blue)}.segm.pet{background:var(--purple)}
+.tickm{position:absolute;height:6px;top:26px;border-radius:2px;background:rgba(160,180,210,.42)}
+.ph{position:absolute;top:0;bottom:0;width:1.5px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.35)}
+.ph::before{content:"";position:absolute;top:-4px;left:-3.5px;width:8px;height:8px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.ph span{position:absolute;top:5px;left:5px;font:600 9.5px var(--mono);background:#fff;color:#080a0e;padding:1px 4px;border-radius:4px}
+.ticks{display:flex;justify-content:space-between;font:500 10px var(--mono);color:var(--tx3);padding:0 2px;margin-top:-3px}
+.transport{display:flex;align-items:center;gap:9px;padding-top:2px}
+.transport .play{width:30px;height:30px;border-radius:50%;background:var(--blue);color:#fff;display:inline-flex;align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(10,132,255,.4)}
+.transport .time{font-family:var(--mono);font-size:12.5px;font-weight:500}
+.transport .sp{flex:1}
+.tx3{color:var(--tx3);font-size:11.5px}
+
+.rail{display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0}
+.rail-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:11px;display:flex;flex-direction:column;gap:6px;min-height:0}
+.rail-card.grow{flex:1;overflow:hidden}
+.rail-head{display:flex;justify-content:space-between;align-items:center;padding:1px 2px 5px;font-size:12px;font-weight:620}
+.rail-head span{color:var(--tx3);font-weight:500;font-size:11px}
+.ev-item{display:flex;align-items:center;gap:9px;padding:6px;border-radius:10px;width:100%;text-align:left}
+.ev-item:hover{background:rgba(255,255,255,.045)}
+.ev-item.on{background:rgba(255,255,255,.075);box-shadow:inset 0 0 0 1px rgba(255,255,255,.05)}
+.ev-thumb{width:58px;height:37px;border-radius:6px;overflow:hidden;flex:none;position:relative;background:#000}
+.ev-thumb .feed{position:absolute;inset:0}
+.ev-thumb .bbox span{display:none}
+.ev-txt{min-width:0;flex:1}
+.ev-t{display:block;font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev-m{display:block;font-size:11px;color:var(--tx3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev-r{font-family:var(--mono);font-size:10.5px;color:var(--tx3);flex:none}
+.qrow{display:flex;align-items:center;justify-content:space-between;padding:5px 2px;font-size:12.5px;color:var(--tx)}
+.qrow .k{display:flex;align-items:center;gap:8px;color:var(--tx2)}
+.sw{width:32px;height:19px;border-radius:99px;background:rgba(255,255,255,.14);position:relative;flex:none;transition:background .15s;border:0;padding:0}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 3px rgba(0,0,0,.4)}
+.sw.on{background:var(--green)}
+.sw.on::after{transform:translateX(13px)}
+.sw.blue.on{background:var(--blue)}
+
+/* ---------- inbox ---------- */
+.inbox-wrap{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 322px;gap:14px;padding:0 22px 18px}
+.ev-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;align-content:start;overflow:auto;padding-right:2px;min-height:0}
+.ev-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;cursor:pointer;transition:border-color .15s,box-shadow .15s;text-align:left}
+.ev-card:hover{border-color:rgba(255,255,255,.16)}
+.ev-card.sel{border-color:rgba(10,132,255,.85);box-shadow:0 0 0 1px rgba(10,132,255,.45), 0 12px 30px rgba(0,0,0,.3)}
+.ev-card .feed{aspect-ratio:16/9}
+.ev-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px}
+.ev-foot b{font-size:12.5px;font-weight:620;display:block}
+.ev-foot span{font-size:11px;color:var(--tx3)}
+.pill.amber{background:rgba(255,159,10,.9);color:#1c1000;border-color:transparent}
+.pill.blue{background:rgba(10,132,255,.9);color:#fff;border-color:transparent}
+.pill.check{width:20px;height:20px;padding:0;justify-content:center;border-radius:50%;background:rgba(7,9,13,.62)}
+.pill.check.on{background:var(--blue);color:#fff;border-color:transparent}
+.detail{display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0}
+.detail .feed{width:100%;aspect-ratio:16/9;border-radius:11px;border:1px solid var(--line)}
+.detail h3{font-size:14.5px;font-weight:650;letter-spacing:-.01em}
+.detail .meta-line{font-size:11.5px;color:var(--tx3);display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.summary{display:flex;gap:8px;padding:9px 10px;border-radius:10px;background:rgba(10,132,255,.09);border:1px solid rgba(10,132,255,.2);font-size:12px;line-height:1.45;color:#dbe8f8}
+.summary svg.ic{color:var(--blue2);margin-top:1px}
+.summary .by{display:block;margin-top:4px;font-size:10.5px;color:var(--tx3)}
+.detail .btnrow{display:flex;gap:7px;flex-wrap:wrap}
+.det-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.det-cell{background:rgba(255,255,255,.035);border:1px solid var(--line);border-radius:9px;padding:7px 9px}
+.det-cell span{display:block;font-size:10.5px;color:var(--tx3)}
+.det-cell b{font-size:12px;font-weight:600;display:block;margin-top:1px}
+
+/* ---------- history ---------- */
+.hist-wrap{flex:1;min-height:0;padding:0 22px 18px;display:flex;flex-direction:column;gap:10px;overflow:auto}
+.hist-card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.hist-legend{display:flex;gap:14px;align-items:center;font-size:11.5px;color:var(--tx3)}
+.hist-row{display:grid;grid-template-columns:158px 1fr;gap:14px;align-items:center;padding:9px 0;border-top:1px solid var(--line)}
+.hist-row:first-of-type{border-top:0}
+.hist-name{display:flex;align-items:center;gap:9px;min-width:0}
+.hist-name .cthumb{width:34px;height:22px;border-radius:5px;overflow:hidden;position:relative;flex:none;background:#000}
+.hist-name .cthumb .feed{position:absolute;inset:0}
+.hist-name b{display:block;font-size:12.5px;font-weight:600}
+.hist-name span{font-size:10.5px;color:var(--tx3)}
+.hist-track{height:32px;border-radius:7px;background:rgba(255,255,255,.028);border:1px solid rgba(255,255,255,.04);position:relative;overflow:hidden}
+.hist-track .recbar{top:11px;height:10px}
+.hist-track .segm{top:11px}
+.hist-track .ph::before{top:-5px}
+.hist-foot{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.hist-foot .card{padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.hist-foot b{font-family:var(--mono);font-size:17px;font-weight:600;letter-spacing:-.01em}
+.hist-foot span{font-size:11.5px;color:var(--tx3)}
+.hist-foot .lbl{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--tx3)}
+
+/* ---------- ask ---------- */
+.ask-wrap{flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;width:100%;max-width:820px;margin:0 auto;padding:0 22px 18px;overflow:auto}
+.bubble{max-width:78%;align-self:flex-end;background:rgba(10,132,255,.22);border:1px solid rgba(10,132,255,.38);border-radius:16px 16px 5px 16px;padding:9px 13px;font-size:13px;line-height:1.4}
+.answer{align-self:flex-start;max-width:92%;display:flex;gap:10px}
+.answer .ava{width:26px;height:26px;border-radius:8px;flex:none;background:linear-gradient(135deg,#2f6dff,#7a4dff);display:inline-flex;align-items:center;justify-content:center;color:#fff;margin-top:1px}
+.answer .body{background:var(--card);border:1px solid var(--line);border-radius:5px 16px 16px 16px;padding:11px 13px;display:flex;flex-direction:column;gap:9px;font-size:13px;line-height:1.45}
+.answer .ev-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.answer .ev-pair .mini{width:auto}
+.composer{flex:none;display:flex;align-items:center;gap:9px;height:44px;padding:0 8px 0 14px;border-radius:14px;background:var(--card);border:1px solid var(--line2);box-shadow:0 10px 30px rgba(0,0,0,.3);margin-top:auto}
+.composer input{flex:1;background:none;border:0;outline:0;color:var(--tx);font:inherit;font-size:13px;min-width:0}
+.composer input::placeholder{color:var(--tx3)}
+.composer .send{width:30px;height:30px;border-radius:9px;background:var(--blue);color:#fff;display:inline-flex;align-items:center;justify-content:center}
+.ask-note{text-align:center;font-size:11px;color:var(--tx3);display:flex;align-items:center;justify-content:center;gap:6px}
+.foot-hint{flex:none;padding:0 22px 16px;display:flex;justify-content:center}
+
+/* ---------- settings ---------- */
+.set-wrap{flex:1;min-height:0;display:grid;grid-template-columns:190px minmax(0,1fr);gap:16px;padding:0 22px 18px}
+.set-nav{display:flex;flex-direction:column;gap:2px}
+.set-nav button{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:8px;text-align:left;font-size:12.5px;font-weight:500;color:var(--tx2);width:100%}
+.set-nav button:hover{background:rgba(255,255,255,.05);color:var(--tx)}
+.set-nav button.on{background:rgba(255,255,255,.085);color:var(--tx)}
+.set-nav button.on svg.ic{color:var(--blue2)}
+.set-panel{display:none;flex-direction:column;gap:12px;overflow:auto;min-height:0;padding-right:2px}
+.set-panel.on{display:flex}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.card-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px}
+.card-title{font-size:13.5px;font-weight:650;letter-spacing:-.01em}
+.card-sub{font-size:11.5px;color:var(--tx3);margin-top:2px;line-height:1.4}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.accel{display:flex;align-items:center;gap:13px}
+.accel .ico{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#1c2942,#111725);border:1px solid rgba(120,170,255,.28);display:inline-flex;align-items:center;justify-content:center;color:#8fb8ff;flex:none}
+.accel .ico svg.ic{width:22px;height:22px}
+.accel b{font-size:14px;font-weight:650;display:block}
+.accel span{font-size:11.5px;color:var(--tx3)}
+.stats{display:flex;gap:22px;margin-left:auto;padding-right:4px}
+.stat span{display:block;font-size:10.5px;color:var(--tx3)}
+.stat b{font-family:var(--mono);font-size:13.5px;font-weight:600;color:var(--tx)}
+.kv{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid var(--line);font-size:12.5px}
+.kv:first-of-type{border-top:0}
+.kv .k{color:var(--tx2)}
+.kv .v{font-weight:550;text-align:right}
+.slider{height:4px;border-radius:4px;background:rgba(255,255,255,.1);position:relative;flex:1}
+.slider i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--blue)}
+.slider::after{content:"";position:absolute;top:50%;width:12px;height:12px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);box-shadow:0 1px 4px rgba(0,0,0,.5);left:var(--v,55%)}
+.sl-row{display:flex;align-items:center;gap:12px;padding:8px 0;font-size:12.5px}
+.sl-row .lbl{width:132px;color:var(--tx2);flex:none}
+.sl-row .val{font-family:var(--mono);font-size:11.5px;width:42px;text-align:right;color:var(--tx)}
+.zone-canvas{position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--line);aspect-ratio:16/9}
+.zone-svg{position:absolute;inset:0;z-index:4;width:100%;height:100%;pointer-events:none}
+.zone-tools{position:absolute;z-index:6;left:10px;top:10px;display:flex;gap:6px}
+.zone-item{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:9px;background:rgba(255,255,255,.035);border:1px solid var(--line);font-size:12px}
+.zone-item .swatch{width:10px;height:10px;border-radius:3px;flex:none}
+.zone-item b{font-weight:600}
+.zone-item span{color:var(--tx3);font-size:11px}
+.zone-item .sw{margin-left:auto}
+.cam-row{display:flex;align-items:center;gap:11px;padding:9px 4px;border-top:1px solid var(--line)}
+.cam-row:first-of-type{border-top:0}
+.cam-row .cthumb{width:60px;height:36px;border-radius:7px;overflow:hidden;position:relative;flex:none;background:#000}
+.cam-row .cthumb .feed{position:absolute;inset:0}
+.cam-row b{font-size:12.5px;font-weight:620;display:block}
+.cam-row .m{font-size:11px;color:var(--tx3);margin-top:1px}
+.cam-row .grow{flex:1;min-width:0}
+.code{font-family:var(--mono);font-size:30px;font-weight:600;letter-spacing:.14em;color:#eaf3ff}
+.pair-card{display:flex;gap:18px;align-items:center}
+.pair-card .qr{width:104px;height:104px;border-radius:12px;background:#fff;padding:8px;flex:none}
+.progress{height:6px;border-radius:6px;background:rgba(255,255,255,.08);overflow:hidden}
+.progress i{display:block;height:100%;border-radius:6px;background:linear-gradient(90deg,#2f7dff,#6db2ff)}
+.stepper{display:inline-flex;align-items:center;gap:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:rgba(255,255,255,.04)}
+.stepper button{width:26px;height:26px;font-weight:600;color:var(--tx2)}
+.stepper button:hover{background:rgba(255,255,255,.08);color:var(--tx)}
+.stepper span{min-width:34px;text-align:center;font-family:var(--mono);font-size:12px}
+
+/* ---------- onboarding ---------- */
+.ob{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;overflow:auto;padding:14px 28px 26px;position:relative;
+  background:radial-gradient(800px 500px at 50% -10%, rgba(10,132,255,.16), transparent 65%), var(--window)}
+.ob-top{width:100%;display:flex;align-items:center;justify-content:space-between}
+.ob-card{width:min(700px,100%);margin-top:26px;background:rgba(19,24,34,.78);border:1px solid var(--line2);border-radius:20px;padding:26px 28px 24px;
+  box-shadow:0 30px 90px rgba(0,0,0,.5);backdrop-filter:blur(20px);display:flex;flex-direction:column;gap:16px}
+.steps{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--tx3);font-weight:550}
+.step{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.step i{width:20px;height:20px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-style:normal;font-size:10.5px;font-weight:700;background:rgba(255,255,255,.07);color:var(--tx3);border:1px solid var(--line)}
+.step.done{color:var(--tx2)}.step.done i{background:rgba(10,132,255,.85);color:#fff;border-color:transparent}
+.step.now{color:var(--tx)}.step.now i{background:#fff;color:#0a0c10;border-color:transparent}
+.step-line{flex:1;height:1px;background:var(--line2);min-width:14px}
+.ob h2{font-size:24px;font-weight:680;letter-spacing:-.025em;line-height:1.15}
+.ob .lead{font-size:13px;color:var(--tx2);line-height:1.5;max-width:560px}
+.ob-storage{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--tx2);background:rgba(255,255,255,.035);border:1px solid var(--line);padding:7px 11px;border-radius:10px;align-self:flex-start}
+.ob-storage b{color:var(--tx);font-weight:600}
+.disc{display:flex;flex-direction:column;gap:7px}
+.disc-row{display:flex;align-items:center;gap:12px;padding:8px 12px 8px 9px;border-radius:12px;background:rgba(255,255,255,.032);border:1px solid var(--line)}
+.disc-row:hover{border-color:rgba(255,255,255,.16)}
+.disc-row .dthumb{width:62px;height:38px;border-radius:7px;overflow:hidden;position:relative;flex:none;background:#000}
+.disc-row .dthumb .feed{position:absolute;inset:0}
+.disc-row .dtxt{flex:1;min-width:0}
+.disc-row b{display:block;font-size:13px;font-weight:620}
+.disc-row .m{font-size:11.5px;color:var(--tx3);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.disc-row .tags{display:flex;gap:5px;flex:none}
+.disc-row .cb{width:21px;height:21px;border-radius:50%;border:1.5px solid rgba(255,255,255,.25);display:inline-flex;align-items:center;justify-content:center;flex:none;color:transparent;transition:all .12s}
+.disc-row.on .cb{background:var(--blue);border-color:transparent;color:#fff}
+.ob-foot{display:flex;align-items:center;gap:9px;margin-top:2px}
+.ob-foot .sp{flex:1}
+
+/* scrollbars */
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:rgba(255,255,255,.12);border-radius:99px;border:2px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-track{background:transparent}
+
+</style>
+</head>
+<body>
+
+<!-- ============ SVG sprite ============ -->
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="sil-person" viewBox="0 0 60 112">
+    <g fill="currentColor">
+      <circle cx="30" cy="12" r="9.5"/>
+      <path d="M19 110 L21 72 C17 66 15 56 16 42 C17 32 23 28 30 28 C37 28 43 32 44 42 C45 56 43 66 39 72 L41 110 L35 110 L32 68 L28 68 L25 110 Z"/>
+      <path d="M17 38 C12 46 11 58 12 68 L16 68 C16 58 17 48 20 42 Z"/>
+      <path d="M43 38 C48 46 49 58 48 68 L44 68 C44 58 43 48 40 42 Z"/>
+    </g>
+  </symbol>
+  <symbol id="sil-car" viewBox="0 0 244 92">
+    <path fill="currentColor" d="M4 62 C4 52 10 46 24 44 L58 40 L84 20 C91 15 100 13 112 13 L150 13 C163 13 172 16 181 23 L206 41 L226 45 C238 47 240 53 240 62 L240 68 C240 72 236 75 230 75 L204 75 A 26 26 0 0 0 152 75 L92 75 A 26 26 0 0 0 40 75 L14 75 C8 75 4 72 4 68 Z"/>
+    <path fill="rgba(150,180,215,.22)" d="M72 38 L92 23 C96 20 101 19 107 19 L118 19 L118 38 Z"/>
+    <path fill="rgba(150,180,215,.18)" d="M126 19 L150 19 C158 19 164 21 170 26 L187 38 L126 38 Z"/>
+    <circle cx="66" cy="75" r="17" fill="#04060a"/><circle cx="66" cy="75" r="7" fill="#2a3340"/>
+    <circle cx="178" cy="75" r="17" fill="#04060a"/><circle cx="178" cy="75" r="7" fill="#2a3340"/>
+  </symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 13.5l2.2-7.1A2.2 2.2 0 0 1 8.3 5h7.4a2.2 2.2 0 0 1 2.1 1.4L20 13.5v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path d="M4 13.5h4.2l1.4 2.4h4.8l1.4-2.4H20"/></symbol>
+  <symbol id="i-history" viewBox="0 0 24 24"><path d="M3.8 12a8.2 8.2 0 1 0 2.5-5.9"/><path d="M3.8 4.2v4.4h4.4"/><path d="M12 7.8v4.6l3 1.8"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M11 3.2l1.9 4.9 4.9 1.9-4.9 1.9L11 16.8l-1.9-4.9L4.2 10l4.9-1.9z"/><path d="M18.6 14.6l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></symbol>
+  <symbol id="i-pop" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-8 8M20 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-pip" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><rect x="12.5" y="12" width="6" height="4.5" rx="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 15V4M8 7.5L12 3.5l4 4M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.6 7.6 0 0 1 0 11"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2.2h6.9a2 2 0 0 1 2 2v6.8a2 2 0 0 1-2 2H5.5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3" y="6.5" width="12.5" height="11" rx="2.5"/><path d="M15.5 10.5l5.5-3v9l-5.5-3z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.6 2H4.4z"/><path d="M10 20.5a2.1 2.1 0 0 0 4 0"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3.5v3.5M14 3.5v3.5M10 17v3.5M14 17v3.5M3.5 10H7M3.5 14H7M17 10h3.5M17 14h3.5"/><rect x="10.2" y="10.2" width="3.6" height="3.6" rx="0.8" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 2.7v5.6c0 4.5-2.9 7.9-7 9.7-4.1-1.8-7-5.2-7-9.7V5.7z"/><path d="M8.8 12.2l2.2 2.2 4.2-4.4"/></symbol>
+  <symbol id="i-zone" viewBox="0 0 24 24"><path d="M4 8l7-4 9 5-2 10-9 1z"/><circle cx="9" cy="11" r="1.3" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="6.5" rx="7.5" ry="3"/><path d="M4.5 6.5v11c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-11"/><path d="M4.5 12c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="M11 12.5L20 3.5M16 7.5l3 3M13.5 10l2 2"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3.5 9.5a12.5 12.5 0 0 1 17 0M6.5 13a8.2 8.2 0 0 1 11 0M9.5 16.5a4 4 0 0 1 5 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 9h6v6H9z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+</svg>
+
+<div class="stage">
+<div class="frame">
+<div class="window" id="win">
+
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="sidebar">
+    <div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 24 24"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4da3ff"/><stop offset="1" stop-color="#2f55ff"/></linearGradient></defs><rect width="24" height="24" rx="6.5" fill="url(#lg)"/><circle cx="12" cy="12" r="5.3" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="12" r="1.7" fill="#fff"/><path d="M12 6.7l3.8 2.2" stroke="#fff" stroke-width="1.5" stroke-linecap="round" opacity=".75"/></svg>
+      <span class="brand-name">SwiftNVR</span>
+      <span class="brand-ver">macOS</span>
+    </div>
+    <nav class="nav">
+      <button class="nav-item active" data-screen="live"><svg class="ic"><use href="#i-grid"/></svg>Live</button>
+      <button class="nav-item" data-screen="inbox"><svg class="ic"><use href="#i-inbox"/></svg>Inbox<span class="count">3</span></button>
+      <button class="nav-item" data-screen="history"><svg class="ic"><use href="#i-history"/></svg>History</button>
+      <button class="nav-item" data-screen="ask"><svg class="ic fill"><use href="#i-sparkle"/></svg>Ask</button>
+    </nav>
+    <div class="sec"><span>Cameras</span><span>6</span></div>
+    <div class="cams" id="camList"></div>
+    <button class="add-cam" data-screen="onboarding"><svg class="ic"><use href="#i-plus"/></svg>Add camera</button>
+    <div class="spacer"></div>
+    <div class="sys">
+      <div class="sys-row"><span class="sys-k">Neural Engine</span><span class="sys-v ok">1.8 ms <span class="dot green"></span></span></div>
+      <div class="sys-bar"><i style="width:34%"></i></div>
+      <div class="sys-row"><span class="sys-k">Recordings</span><span class="sys-v">1.1 TB · 2.4 TB free</span></div>
+      <div class="sys-bar"><i class="amber" style="width:31%"></i></div>
+    </div>
+    <button class="nav-item" data-screen="settings"><svg class="ic"><use href="#i-sliders"/></svg>Settings</button>
+    <button class="nav-item" data-screen="onboarding" style="color:var(--tx3);font-size:12px"><svg class="ic"><use href="#i-shield"/></svg>First-run flow</button>
+  </aside>
+
+  <!-- ============ MAIN ============ -->
+  <main class="main">
+
+    <!-- ============ LIVE ============ -->
+    <section class="screen active" id="screen-live">
+      <header class="top">
+        <div><h1>Live</h1><p class="sub">6 cameras · All recording · 2 events in the last hour</p></div>
+        <div class="tools">
+          <div class="seg" id="layoutSeg"><button>2×2</button><button class="on">3×3</button><button>1</button></div>
+          <button class="btn"><svg class="ic"><use href="#i-shield"/></svg>Overlays</button>
+          <button class="btn primary" data-screen="onboarding"><svg class="ic"><use href="#i-plus"/></svg>Add Camera</button>
+        </div>
+      </header>
+      <div class="live-grid" id="liveGrid"></div>
+      <div class="strip">
+        <div class="strip-head"><span>Recent events</span><button class="link" data-screen="inbox">View all →</button></div>
+        <div class="strip-row" id="recentRow"></div>
+      </div>
+    </section>
+
+    <!-- ============ CAMERA ============ -->
+    <section class="screen" id="screen-camera">
+      <header class="top">
+        <div class="cam-title">
+          <button class="btn icon" data-screen="live"><svg class="ic"><use href="#i-chev-left"/></svg></button>
+          <div><h1 id="camName">Front Porch</h1><p class="sub"><span class="dot green"></span>Recording 24/7 · 2K main stream · ONVIF · Reolink RLC-810A</p></div>
+        </div>
+        <div class="tools">
+          <button class="btn"><svg class="ic"><use href="#i-pip"/></svg>PiP</button>
+          <button class="btn"><svg class="ic"><use href="#i-pop"/></svg>Pop out</button>
+          <button class="btn"><svg class="ic"><use href="#i-pause"/></svg>Pause</button>
+        </div>
+      </header>
+      <div class="cam-wrap">
+        <div class="cam-left">
+          <div class="feed hero" id="heroFeed" data-scene="porch" data-boxes='[{"l":58.4,"t":52.2,"w":9.6,"h":28,"label":"person 0.94"}]'>
+            <div class="ov tl"><span class="pill rec"><i class="rdot"></i>LIVE</span><span class="pill" id="heroTime">18:42:07</span></div>
+            <div class="ov tr"><span class="pill">H.265 · 2K</span><span class="pill">person · 0.94</span></div>
+            <div class="hero-ctl">
+              <button class="play"><svg class="ic fill"><use href="#i-play"/></svg></button>
+              <span class="time">18:42:07</span><span class="time tx3">/ 18:42:07</span>
+              <span class="sp"></span>
+              <button class="btn ghost sm"><svg class="ic"><use href="#i-volume"/></svg></button>
+              <span class="pill">AUTO</span>
+              <button class="btn ghost sm"><svg class="ic"><use href="#i-expand"/></svg></button>
+            </div>
+          </div>
+
+          <div class="tl-panel">
+            <div class="tl-head">
+              <div class="tl-date"><button class="btn icon sm"><svg class="ic"><use href="#i-chev-left"/></svg></button><span>Today, 12 Dec</span><button class="btn icon sm"><svg class="ic"><use href="#i-chev-right"/></svg></button></div>
+              <div class="legend"><span><i class="lg person"></i>People</span><span><i class="lg veh"></i>Vehicles</span><span><i class="lg motion"></i>Motion</span></div>
+              <div class="tools">
+                <div class="seg" data-seg><button>1h</button><button>6h</button><button class="on">24h</button></div>
+                <button class="btn sm"><svg class="ic"><use href="#i-export"/></svg>Export clip</button>
+              </div>
+            </div>
+            <div class="track" id="mainTrack"></div>
+            <div class="ticks"><span>00:00</span><span>03:00</span><span>06:00</span><span>09:00</span><span>12:00</span><span>15:00</span><span>18:00</span><span>21:00</span><span>24:00</span></div>
+            <div class="transport">
+              <button class="play"><svg class="ic fill"><use href="#i-play"/></svg></button>
+              <span class="time">18:42:07</span>
+              <span class="tx3">Playback · 1×</span>
+              <span class="sp"></span>
+              <div class="seg" data-seg><button class="on">1×</button><button>2×</button><button>4×</button></div>
+              <button class="btn sm primary" style="background:rgba(255,69,58,.18);border-color:rgba(255,69,58,.4);color:#ffb4ae;box-shadow:none"><i class="rdot"></i>Go live</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="rail">
+          <div class="rail-card grow">
+            <div class="rail-head">Events · Today <span>5 clips</span></div>
+            <div id="camEvents"></div>
+          </div>
+          <div class="rail-card">
+            <div class="rail-head">Camera <span>applies live</span></div>
+            <div class="qrow"><span class="k"><svg class="ic"><use href="#i-cam"/></svg>Record</span><button class="sw on" role="switch" aria-checked="true"></button></div>
+            <div class="qrow"><span class="k"><svg class="ic"><use href="#i-sparkle"/></svg>Detect</span><button class="sw blue on" role="switch" aria-checked="true"></button></div>
+            <div class="qrow"><span class="k"><svg class="ic"><use href="#i-bell"/></svg>Notify</span><button class="sw on" role="switch" aria-checked="true"></button></div>
+            <div class="qrow" style="padding-top:8px"><button class="btn sm" data-screen="settings" style="width:100%;justify-content:center"><svg class="ic"><use href="#i-zone"/></svg>Zones & Masks…</button></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============ INBOX ============ -->
+    <section class="screen" id="screen-inbox">
+      <header class="top">
+        <div><h1>Inbox</h1><p class="sub">3 unreviewed · Today, 12 Dec</p></div>
+        <div class="tools">
+          <div class="chips" id="inboxChips"><button class="chip on">All</button><button class="chip">People</button><button class="chip">Vehicles</button><button class="chip">Animals</button><button class="chip">Packages</button></div>
+        </div>
+      </header>
+      <div class="inbox-wrap">
+        <div class="ev-grid" id="evGrid"></div>
+        <aside class="rail-card detail" id="evDetail">
+          <div class="feed" id="detailFeed" data-scene="porch" data-boxes='[{"l":58.4,"t":52.2,"w":9.6,"h":28,"label":"person 0.94"}]'></div>
+          <div>
+            <h3 id="dTitle">Person at Front Porch</h3>
+            <div class="meta-line" id="dMeta">Today 18:42:07 · 14 s · Front Porch</div>
+          </div>
+          <div class="summary">
+            <svg class="ic fill"><use href="#i-sparkle"/></svg>
+            <div><span id="dSum">A person in a dark jacket walked up the porch steps, set down a small package, and left after 14 seconds.</span><span class="by">Generated on-device · Apple Foundation Models</span></div>
+          </div>
+          <div class="det-grid">
+            <div class="det-cell"><span>Detected</span><b id="dLabel">person 0.94</b></div>
+            <div class="det-cell"><span>Zone</span><b id="dZone">Front steps</b></div>
+          </div>
+          <div class="btnrow">
+            <button class="btn primary" style="flex:1;justify-content:center"><svg class="ic"><use href="#i-check"/></svg>Mark reviewed</button>
+            <button class="btn"><svg class="ic"><use href="#i-export"/></svg>Export</button>
+            <button class="btn icon"><svg class="ic"><use href="#i-more"/></svg></button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ============ HISTORY ============ -->
+    <section class="screen" id="screen-history">
+      <header class="top">
+        <div><h1>History</h1><p class="sub">All cameras · Today, 12 Dec</p></div>
+        <div class="tools">
+          <div class="hist-legend" style="margin-right:6px"><span><i class="lg" style="background:rgba(110,145,190,.6)"></i>Recording</span><span><i class="lg person"></i>People</span><span><i class="lg veh"></i>Vehicles</span></div>
+          <div class="seg" data-seg><button>Day</button><button class="on">Timeline</button></div>
+          <button class="btn"><svg class="ic"><use href="#i-export"/></svg>Export</button>
+        </div>
+      </header>
+      <div class="hist-wrap">
+        <div class="hist-card" id="histCard"></div>
+        <div class="hist-foot">
+          <div class="card"><span class="lbl">Recorded today</span><b>142.6 GB</b><span>6 cameras · stream copy, no re-encoding</span></div>
+          <div class="card"><span class="lbl">Storage</span><b>1.1 TB <span style="font:500 12px var(--tx3)">of 3.5 TB</span></b><div class="progress"><i style="width:31%"></i></div><span>Oldest recording kept: 30 days</span></div>
+          <div class="card"><span class="lbl">Review</span><b>14 events</b><span>3 unreviewed · 2 people after 18:00</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ ASK ============ -->
+    <section class="screen" id="screen-ask">
+      <header class="top">
+        <div><h1>Ask</h1><p class="sub">Questions about what your cameras saw · answered on-device</p></div>
+        <div class="tools"><span class="tag calm">Private · no cloud</span></div>
+      </header>
+      <div class="ask-wrap">
+        <div class="chips">
+          <button class="chip">Did anyone come to the front door after 6pm?</button>
+          <button class="chip">When was the last delivery?</button>
+          <button class="chip">Show every car in the driveway today</button>
+        </div>
+        <div class="bubble">Did anyone come to the front door after 6pm?</div>
+        <div class="answer">
+          <span class="ava"><svg class="ic fill"><use href="#i-sparkle"/></svg></span>
+          <div class="body">
+            <span>Yes — two people came to the <b>Front Porch</b> after 18:00. Both walked up, stayed under a minute, and left. Nothing else was detected at the door.</span>
+            <div class="ev-pair">
+              <div class="mini">
+                <div class="feed" data-scene="porch" data-boxes='[{"l":58.4,"t":52.2,"w":9.6,"h":28,"label":"person 0.94"}]'>
+                  <div class="ov tl"><span class="pill">18:42</span></div>
+                </div>
+                <div class="mcap"><b>Visitor with a package</b><span>18:42 · 14 s · person 0.94</span></div>
+              </div>
+              <div class="mini">
+                <div class="feed" data-scene="porch" data-boxes='[{"l":58.4,"t":52.2,"w":9.6,"h":28,"label":"person 0.90"}]'>
+                  <div class="ov tl"><span class="pill">19:10</span></div>
+                </div>
+                <div class="mcap"><b>Person at the door</b><span>19:10 · 8 s · person 0.90</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="foot-hint">
+        <div style="width:min(776px,100%)">
+          <div class="composer">
+            <svg class="ic" style="color:var(--blue2)"><use href="#i-sparkle"/></svg>
+            <input placeholder="Ask about anything your cameras saw…">
+            <button class="btn icon ghost"><svg class="ic"><use href="#i-mic"/></svg></button>
+            <button class="send"><svg class="ic"><use href="#i-arrow-up"/></svg></button>
+          </div>
+          <div class="ask-note" style="margin-top:8px"><svg class="ic" style="width:12px;height:12px"><use href="#i-lock"/></svg>Runs on-device with Apple Foundation Models · no data leaves this Mac</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ SETTINGS ============ -->
+    <section class="screen" id="screen-settings">
+      <header class="top">
+        <div><h1>Settings</h1><p class="sub">Everything is edited here and applied live — no config files</p></div>
+        <div class="tools"><button class="btn ghost">Export backup…</button></div>
+      </header>
+      <div class="set-wrap">
+        <nav class="set-nav" id="setNav">
+          <button data-panel="detection" class="on"><svg class="ic fill"><use href="#i-sparkle"/></svg>Detection</button>
+          <button data-panel="cameras"><svg class="ic"><use href="#i-cam"/></svg>Cameras</button>
+          <button data-panel="recording"><svg class="ic"><use href="#i-disk"/></svg>Recording &amp; Storage</button>
+          <button data-panel="zones"><svg class="ic"><use href="#i-zone"/></svg>Zones &amp; Masks</button>
+          <button data-panel="access"><svg class="ic"><use href="#i-key"/></svg>Access &amp; Pairing</button>
+        </nav>
+
+        <!-- Detection -->
+        <div class="set-panel on" id="panel-detection">
+          <div class="card">
+            <div class="accel">
+              <span class="ico"><svg class="ic"><use href="#i-chip"/></svg></span>
+              <div><b>Apple Neural Engine</b><span>Apple M2 · Core AI · 16-core ANE · GPU idle</span></div>
+              <div class="stats">
+                <div class="stat"><span>Inference</span><b>1.8 ms</b></div>
+                <div class="stat"><span>Throughput</span><b>12 / s</b></div>
+                <div class="stat"><span>Detector</span><b>YOLO26n</b></div>
+              </div>
+            </div>
+          </div>
+          <div class="two">
+            <div class="card">
+              <div class="card-head"><div><div class="card-title">Model</div><div class="card-sub">Runs on the Neural Engine, stays in memory</div></div><button class="btn sm">Change…</button></div>
+              <div class="kv"><span class="k">Detector</span><span class="v">YOLO26n · NMS-free</span></div>
+              <div class="kv"><span class="k">Precision</span><span class="v">FP16 · 640 px</span></div>
+              <div class="kv"><span class="k">Runtime</span><span class="v">Core AI</span></div>
+              <div class="kv" style="align-items:flex-start"><span class="k" style="padding-top:4px">Objects</span><span class="chips" style="justify-content:flex-end"><button class="chip on">Person</button><button class="chip on">Vehicle</button><button class="chip on">Animal</button><button class="chip on">Package</button><button class="chip on">License plate</button><button class="chip">Face</button></span></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><div><div class="card-title">Sensitivity</div><div class="card-sub">Defaults for every camera — override per camera below</div></div></div>
+              <div class="sl-row"><span class="lbl">Confidence</span><span class="slider" style="--v:58%"><i style="width:58%"></i></span><span class="val">0.55</span></div>
+              <div class="sl-row"><span class="lbl">Min object size</span><span class="slider" style="--v:30%"><i style="width:30%"></i></span><span class="val">0.3%</span></div>
+              <div class="sl-row"><span class="lbl">Detect only on motion</span><span class="sp" style="flex:1"></span><button class="sw blue on" role="switch" aria-checked="true"></button></div>
+              <div class="sl-row"><span class="lbl">Detection rate</span><span class="sp" style="flex:1"></span><div class="seg" data-seg><button>2 fps</button><button class="on">5 fps</button><button>10 fps</button></div></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div><div class="card-title">Per-camera overrides</div><div class="card-sub">Cameras inherit the defaults unless changed</div></div></div>
+            <div id="detCams"></div>
+          </div>
+        </div>
+
+        <!-- Cameras -->
+        <div class="set-panel" id="panel-cameras">
+          <div class="card">
+            <div class="card-head"><div><div class="card-title">Cameras</div><div class="card-sub">Discovered on your network or added by address · changes apply without restarting</div></div><button class="btn primary" data-screen="onboarding"><svg class="ic"><use href="#i-plus"/></svg>Add camera</button></div>
+            <div id="setCamRows"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div><div class="card-title">Front Porch · Streams</div><div class="card-sub">Reolink RLC-810A · 192.168.1.42 · ONVIF</div></div><button class="btn sm">Test stream</button></div>
+            <div class="kv"><span class="k">Main stream</span><span class="v">rtsp://…/h264Preview_01_main · 4K · H.265</span></div>
+            <div class="kv"><span class="k">Detection substream</span><span class="v">rtsp://…/h264Preview_01_sub · 640×360 · H.264</span></div>
+            <div class="kv"><span class="k">Recording</span><span class="v">Stream copy · no transcode</span></div>
+          </div>
+        </div>
+
+        <!-- Recording & storage -->
+        <div class="set-panel" id="panel-recording">
+          <div class="card">
+            <div class="card-head"><div><div class="card-title">Storage</div><div class="card-sub">Recordings live in a normal folder you can open in Finder</div></div><button class="btn sm"><svg class="ic"><use href="#i-folder"/></svg>Change…</button></div>
+            <div class="kv"><span class="k">Location</span><span class="v" style="font-family:var(--mono);font-size:11.5px">~/Movies/SwiftNVR</span></div>
+            <div style="display:flex;align-items:center;gap:10px;margin-top:4px"><div class="progress" style="flex:1"><i style="width:31%"></i></div><span class="tx3" style="white-space:nowrap;flex:none">1.1 TB of 3.5 TB</span></div>
+            <div class="kv" style="margin-top:6px"><span class="k">Keep recordings for</span><span class="stepper"><button>−</button><span>30</span><button>+</button></span></div>
+            <div class="kv"><span class="k">Keep events &amp; snapshots for</span><span class="stepper"><button>−</button><span>90</span><button>+</button></span></div>
+            <div class="kv"><span class="k">Overwrite oldest when full</span><button class="sw on" role="switch" aria-checked="true"></button></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div><div class="card-title">Recording per camera</div><div class="card-sub">Stream copy keeps CPU near zero — the media engine does the rest</div></div></div>
+            <div id="recRows"></div>
+          </div>
+        </div>
+
+        <!-- Zones & masks -->
+        <div class="set-panel" id="panel-zones">
+          <div class="two" style="grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)">
+            <div class="card" style="padding:10px">
+              <div class="zone-canvas">
+                <div class="feed" style="position:absolute;inset:0" data-scene="porch" data-boxes='[{"l":58.4,"t":52.2,"w":9.6,"h":28,"label":"person 0.94"}]'></div>
+                <div class="zone-tools"><button class="btn sm primary"><svg class="ic"><use href="#i-zone"/></svg>Draw zone</button><button class="btn sm">Draw mask</button><button class="btn sm">Select</button></div>
+                <svg class="zone-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+                  <polygon points="50.5,58 63,55 72,70 73,95 44,97 47,72" fill="rgba(10,132,255,.18)" stroke="#4da3ff" stroke-width=".4" stroke-dasharray="1.4 1" vector-effect="non-scaling-stroke"/>
+                  <text x="66" y="66" fill="#8cc4ff" font-size="3" font-weight="600" font-family="-apple-system,sans-serif">Front steps</text>
+                  <polygon points="0,78 12,72 20,92 6,100 0,100" fill="url(#hatch)" stroke="#ff6b61" stroke-width=".4" stroke-dasharray="1.2 .9" vector-effect="non-scaling-stroke"/>
+                  <defs><pattern id="hatch" width="2" height="2" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="2" stroke="#ff6b61" stroke-width=".5" opacity=".55"/></pattern></defs>
+                  <text x="3" y="71" fill="#ff9a92" font-size="2.6" font-weight="600" font-family="-apple-system,sans-serif">Mask · bushes</text>
+                </svg>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px">
+              <div class="card">
+                <div class="card-head" style="margin-bottom:8px"><div><div class="card-title">Zones</div><div class="card-sub">Events only count when an object is inside</div></div><button class="btn sm icon"><svg class="ic"><use href="#i-plus"/></svg></button></div>
+                <div style="display:flex;flex-direction:column;gap:7px">
+                  <div class="zone-item"><i class="swatch" style="background:#4da3ff"></i><div><b>Front steps</b><br><span>Person · Package · Animal</span></div><button class="sw blue on" role="switch" aria-checked="true"></button></div>
+                  <div class="zone-item"><i class="swatch" style="background:#32d74b"></i><div><b>Driveway</b><br><span>Vehicle · Person</span></div><button class="sw blue on" role="switch" aria-checked="true"></button></div>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-head" style="margin-bottom:8px"><div><div class="card-title">Masks</div><div class="card-sub">Ignored areas — motion here never triggers</div></div></div>
+                <div class="zone-item"><i class="swatch" style="background:#ff6b61"></i><div><b>Bushes</b><br><span>Motion mask</span></div><button class="sw on" role="switch" aria-checked="true"></button></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Access -->
+        <div class="set-panel" id="panel-access">
+          <div class="card">
+            <div class="card-head"><div><div class="card-title">Pair a device</div><div class="card-sub">Enter this code on another Mac, iPhone, or Home Assistant — it expires in 4:31</div></div></div>
+            <div class="pair-card">
+              <svg class="qr" viewBox="0 0 21 21" shape-rendering="crispEdges"><rect width="21" height="21" fill="#fff"/><path fill="#0b0e14" d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2zM9 1h2v2H9zM9 4h1v2H9zM11 3h2v1h-2zM8 8h2v2H8zM11 8h1v1h-1zM13 9h2v1h-2zM16 9h1v2h-1zM19 8h2v2h-2zM9 11h2v1H9zM12 11h1v2h-1zM14 12h2v2h-2zM17 12h1v1h-1zM19 11h1v3h-1zM9 13h1v1H9zM9 16h2v2H9zM12 15h1v2h-1zM14 15h2v1h-2zM17 15h2v2h-2zM20 16h1v2h-1zM11 18h2v1h-2zM14 18h1v3h-1zM16 19h2v2h-2zM19 19h2v2h-2z"/></svg>
+              <div>
+                <div class="code">K7QM-42</div>
+                <div class="tx3" style="margin-top:6px;line-height:1.45">“SwiftNVR” will appear on <b style="color:var(--tx2);font-weight:600">Jerry’s iPhone</b> or in Home Assistant → Add integration → SwiftNVR.</div>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div><div class="card-title">Paired devices</div><div class="card-sub">Scoped tokens — revoke any time</div></div></div>
+            <div class="kv"><span class="k"><b style="color:var(--tx);font-weight:600">Jerry’s iPhone</b><br><span style="font-size:11px;color:var(--tx3)">Viewer · last seen 2 min ago</span></span><button class="btn sm">Revoke</button></div>
+            <div class="kv"><span class="k"><b style="color:var(--tx);font-weight:600">Home Assistant</b><br><span style="font-size:11px;color:var(--tx3)">Integration · created 3 days ago</span></span><button class="btn sm">Revoke</button></div>
+            <div class="kv"><span class="k">Require Touch ID to change settings</span><button class="sw blue on" role="switch" aria-checked="true"></button></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ ONBOARDING ============ -->
+    <section class="screen" id="screen-onboarding">
+      <div class="ob">
+        <div class="ob-top">
+          <div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+          <button class="btn ghost sm" data-screen="live">Skip setup</button>
+        </div>
+        <div class="ob-card">
+          <div class="steps">
+            <span class="step done"><i><svg class="ic" style="width:11px;height:11px"><use href="#i-check"/></svg></i>Storage</span>
+            <span class="step-line"></span>
+            <span class="step now"><i>2</i>Cameras</span>
+            <span class="step-line"></span>
+            <span class="step"><i>3</i>AI</span>
+            <span class="step-line"></span>
+            <span class="step"><i>4</i>Ready</span>
+          </div>
+          <div>
+            <h2>We found 6 cameras on your network</h2>
+            <p class="lead" style="margin-top:6px">Pick the ones SwiftNVR should watch. Streams, substreams and detection are set up for you — you can change anything later.</p>
+          </div>
+          <div class="ob-storage"><svg class="ic"><use href="#i-folder"/></svg>Recordings will be saved to <b>~/Movies/SwiftNVR</b> <span class="tx3">· 2.4 TB free</span></div>
+          <div class="disc" id="discList"></div>
+          <div class="ob-foot">
+            <button class="btn ghost sm">Add manually…</button>
+            <span class="sp"></span>
+            <span class="tx3" id="selCount" style="margin-right:4px">5 selected</span>
+            <button class="btn primary" data-screen="live" id="obNext" style="height:34px;padding:0 16px">Add 5 cameras</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+</div>
+</div>
+
+<script>
+/* fit the 1440×920 design into whatever pane the browser gives us */
+function fit(){
+  const s = Math.min(innerWidth/1472, innerHeight/952);
+  document.documentElement.style.setProperty('--s', s.toFixed(4));
+}
+addEventListener('resize', fit); fit();
+/* ================= scenes ================= */
+const SCENES = {
+  porch: () => `
+<svg class="scene" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <defs>
+  <linearGradient id="pSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#141d36"/><stop offset=".5" stop-color="#343a60"/><stop offset=".78" stop-color="#8e5b57"/><stop offset="1" stop-color="#c68a63"/></linearGradient>
+  <radialGradient id="pGlow"><stop offset="0" stop-color="#ffd9a0" stop-opacity=".95"/><stop offset=".4" stop-color="#ff9d4d" stop-opacity=".35"/><stop offset="1" stop-color="#ff9d4d" stop-opacity="0"/></radialGradient>
+  <linearGradient id="pDoor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffc27a"/><stop offset="1" stop-color="#8f4c24"/></linearGradient>
+  <linearGradient id="pGround" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#121a22"/><stop offset="1" stop-color="#070a0e"/></linearGradient>
+ </defs>
+ <rect width="640" height="360" fill="url(#pSky)"/>
+ <path d="M0 196 C40 164 76 180 108 168 C146 152 172 178 210 166 C246 156 270 172 306 164 L306 250 L0 250 Z" fill="#0b1320"/>
+ <rect y="218" width="640" height="142" fill="url(#pGround)"/>
+ <path d="M320 360 L356 246 L478 246 L532 360 Z" fill="#1b232b"/>
+ <rect x="372" y="30" width="268" height="230" fill="#241f1c"/>
+ <path d="M322 44 L660 16 L660 42 L328 64 Z" fill="#110e0c"/>
+ <g stroke="#000" stroke-opacity=".22"><line x1="372" y1="74" x2="640" y2="74"/><line x1="372" y1="100" x2="640" y2="100"/><line x1="372" y1="126" x2="640" y2="126"/><line x1="372" y1="152" x2="640" y2="152"/></g>
+ <rect x="350" y="64" width="9" height="158" fill="#191512"/>
+ <rect x="506" y="96" width="68" height="78" rx="2" fill="#0d1523" stroke="#3a2f27" stroke-width="4"/>
+ <line x1="540" y1="96" x2="540" y2="174" stroke="#3a2f27" stroke-width="3"/><line x1="506" y1="134" x2="574" y2="134" stroke="#3a2f27" stroke-width="3"/>
+ <rect x="404" y="120" width="66" height="134" fill="#0d0906"/>
+ <rect x="410" y="126" width="54" height="128" fill="url(#pDoor)"/>
+ <rect x="408" y="122" width="58" height="132" fill="none" stroke="#130e0a" stroke-width="5"/>
+ <circle cx="452" cy="196" r="3" fill="#3a2412"/>
+ <circle cx="398" cy="100" r="13" fill="#ffe3b5"/>
+ <circle cx="398" cy="100" r="20" fill="url(#pGlow)" opacity=".85"/>
+ <circle cx="436" cy="198" r="130" fill="url(#pGlow)" opacity=".5"/>
+ <rect x="392" y="250" width="98" height="8" fill="#2b2622"/><rect x="384" y="258" width="114" height="8" fill="#221e1b"/><rect x="376" y="266" width="130" height="8" fill="#191614"/>
+ <path d="M576 300 C568 268 584 250 592 242 C594 262 606 274 602 300 Z" fill="#0b1310"/><rect x="580" y="296" width="26" height="18" fill="#1a1613"/>
+ <use href="#sil-person" x="380" y="196" width="48" height="92" style="color:#06080b"/>
+</svg>`,
+  driveway: () => `
+<svg class="scene" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <defs>
+  <linearGradient id="dSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d2c44"/><stop offset=".6" stop-color="#4f6887"/><stop offset="1" stop-color="#93a5bc"/></linearGradient>
+  <linearGradient id="dDrive" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#39424f"/><stop offset="1" stop-color="#20262f"/></linearGradient>
+  <linearGradient id="dRoof" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#161c26"/><stop offset="1" stop-color="#0c1017"/></linearGradient>
+ </defs>
+ <rect width="640" height="360" fill="url(#dSky)"/>
+ <path d="M0 180 C60 150 100 168 150 156 C210 142 250 160 300 150 L300 240 L0 240 Z" fill="#101a28"/>
+ <rect y="206" width="640" height="154" fill="#1a232c"/>
+ <rect x="40" y="96" width="238" height="150" fill="#1f2a38"/>
+ <path d="M22 102 L158 44 L300 102 L288 110 L158 58 L36 110 Z" fill="url(#dRoof)"/>
+ <rect x="118" y="150" width="112" height="96" fill="#2c3747"/>
+ <g stroke="#1a2230" stroke-width="2"><line x1="118" y1="170" x2="230" y2="170"/><line x1="118" y1="190" x2="230" y2="190"/><line x1="118" y1="210" x2="230" y2="210"/><line x1="118" y1="230" x2="230" y2="230"/></g>
+ <rect x="66" y="128" width="34" height="40" fill="#0e1725" stroke="#31405a" stroke-width="2"/>
+ <path d="M112 246 L236 246 L640 360 L200 360 Z" fill="url(#dDrive)"/>
+ <g stroke="#fff" stroke-opacity=".05" stroke-width="2"><line x1="260" y1="260" x2="520" y2="360"/><line x1="300" y1="254" x2="640" y2="330"/></g>
+ <path d="M0 250 C26 228 58 232 72 248 C92 234 118 240 126 256 L126 300 L0 300 Z" fill="#0c151c"/>
+ <use href="#sil-car" x="356" y="196" width="244" height="92" style="color:#0b1017"/>
+ <use href="#sil-person" x="300" y="190" width="46" height="88" style="color:#0b1017"/>
+ <circle cx="612" cy="136" r="90" fill="#ffd9a0" opacity=".10"/>
+</svg>`,
+  yard: () => `
+<svg class="scene" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <defs>
+  <linearGradient id="yBg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2a23"/><stop offset="1" stop-color="#080f0c"/></linearGradient>
+  <linearGradient id="yLawn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#33483c"/><stop offset="1" stop-color="#101a15"/></linearGradient>
+  <radialGradient id="yLight" cx=".25" cy=".1" r=".9"><stop offset="0" stop-color="#cfe6d6" stop-opacity=".22"/><stop offset="1" stop-color="#cfe6d6" stop-opacity="0"/></radialGradient>
+ </defs>
+ <rect width="640" height="360" fill="url(#yBg)"/>
+ <rect y="214" width="640" height="146" fill="url(#yLawn)"/>
+ <rect x="0" y="160" width="480" height="12" fill="#3d5347"/><rect x="0" y="196" width="480" height="10" fill="#33473c"/>
+ <g fill="#42594c">${Array.from({length:12},(_,i)=>`<rect x="${i*40+6}" y="148" width="10" height="84"/>`).join('')}</g>
+ <rect x="478" y="70" width="162" height="230" fill="#26362d"/><path d="M462 78 L640 40 L640 64 L470 96 Z" fill="#141f19"/>
+ <rect x="520" y="120" width="56" height="64" fill="#0c1511" stroke="#3a4f43" stroke-width="3"/>
+ <path d="M60 300 C54 250 58 220 70 196 C50 190 42 160 62 138 C50 112 76 92 98 104 C112 80 150 86 154 112 C182 116 190 150 168 166 C184 190 168 218 140 214 C130 246 120 276 118 300 Z" fill="#0a120e"/>
+ <rect x="84" y="290" width="18" height="50" fill="#070d0a"/>
+ <use href="#sil-person" x="296" y="184" width="58" height="112" style="color:#a8bbac"/>
+ <rect width="640" height="360" fill="#7fb08e" opacity=".07"/>
+ <rect width="640" height="360" fill="url(#yLight)"/>
+</svg>`,
+  gate: () => `
+<svg class="scene" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <defs>
+  <linearGradient id="gSky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1a1a3a"/><stop offset=".55" stop-color="#54406b"/><stop offset=".85" stop-color="#c06e63"/><stop offset="1" stop-color="#e39a6b"/></linearGradient>
+  <linearGradient id="gWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a3a3c"/><stop offset="1" stop-color="#2a2024"/></linearGradient>
+  <linearGradient id="gGround" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#231d27"/><stop offset="1" stop-color="#0c0b11"/></linearGradient>
+ </defs>
+ <rect width="640" height="360" fill="url(#gSky)"/>
+ <path d="M0 92 L330 130 L330 290 L0 330 Z" fill="url(#gWall)"/>
+ <g stroke="#000" stroke-opacity=".2"><line x1="0" y1="150" x2="330" y2="164"/><line x1="0" y1="215" x2="330" y2="212"/><line x1="0" y1="280" x2="330" y2="262"/></g>
+ <path d="M0 330 L330 290 L640 250 L640 360 L0 360 Z" fill="url(#gGround)"/>
+ <rect x="236" y="140" width="16" height="130" fill="#1a1418"/>
+ <rect x="330" y="126" width="90" height="150" fill="#0d0c14"/>
+ <path d="M346 276 L346 250 L430 232 L430 256 Z" fill="#211c29"/>
+ <circle cx="396" cy="196" r="46" fill="#ffbf80" opacity=".18"/>
+ <circle cx="392" cy="178" r="5" fill="#ffd9a8" opacity=".9"/>
+ <path d="M540 330 C520 280 546 250 566 236 C580 270 606 288 600 330 Z" fill="#140f18"/>
+ <use href="#sil-person" x="356" y="182" width="52" height="102" style="color:#08070c"/>
+</svg>`,
+  garage: () => `
+<svg class="scene" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <defs>
+  <linearGradient id="gaWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f3742"/><stop offset="1" stop-color="#1b2029"/></linearGradient>
+  <linearGradient id="gaFloor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#232932"/><stop offset="1" stop-color="#0e1116"/></linearGradient>
+  <linearGradient id="gaLight" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".9"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+ </defs>
+ <rect width="640" height="360" fill="url(#gaWall)"/>
+ <path d="M0 250 L640 228 L640 360 L0 360 Z" fill="url(#gaFloor)"/>
+ <rect x="250" y="0" width="140" height="7" fill="#eef4ff" opacity=".85"/>
+ <path d="M250 7 L390 7 L470 250 L170 250 Z" fill="url(#gaLight)" opacity=".10"/>
+ <g fill="#161b23"><rect x="26" y="120" width="96" height="8"/><rect x="26" y="176" width="96" height="8"/><rect x="26" y="232" width="96" height="8"/></g>
+ <g fill="#3a4452"><rect x="34" y="96" width="26" height="24"/><rect x="66" y="88" width="34" height="32"/><rect x="42" y="152" width="44" height="24"/><rect x="36" y="206" width="28" height="26"/><rect x="72" y="200" width="30" height="32"/></g>
+ <rect x="430" y="92" width="170" height="150" fill="#39424f"/>
+ <g stroke="#262e39" stroke-width="2"><line x1="430" y1="122" x2="600" y2="122"/><line x1="430" y1="152" x2="600" y2="152"/><line x1="430" y1="182" x2="600" y2="182"/><line x1="430" y1="212" x2="600" y2="212"/></g>
+ <use href="#sil-car" x="250" y="170" width="270" height="102" style="color:#3c4757"/>
+</svg>`,
+  living: () => `
+<svg class="scene" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <defs>
+  <linearGradient id="lWall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a3b31"/><stop offset="1" stop-color="#2a211d"/></linearGradient>
+  <linearGradient id="lFloor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#33261e"/><stop offset="1" stop-color="#120d0a"/></linearGradient>
+  <radialGradient id="lLamp" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#ffd08a" stop-opacity=".85"/><stop offset="1" stop-color="#ffb35c" stop-opacity="0"/></radialGradient>
+  <linearGradient id="lWin" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16233d"/><stop offset="1" stop-color="#2c3f60"/></linearGradient>
+ </defs>
+ <rect width="640" height="360" fill="url(#lWall)"/>
+ <path d="M0 262 L640 250 L640 360 L0 360 Z" fill="url(#lFloor)"/>
+ <rect x="60" y="72" width="170" height="150" rx="3" fill="url(#lWin)" stroke="#1b1410" stroke-width="8"/>
+ <line x1="145" y1="72" x2="145" y2="222" stroke="#1b1410" stroke-width="6"/><line x1="60" y1="148" x2="230" y2="148" stroke="#1b1410" stroke-width="6"/>
+ <circle cx="196" cy="104" r="10" fill="#e9edf6" opacity=".8"/>
+ <rect x="300" y="196" width="270" height="82" rx="16" fill="#3b302b"/>
+ <rect x="286" y="214" width="36" height="70" rx="12" fill="#463932"/>
+ <rect x="548" y="214" width="36" height="70" rx="12" fill="#463932"/>
+ <rect x="330" y="170" width="96" height="44" rx="10" fill="#52433b"/><rect x="440" y="170" width="96" height="44" rx="10" fill="#4a3c35"/>
+ <rect x="310" y="276" width="10" height="16" fill="#1a1411"/><rect x="550" y="276" width="10" height="16" fill="#1a1411"/>
+ <rect x="596" y="150" width="5" height="120" fill="#1b1512"/>
+ <path d="M566 152 L628 152 L614 118 L580 118 Z" fill="#ffd9a3"/>
+ <circle cx="597" cy="140" r="90" fill="url(#lLamp)"/>
+ <path d="M40 290 C30 250 52 230 62 214 C74 240 92 256 82 290 Z" fill="#18251c"/>
+ <rect x="42" y="286" width="40" height="26" fill="#2e2119"/>
+ <rect x="262" y="88" width="64" height="80" rx="2" fill="#201914" stroke="#6a5645" stroke-width="5"/>
+</svg>`,
+  side: () => `
+<svg class="scene" viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+ <rect width="640" height="360" fill="#1a2230"/>
+</svg>`
+};
+
+/* ================= data ================= */
+const CAMS = [
+  {name:'Front Porch', scene:'porch',    boxes:[{l:58.4,t:52.2,w:9.6,h:28,label:'person 0.94'}], sub:'Recording · 2 events today', tag:null},
+  {name:'Driveway',    scene:'driveway', boxes:[{l:54,t:52.5,w:40.5,h:28.5,label:'car 0.97',r:true},{l:45.2,t:51,w:9.2,h:26.5,label:'person 0.88'}], sub:'Recording · 4 events today', tag:null},
+  {name:'Backyard',    scene:'yard',     boxes:[{l:45.6,t:50.5,w:10.6,h:31.5,label:'person 0.91'}], sub:'Recording · 1 event today', tag:null},
+  {name:'Side Gate',   scene:'gate',     boxes:[{l:55.2,t:50,w:8.6,h:28.8,label:'person 0.86'}], sub:'Recording · 0 events today', tag:null},
+  {name:'Garage',      scene:'garage',   boxes:[{l:38.5,t:46,w:43,h:29.5,label:'car 0.97'}], sub:'Recording · 0 events today', tag:null},
+  {name:'Living Room', scene:'living',   boxes:[], sub:'Recording · Idle', tag:'calm'}
+];
+
+const EVENTS = [
+  {label:'Person',  cls:'amber', title:'Person at Front Porch', cam:'Front Porch', time:'18:42', dur:'0:14', scene:'porch',
+   boxes:[{l:58.4,t:52.2,w:9.6,h:28,label:'person 0.94'}], zone:'Front steps', det:'person 0.94', sel:true, reviewed:false,
+   sum:'A person in a dark jacket walked up the porch steps, set down a small package, and left after 14 seconds.', meta:'Today 18:42:07 · 14 s · Front Porch'},
+  {label:'Person',  cls:'amber', title:'Person at Driveway',   cam:'Driveway',    time:'18:38', dur:'0:09', scene:'driveway',
+   boxes:[{l:45.2,t:51,w:9.2,h:26.5,label:'person 0.88'}], zone:'Driveway', det:'person 0.88', reviewed:false,
+   sum:'A person walked up the driveway toward the garage, paused at the side door, then walked back out to the street.', meta:'Today 18:38:21 · 9 s · Driveway'},
+  {label:'Person',  cls:'amber', title:'Person in Backyard',   cam:'Backyard',    time:'17:52', dur:'0:22', scene:'yard',
+   boxes:[{l:45.6,t:50.5,w:10.6,h:31.5,label:'person 0.91'}], zone:'Lawn', det:'person 0.91', reviewed:false,
+   sum:'A person crossed the lawn from the side fence toward the shed, stayed near the gate for a few seconds, and left.', meta:'Today 17:52:10 · 22 s · Backyard'},
+  {label:'Vehicle', cls:'blue',  title:'Car in Driveway',      cam:'Driveway',    time:'17:20', dur:'0:31', scene:'driveway',
+   boxes:[{l:54,t:52.5,w:40.5,h:28.5,label:'car 0.97',r:true}], zone:'Driveway', det:'car 0.97', reviewed:true,
+   sum:'A dark SUV pulled into the driveway and parked for about half a minute before reversing back onto the street.', meta:'Today 17:20:04 · 31 s · Driveway'},
+  {label:'Person',  cls:'amber', title:'Person at Side Gate',  cam:'Side Gate',   time:'16:05', dur:'0:11', scene:'gate',
+   boxes:[{l:55.2,t:50,w:8.6,h:28.8,label:'person 0.86'}], zone:'Gate', det:'person 0.86', reviewed:true,
+   sum:'A person opened the side gate, walked through, and closed it behind them.', meta:'Today 16:05:33 · 11 s · Side Gate'},
+  {label:'Vehicle', cls:'blue',  title:'Car in Garage',        cam:'Garage',      time:'15:44', dur:'0:18', scene:'garage',
+   boxes:[{l:38.5,t:46,w:43,h:29.5,label:'car 0.97'}], zone:'Garage', det:'car 0.97', reviewed:true,
+   sum:'The garage door opened briefly and a car moved into the garage.', meta:'Today 15:44:02 · 18 s · Garage'}
+];
+
+/* ================= feed renderer ================= */
+function boxesHTML(boxes){
+  return boxes.map(b=>`<div class="bbox" style="left:${b.l}%;top:${b.t}%;width:${b.w}%;height:${b.h}%"><span class="${b.r?'r':''}">${b.label}</span></div>`).join('');
+}
+function setFeed(el, scene, boxes){
+  el.querySelectorAll(':scope > svg.scene, :scope > .boxes').forEach(n=>n.remove());
+  el.insertAdjacentHTML('afterbegin', SCENES[scene]());
+  el.insertAdjacentHTML('beforeend', `<div class="boxes">${boxesHTML(boxes||[])}</div>`);
+}
+function hydrateFeeds(root=document){
+  root.querySelectorAll('.feed[data-scene]').forEach(f=>{
+    if(f.dataset.done) return; f.dataset.done='1';
+    let boxes=[]; try{ boxes=JSON.parse(f.dataset.boxes||'[]'); }catch(e){}
+    setFeed(f, f.dataset.scene, boxes);
+  });
+}
+
+/* ================= build sidebar cams ================= */
+const camList = document.getElementById('camList');
+CAMS.forEach((c,i)=>{
+  const b=document.createElement('button'); b.className='cam'; b.dataset.cam=i;
+  b.innerHTML=`<span class="cthumb"><span class="feed" data-scene="${c.scene}"></span></span><span class="cname">${c.name}</span><span class="sdot rec"></span>`;
+  camList.appendChild(b);
+});
+
+/* ================= live wall ================= */
+const liveGrid = document.getElementById('liveGrid');
+liveGrid.innerHTML = CAMS.map((c,i)=>`
+  <article class="tile" data-cam="${i}">
+    <div class="feed" data-scene="${c.scene}" data-boxes='${JSON.stringify(c.boxes)}'>
+      <div class="ov tl"><span class="pill rec"><i class="rdot"></i>REC</span><span class="pill">${c.name}</span></div>
+      <div class="ov tr"><span class="pill"><svg class="ic sm"><use href="#i-pop"/></svg></span></div>
+      <div class="ov bl"><span class="ts">12 Dec 2026 · 18:42:07</span></div>
+      <div class="ov br"><span class="pill live">LIVE · 0.3s</span></div>
+    </div>
+    <div class="meta">
+      <div><div class="tname">${c.name}</div><div class="tsub">${c.sub}</div></div>
+      <div class="tright">${c.tag==='calm'?'<span class="tag calm">Idle</span>':'<span class="tag">2K</span>'}</div>
+    </div>
+  </article>`).join('');
+
+const recentRow = document.getElementById('recentRow');
+recentRow.innerHTML = EVENTS.slice(0,6).map((e,i)=>`
+  <div class="mini" data-screen="inbox">
+    <div class="feed" data-scene="${e.scene}" data-boxes='${JSON.stringify(e.boxes)}'>
+      <div class="ov tl"><span class="pill ${e.cls}">${e.label} · ${e.det.split(' ')[1]}</span></div>
+      <div class="ov bl"><span class="ts">${e.time}</span></div>
+    </div>
+    <div class="mcap"><b>${e.cam}</b><span>${e.time} · ${e.dur}</span></div>
+  </div>`).join('');
+
+/* ================= timelines ================= */
+const M=1440, pct=m=>m/M*100;
+function trackHTML(o){
+  const p=o.person||[], v=o.veh||[], t=o.motion||[], ph=o.playhead;
+  return `<div class="recbar"></div>`+
+    [...p.map(([a,b])=>[a,b,'person']), ...v.map(([a,b])=>[a,b,'veh'])].map(([a,b,c])=>
+      `<div class="segm ${c}" style="left:${pct(a)}%;width:${Math.max(.25,pct(b)-pct(a))}%"></div>`).join('')+
+    t.map(([a,b])=>`<div class="tickm" style="left:${pct(a)}%;width:${Math.max(.2,pct(b)-pct(a))}%"></div>`).join('')+
+    (ph!=null?`<div class="ph" style="left:${pct(ph)}%"><span>${o.phLabel||''}</span></div>`:'');
+}
+const hm=(h,m)=>h*60+m;
+const T_MAIN = {
+  person:[[hm(7,15),hm(7,17)],[hm(12,20),hm(12,21)],[hm(15,44),hm(15,46)],[hm(17,20),hm(17,22)],[hm(18,38),hm(18,43)],[hm(18,42),hm(18,49)],[hm(19,10),hm(19,12)],[hm(21,30),hm(21,33)]],
+  veh:[[hm(9,5),hm(9,7)],[hm(13,10),hm(13,12)],[hm(17,20),hm(17,23)]],
+  motion:[[hm(2,10),hm(2,14)],[hm(6,40),hm(6,42)],[hm(7,15),hm(7,17)],[hm(9,5),hm(9,7)],[hm(12,20),hm(12,21)],[hm(13,10),hm(13,12)],[hm(15,44),hm(15,46)],[hm(17,20),hm(17,23)],[hm(18,5),hm(18,7)],[hm(18,38),hm(18,49)],[hm(19,10),hm(19,12)],[hm(21,30),hm(21,33)]],
+  playhead: hm(18,42.1), phLabel:'18:42'
+};
+document.getElementById('mainTrack').innerHTML = trackHTML(T_MAIN);
+
+/* camera rail events */
+document.getElementById('camEvents').innerHTML = EVENTS.slice(0,5).map((e,i)=>`
+  <button class="ev-item ${i===0?'on':''}">
+    <span class="ev-thumb"><span class="feed" data-scene="${e.scene}" data-boxes='${JSON.stringify(e.boxes)}'></span></span>
+    <span class="ev-txt"><span class="ev-t">${e.label} · ${e.title.replace(/^Person at |^Person in |^Person |^Car in |^Car /,'')}</span><span class="ev-m">${e.time} · ${e.dur} · ${e.det.split(' ')[1]}</span></span>
+  </button>`).join('');
+
+/* history rows */
+const HIST = [
+  {i:0, ...T_MAIN},
+  {i:1, person:[[hm(7,50),hm(7,52)],[hm(12,5),hm(12,7)],[hm(17,20),hm(17,22)],[hm(18,38),hm(18,43)]], veh:[[hm(9,5),hm(9,7)],[hm(13,10),hm(13,12)],[hm(17,20),hm(17,23)]], motion:[[hm(7,50),hm(7,52)],[hm(9,5),hm(9,7)],[hm(12,5),hm(12,7)],[hm(13,10),hm(13,12)],[hm(17,20),hm(17,23)],[hm(18,38),hm(18,43)]], playhead:hm(18,42.1)},
+  {i:2, person:[[hm(17,52),hm(17,54)]], veh:[], motion:[[hm(3,20),hm(3,23)],[hm(11,12),hm(11,14)],[hm(17,52),hm(17,54)]], playhead:hm(18,42.1)},
+  {i:3, person:[[hm(16,5),hm(16,6)]], veh:[], motion:[[hm(8,30),hm(8,32)],[hm(16,5),hm(16,6)]], playhead:hm(18,42.1)},
+  {i:4, person:[], veh:[[hm(15,44),hm(15,46)]], motion:[[hm(15,44),hm(15,46)]], playhead:hm(18,42.1)},
+  {i:5, person:[], veh:[], motion:[[hm(7,5),hm(7,8)],[hm(18,0),hm(18,3)],[hm(18,41),hm(18,42)]], playhead:hm(18,42.1)}
+];
+document.getElementById('histCard').innerHTML = HIST.map(h=>{
+  const c=CAMS[h.i];
+  return `<div class="hist-row">
+    <div class="hist-name"><span class="cthumb"><span class="feed" data-scene="${c.scene}"></span></span><div><b>${c.name}</b><span>${c.sub.replace('Recording · ','')}</span></div></div>
+    <div class="hist-track">${trackHTML({...h, playhead:null})}</div>
+  </div>`;
+}).join('') + `<div class="ticks" style="margin-left:172px;margin-top:2px"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>`;
+
+/* ================= inbox ================= */
+const evGrid = document.getElementById('evGrid');
+function renderInbox(){
+  evGrid.innerHTML = EVENTS.map((e,i)=>`
+    <button class="ev-card ${i===sel?'sel':''}" data-ev="${i}">
+      <div class="feed" data-scene="${e.scene}" data-boxes='${JSON.stringify(e.boxes)}'>
+        <div class="ov tl"><span class="pill ${e.cls}">${e.label}</span></div>
+        <div class="ov tr"><span class="pill check ${e.reviewed?'on':''}"><svg class="ic" style="width:11px;height:11px"><use href="#i-check"/></svg></span></div>
+        <div class="ov bl"><span class="ts">${e.time}</span></div>
+      </div>
+      <div class="ev-foot"><div><b>${e.title}</b><span>${e.cam} · ${e.time}</span></div><span class="tag">${e.dur}</span></div>
+    </button>`).join('');
+  hydrateFeeds(evGrid);
+}
+let sel = 0;
+function selectEvent(i){
+  sel = i; const e=EVENTS[i];
+  document.querySelectorAll('.ev-card').forEach((c,j)=>c.classList.toggle('sel', j===i));
+  setFeed(document.getElementById('detailFeed'), e.scene, e.boxes);
+  document.getElementById('dTitle').textContent = e.title;
+  document.getElementById('dMeta').textContent = e.meta;
+  document.getElementById('dSum').textContent = e.sum;
+  document.getElementById('dLabel').textContent = e.det;
+  document.getElementById('dZone').textContent = e.zone;
+}
+renderInbox();
+setFeed(document.getElementById('detailFeed'), EVENTS[0].scene, EVENTS[0].boxes);
+evGrid.addEventListener('click', ev=>{
+  const card = ev.target.closest('[data-ev]'); if(!card) return;
+  selectEvent(+card.dataset.ev);
+});
+
+/* ================= settings ================= */
+document.getElementById('detCams').innerHTML = CAMS.map((c,i)=>`
+  <div class="kv"><span class="k" style="display:inline-flex;align-items:center;gap:8px"><span class="dot ${i===5?'':'green'}"></span>${c.name}</span>
+  <span class="v">${i===2?'Custom · 0.45 confidence':'<span class="tag calm">Inherit defaults</span>'}</span></div>`).join('');
+document.getElementById('setCamRows').innerHTML = CAMS.map((c,i)=>`
+  <div class="cam-row">
+    <span class="cthumb"><span class="feed" data-scene="${c.scene}"></span></span>
+    <div class="grow"><b>${c.name}</b><div class="m">${['Reolink RLC-810A','Reolink RLC-820A','Reolink RLC-520A','Tapo C120','Amcrest IP5M','Tapo C210'][i]} · 192.168.1.${[42,43,44,51,52,61][i]} · ${c.sub}</div></div>
+    <span class="tag">ONVIF</span><span class="tag">${[3,5].includes(i)?'H.264':'H.265'}</span>
+    <button class="btn sm">Edit</button>
+  </div>`).join('');
+document.getElementById('recRows').innerHTML = CAMS.map((c,i)=>`
+  <div class="kv"><span class="k">${c.name}</span><span class="v" style="display:flex;gap:6px;align-items:center"><span class="tag calm">Stream copy</span>${i===5?'<span class="tag">Motion only</span>':'<span class="tag" style="background:rgba(50,215,75,.14);color:#8ee89b;border-color:rgba(50,215,75,.3)">24/7</span>'}<button class="btn sm">Edit</button></span></div>`).join('');
+
+document.getElementById('setNav').addEventListener('click', e=>{
+  const b=e.target.closest('button[data-panel]'); if(!b) return;
+  document.querySelectorAll('#setNav button').forEach(x=>x.classList.toggle('on', x===b));
+  document.querySelectorAll('.set-panel').forEach(p=>p.classList.toggle('on', p.id==='panel-'+b.dataset.panel));
+});
+
+/* ================= onboarding ================= */
+const DISC = [
+  {name:'Front Porch', model:'Reolink RLC-810A · 192.168.1.42', tags:['ONVIF','4K','H.265'], scene:'porch', on:true},
+  {name:'Driveway',    model:'Reolink RLC-820A · 192.168.1.43', tags:['ONVIF','4K','H.265'], scene:'driveway', on:true},
+  {name:'Backyard',    model:'Reolink RLC-520A · 192.168.1.44', tags:['ONVIF','2K','H.265'], scene:'yard', on:true},
+  {name:'Side Gate',   model:'Tapo C120 · 192.168.1.51',        tags:['ONVIF','2K','H.264'], scene:'gate', on:true},
+  {name:'Garage',      model:'Amcrest IP5M · 192.168.1.52',     tags:['ONVIF','2K','H.265'], scene:'garage', on:true},
+  {name:'Living Room', model:'Tapo C210 · 192.168.1.61',        tags:['ONVIF','2K','H.264'], scene:'living', on:false}
+];
+const discList = document.getElementById('discList');
+function renderDisc(){
+  discList.innerHTML = DISC.map((d,i)=>`
+    <div class="disc-row ${d.on?'on':''}" data-disc="${i}">
+      <span class="dthumb"><span class="feed" data-scene="${d.scene}"></span></span>
+      <div class="dtxt"><b>${d.name}</b><div class="m">${d.model}</div></div>
+      <div class="tags">${d.tags.map(t=>`<span class="tag">${t}</span>`).join('')}</div>
+      <span class="cb"><svg class="ic" style="width:12px;height:12px;stroke-width:2.4"><use href="#i-check"/></svg></span>
+    </div>`).join('');
+  hydrateFeeds(discList);
+  const n = DISC.filter(d=>d.on).length;
+  document.getElementById('selCount').textContent = n+' selected';
+  document.getElementById('obNext').textContent = 'Add '+n+' camera'+(n===1?'':'s');
+}
+discList.addEventListener('click', e=>{
+  const row=e.target.closest('[data-disc]'); if(!row) return;
+  const d=DISC[+row.dataset.disc]; d.on=!d.on; row.classList.toggle('on',d.on);
+  const n=DISC.filter(x=>x.on).length;
+  document.getElementById('selCount').textContent=n+' selected';
+  document.getElementById('obNext').textContent='Add '+n+' camera'+(n===1?'':'s');
+});
+renderDisc();
+
+/* ================= navigation ================= */
+const win = document.getElementById('win');
+function go(name){
+  document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('active', s.id==='screen-'+name));
+  win.classList.toggle('ob-mode', name==='onboarding');
+  document.querySelectorAll('.sidebar .nav-item[data-screen]').forEach(n=>{
+    const t=n.dataset.screen;
+    n.classList.toggle('active', t===name || (name==='camera' && t==='live'));
+  });
+  document.querySelectorAll('.cam').forEach(c=>c.classList.remove('active'));
+}
+function openCam(i){
+  const c=CAMS[i];
+  document.getElementById('camName').textContent=c.name;
+  setFeed(document.getElementById('heroFeed'), c.scene, c.boxes);
+  go('camera');
+  document.querySelectorAll('.cam').forEach((el,j)=>el.classList.toggle('active', j===i));
+}
+document.addEventListener('click', e=>{
+  const camEl=e.target.closest('[data-cam]');
+  if(camEl){ openCam(+camEl.dataset.cam); return; }
+  const sw=e.target.closest('.sw');
+  if(sw){ sw.classList.toggle('on'); sw.setAttribute('aria-checked', sw.classList.contains('on')); return; }
+  const segBtn=e.target.closest('.seg button');
+  if(segBtn){ segBtn.parentElement.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===segBtn)); return; }
+  const chip=e.target.closest('.chip');
+  if(chip && chip.parentElement.id==='inboxChips'){ chip.parentElement.querySelectorAll('.chip').forEach(c=>c.classList.toggle('on',c===chip)); return; }
+  const nav=e.target.closest('[data-screen]');
+  if(nav){ go(nav.dataset.screen); return; }
+});
+document.querySelectorAll('.ev-item').forEach((el,i)=>el.addEventListener('click',()=>{
+  document.querySelectorAll('.ev-item').forEach(x=>x.classList.toggle('on',x===el));
+  const e=EVENTS[i];
+  document.getElementById('heroTime').textContent=e.time+':0'+(i*3%10+1);
+}));
+
+hydrateFeeds();
+</script>
+</body>
+</html>
