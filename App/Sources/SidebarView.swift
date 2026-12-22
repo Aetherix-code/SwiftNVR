@@ -4,6 +4,10 @@ import SwiftNVRKit
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
 
+    @State private var cpuPercent: Double = 0
+    @State private var memoryBytes: UInt64 = 0
+    @State private var diskBytes: Int64 = 0
+
     private var liveActive: Bool {
         switch model.route {
         case .live, .camera: true
@@ -98,6 +102,29 @@ struct SidebarView: View {
         .overlay(alignment: .trailing) {
             Rectangle().fill(Theme.line).frame(width: 1)
         }
+        .task {
+            await sampleResources()
+        }
+    }
+
+    private func sampleResources() async {
+        let first = ResourceSampler.snapshot()
+        var lastCPU = first.cpuSeconds
+        var lastDate = Date()
+        memoryBytes = first.memoryBytes
+        diskBytes = AppPaths.storageUsageBytes()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { break }
+            let snapshot = ResourceSampler.snapshot()
+            let now = Date()
+            let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
+            cpuPercent = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
+            memoryBytes = snapshot.memoryBytes
+            diskBytes = AppPaths.storageUsageBytes()
+            lastCPU = snapshot.cpuSeconds
+            lastDate = now
+        }
     }
 
     private var brand: some View {
@@ -141,10 +168,54 @@ struct SidebarView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(Theme.text2)
             }
+
+            Rectangle()
+                .fill(Theme.line)
+                .frame(height: 1)
+                .padding(.vertical, 1)
+
+            HStack {
+                Text("CPU").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
+                Spacer()
+                Text(cpuText)
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.text2)
+            }
+            HStack {
+                Text("RAM").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
+                Spacer()
+                Text(memoryText)
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.text2)
+            }
+            HStack {
+                Text("Disk").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
+                Spacer()
+                Text(diskText)
+                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.text2)
+            }
+            .help("Total space used by SwiftNVR (recordings, snapshots and database)")
         }
         .padding(10)
         .background(Theme.fill(0.035), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    private var cpuText: String {
+        cpuPercent < 10
+            ? String(format: "%.1f%%", cpuPercent)
+            : String(format: "%.0f%%", cpuPercent)
+    }
+
+    private var memoryText: String {
+        guard memoryBytes > 0 else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: Int64(memoryBytes), countStyle: .memory)
+    }
+
+    private var diskText: String {
+        guard diskBytes > 0 else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: diskBytes, countStyle: .file)
     }
 }
 
