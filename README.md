@@ -67,6 +67,17 @@ configuration files.
   camera's placeholder scene as their thumbnail and capped at H.264 (no H.265 yet); the
   "Detect only on motion" switch is not enforced yet.
 
+## Probing a camera
+
+```sh
+cd Packages/SwiftNVRKit
+swift run nvr-probe 'rtsp://user:pass@192.168.1.50/Preview_01_main'
+```
+
+`nvr-probe` runs the same RTSP handshake as the app (Basic/Digest auth), prints the stream's
+SDP details and tries to decode H.264 frames — useful for seeing whether a camera is rejected
+for auth, has no H.264 track, or simply sends no frames.
+
 ## Testing without a camera
 
 ```sh

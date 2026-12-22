@@ -126,13 +126,15 @@ enum RTSPAuth {
             response = hash("\(ha1):\(challenge.nonce):\(ha2)")
         }
 
+        // Note: the optional `algorithm` parameter is deliberately omitted. RFC 2617 makes it
+        // optional, and several cameras (e.g. "BC Streaming Media" / Reolink) reject an
+        // Authorization header that includes `algorithm=MD5`.
         var parts = [
             "username=\"\(escape(username))\"",
             "realm=\"\(escape(challenge.realm))\"",
             "nonce=\"\(escape(challenge.nonce))\"",
             "uri=\"\(escape(uri))\"",
             "response=\"\(response)\"",
-            "algorithm=\(algorithm)",
         ]
         if let qop {
             parts.append("qop=\(qop)")

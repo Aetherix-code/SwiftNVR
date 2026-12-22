@@ -8,6 +8,7 @@ let package = Package(
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "SwiftNVRKit", targets: ["SwiftNVRKit"]),
+        .executable(name: "nvr-probe", targets: ["NVRProbe"]),
     ],
     targets: [
         .target(
@@ -15,6 +16,10 @@ let package = Package(
             linkerSettings: [
                 .linkedLibrary("sqlite3"),
             ]
+        ),
+        .executableTarget(
+            name: "NVRProbe",
+            dependencies: ["SwiftNVRKit"]
         ),
         .testTarget(
             name: "SwiftNVRKitTests",

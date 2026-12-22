@@ -550,6 +550,8 @@ struct CaptureTests {
         #expect(header.contains("nc=00000001"))
         #expect(header.contains("cnonce=\"0a4f113b\""))
         #expect(header.contains("opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""))
+        // The optional algorithm parameter is omitted: some cameras reject `algorithm=MD5`.
+        #expect(!header.lowercased().contains("algorithm="))
 
         // Without qop the legacy RFC 2069 formula is used.
         func md5(_ text: String) -> String {
