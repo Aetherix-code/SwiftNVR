@@ -48,6 +48,11 @@ configuration files.
   becomes a `DetectionEvent` in SQLite (Inbox + camera rail). Detection settings (classes,
   confidence, minimum size, FPS) apply to running pipelines without restarting them. Use the
   camera's H.264 substream (640–1280 px).
+- **Camera editing** — **Settings → Cameras → Edit** (or **Edit** on a camera page) opens the
+  camera editor sheet: name, RTSP URL, detection on/off, per-camera confidence override,
+  recording preference and mode, notifications, **Reconnect**, and **Remove Camera** (stops the
+  pipeline and deletes its events). Everything is validated (name/URL), written to SQLite and
+  applied live — changing the URL restarts that camera's pipeline.
 - **Screens** — Live wall, Camera (live view, 24 h timeline, event rail, live-applied toggles),
   Inbox (filters by class, review state, AI summary panel), History, Ask, Settings (Detection,
   Cameras, Recording & Storage, Zones & Masks, Access & Pairing) and the first-run onboarding

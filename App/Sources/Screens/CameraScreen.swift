@@ -67,6 +67,12 @@ struct CameraScreen: View {
                     .buttonStyle(ChromeButtonStyle())
                 Button {} label: { Label("Pause", systemImage: "pause") }
                     .buttonStyle(ChromeButtonStyle())
+                Button {
+                    model.beginEditingCamera(camera.id)
+                } label: {
+                    Label("Edit", systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(ChromeButtonStyle())
             }
         }
         .padding(.horizontal, 22)

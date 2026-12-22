@@ -232,6 +232,12 @@ public final class AppDatabase: @unchecked Sendable {
         }
     }
 
+    public func deleteCamera(id: String) throws {
+        try withLock {
+            try connection.run("DELETE FROM camera WHERE id = ?", [.text(id)])
+        }
+    }
+
     // MARK: - Events
 
     public func fetchEvents() throws -> [DetectionEvent] {
@@ -298,6 +304,13 @@ public final class AppDatabase: @unchecked Sendable {
     public func saveEvent(_ event: DetectionEvent) throws {
         try withLock {
             try insertEvent(event)
+        }
+    }
+
+    /// Deletes every event recorded for a camera name (used when a camera is removed).
+    public func deleteEvents(cameraName: String) throws {
+        try withLock {
+            try connection.run("DELETE FROM event WHERE cameraName = ?", [.text(cameraName)])
         }
     }
 

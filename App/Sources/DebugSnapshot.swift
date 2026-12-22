@@ -10,7 +10,9 @@ enum DebugSnapshot {
     }
 
     static func captureWindow(to path: String) {
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+        // Prefer an attached sheet (e.g. the camera editor) when one is open.
+        let sheet = NSApp.windows.compactMap(\.attachedSheet).first(where: { $0.contentView != nil })
+        guard let window = sheet ?? NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
               let view = window.contentView else { return }
         let bounds = view.bounds
         guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }

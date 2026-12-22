@@ -60,6 +60,8 @@ final class AppModel {
     var liveFrames: [String: VideoFrame] = [:]
     var liveTracks: [String: [TrackedDetection]] = [:]
     var cameraStatus: [String: PipelineStatus] = [:]
+    /// Camera currently being edited in the editor sheet, if any.
+    var editingCameraID: String?
 
     @ObservationIgnored private var pipelines: [String: PipelineHandle] = [:]
     @ObservationIgnored private var openEvents: [String: [Int: OpenEvent]] = [:]
@@ -98,6 +100,10 @@ final class AppModel {
         }
         if let panelValue = env["SWIFTNVR_SETTINGS_PANEL"], let panel = SettingsPanel(rawValue: panelValue) {
             settingsPanel = panel
+        }
+
+        if let editID = env["SWIFTNVR_EDIT_CAMERA"] {
+            editingCameraID = editID
         }
 
         // Start pipelines for cameras with an RTSP source (none for the sample fixtures).
@@ -227,8 +233,10 @@ final class AppModel {
         do {
             try database.saveSettings(settings)
             // Apply changes to running pipelines without restarting them.
-            for handle in pipelines.values {
-                handle.pipeline.settings.update(settings)
+            for camera in cameras {
+                if let handle = pipelines[camera.id] {
+                    handle.pipeline.settings.update(effectiveSettings(for: camera))
+                }
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -270,7 +278,7 @@ final class AppModel {
             cameraStatus[camera.id] = .failed("Invalid RTSP URL")
             return
         }
-        let pipeline = CameraPipeline(name: camera.name, url: url, settings: settings)
+        let pipeline = CameraPipeline(name: camera.name, url: url, settings: effectiveSettings(for: camera))
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
                 guard let self else { break }
@@ -317,6 +325,103 @@ final class AppModel {
         reload()
         startPipeline(for: camera)
         return camera
+    }
+
+    /// Global detection settings with per-camera overrides applied.
+    private func effectiveSettings(for camera: Camera) -> AppSettings {
+        var effective = settings
+        if let override = camera.detectionConfidenceOverride {
+            effective.confidence = override
+        }
+        if !camera.isDetecting {
+            effective.enabledObjects = []
+        }
+        return effective
+    }
+
+    // MARK: - Editing cameras
+
+    func beginEditingCamera(_ id: String) {
+        editingCameraID = id
+    }
+
+    /// Restarts the pipeline for a live camera (e.g. after changing its URL or to retry).
+    func reconnectCamera(_ id: String) {
+        guard let camera = camera(withID: id), camera.isLive else { return }
+        liveFrames[id] = nil
+        liveTracks[id] = []
+        startPipeline(for: camera)
+    }
+
+    /// Saves edits to a camera and applies them live. Throws when the name or URL is invalid.
+    func updateCamera(
+        _ id: String,
+        name: String,
+        rtspURL: String,
+        isDetecting: Bool,
+        isRecording: Bool,
+        notify: Bool,
+        recordMode: RecordMode,
+        confidenceOverride: Double?
+    ) throws {
+        guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { throw CameraEditError.emptyName }
+
+        let previous = cameras[index]
+        var newURL = previous.rtspURL
+        var newHost = previous.host
+        if previous.isLive {
+            let trimmedURL = rtspURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsed = try RTSPURL(trimmedURL)
+            newURL = trimmedURL
+            newHost = parsed.host
+        }
+
+        cameras[index].name = trimmedName
+        cameras[index].rtspURL = newURL
+        cameras[index].host = newHost
+        cameras[index].isDetecting = isDetecting
+        cameras[index].isRecording = isRecording
+        cameras[index].notify = notify
+        cameras[index].recordMode = recordMode
+        cameras[index].detectionConfidenceOverride = confidenceOverride
+
+        let updated = cameras[index]
+        try database.saveCamera(updated)
+
+        if previous.name != trimmedName {
+            for eventIndex in events.indices where events[eventIndex].cameraName == previous.name {
+                events[eventIndex].cameraName = trimmedName
+                try? database.saveEvent(events[eventIndex])
+            }
+        }
+
+        if previous.rtspURL != newURL {
+            startPipeline(for: updated)
+        } else if let handle = pipelines[id] {
+            handle.pipeline.settings.update(effectiveSettings(for: updated))
+        }
+    }
+
+    /// Removes a camera, stops its pipeline and deletes its events.
+    func removeCamera(_ id: String) {
+        guard let camera = camera(withID: id) else { return }
+        stopPipeline(for: id)
+        cameras.removeAll { $0.id == id }
+        let removedEventIDs = Set(events.filter { $0.cameraName == camera.name }.map(\.id))
+        events.removeAll { $0.cameraName == camera.name }
+        try? database.deleteCamera(id: id)
+        try? database.deleteEvents(cameraName: camera.name)
+        if editingCameraID == id {
+            editingCameraID = nil
+        }
+        if case .camera(let routeID) = route, routeID == id {
+            route = .live
+        }
+        if let selected = selectedEventID, removedEventIDs.contains(selected) || !events.contains(where: { $0.id == selected }) {
+            selectedEventID = events.first?.id
+        }
     }
 
     private func handlePipelineUpdate(_ update: PipelineUpdate, cameraID: String) {
@@ -456,6 +561,16 @@ final class AppModel {
     private static func durationLabel(_ interval: TimeInterval) -> String {
         let total = Int(interval.rounded())
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+enum CameraEditError: LocalizedError {
+    case emptyName
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyName: "Give the camera a name."
+        }
     }
 }
 

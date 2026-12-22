@@ -89,6 +89,30 @@ struct AppDatabaseTests {
         #expect(reloaded.confidence == 0.7)
     }
 
+    @Test("cameras can carry an RTSP URL and be removed with their events")
+    func liveCameraRoundTripAndDelete() throws {
+        let db = try AppDatabase(inMemory: true)
+        let live = Camera(
+            id: "cam-live", name: "Driveway Live", model: "RTSP camera", host: "192.168.1.70",
+            scene: .driveway, codec: "H.264", resolution: "Live", isRecording: false, recordMode: .motion,
+            sortOrder: 10, rtspURL: "rtsp://user:pass@192.168.1.70/stream1"
+        )
+        try db.saveCamera(live)
+        let fetched = try #require(try db.fetchCameras().first { $0.id == "cam-live" })
+        #expect(fetched.rtspURL == "rtsp://user:pass@192.168.1.70/stream1")
+        #expect(fetched.isLive)
+        #expect(fetched.recordMode == .motion)
+
+        try db.deleteCamera(id: "cam-live")
+        #expect(try db.fetchCameras().contains { $0.id == "cam-live" } == false)
+
+        let before = try db.fetchEvents().count
+        try db.deleteEvents(cameraName: "Front Porch")
+        let after = try db.fetchEvents()
+        #expect(after.count < before)
+        #expect(!after.contains { $0.cameraName == "Front Porch" })
+    }
+
     @Test("bounding boxes compute IoU for tracking")
     func boundingBoxIoU() {
         let first = BoundingBox(x: 0.1, y: 0.1, width: 0.2, height: 0.2, label: "person 0.9")

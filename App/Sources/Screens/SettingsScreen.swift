@@ -334,8 +334,6 @@ struct DetectionSettingsPanel: View {
 struct CamerasSettingsPanel: View {
     @Environment(AppModel.self) private var model
 
-    private var firstCamera: Camera? { model.cameras.first }
-
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: 0) {
@@ -349,21 +347,26 @@ struct CamerasSettingsPanel: View {
                 }
                 ForEach(model.cameras) { camera in
                     HStack(spacing: 11) {
-                        FeedView(scene: camera.scene, boxes: [], showBoxLabels: false)
-                            .frame(width: 60, height: 36)
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                        FeedView(
+                            scene: camera.scene,
+                            boxes: [],
+                            liveImage: model.liveFrame(for: camera.id)?.image,
+                            showBoxLabels: false
+                        )
+                        .frame(width: 60, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
                         VStack(alignment: .leading, spacing: 1) {
                             Text(camera.name).font(.system(size: 12.5, weight: .semibold))
-                            Text("\(camera.model) · \(camera.host) · \(camera.statusLine)")
+                            Text("\(camera.model) · \(camera.host) · \(model.statusText(for: camera))")
                                 .font(.system(size: 11))
                                 .foregroundStyle(Theme.text3)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
-                        Tag(text: "ONVIF")
+                        Tag(text: camera.isLive ? "RTSP" : "Sample", kind: camera.isLive ? .blue : .calm)
                         Tag(text: camera.codec)
                         Button {
-                            model.openCamera(camera.id)
+                            model.beginEditingCamera(camera.id)
                         } label: {
                             Text("Edit")
                         }
@@ -375,18 +378,19 @@ struct CamerasSettingsPanel: View {
             }
         }
 
-        if let camera = firstCamera {
-            Card {
-                VStack(alignment: .leading, spacing: 0) {
-                    CardHeader(
-                        title: "\(camera.name) · Streams",
-                        subtitle: "\(camera.model) · \(camera.host) · ONVIF"
-                    ) {
-                        Button {} label: { Text("Test stream") }.buttonStyle(ChromeButtonStyle(small: true))
-                    }
-                    KeyValueRow(key: "Main stream", value: "rtsp://…/h264Preview_01_main · \(camera.resolution) · \(camera.codec)", monospaced: true)
-                    KeyValueRow(key: "Detection substream", value: "rtsp://…/h264Preview_01_sub · 640×360 · H.264", monospaced: true)
-                    KeyValueRow(key: "Recording", value: "Stream copy · no transcode")
+        Card {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.blue2)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Edit opens the camera's settings sheet")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("Change its name, RTSP URL, detection, confidence override, recording preference and alerts — or remove it. Changes are written to the database and applied live.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text3)
+                        .lineSpacing(1)
                 }
             }
         }

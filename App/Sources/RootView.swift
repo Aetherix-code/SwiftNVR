@@ -19,6 +19,17 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .font(.system(size: 13))
         .foregroundStyle(Theme.text)
+        .sheet(
+            isPresented: Binding(
+                get: { model.editingCameraID != nil },
+                set: { if !$0 { model.editingCameraID = nil } }
+            )
+        ) {
+            if let cameraID = model.editingCameraID {
+                CameraEditorView(cameraID: cameraID)
+                    .environment(model)
+            }
+        }
         .onAppear {
             DebugSnapshot.runIfRequested()
         }
