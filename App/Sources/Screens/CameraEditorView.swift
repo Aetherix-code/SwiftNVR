@@ -11,6 +11,7 @@ struct CameraEditorView: View {
 
     @State private var name = ""
     @State private var rtspURL = ""
+    @State private var detectionURL = ""
     @State private var isDetecting = true
     @State private var useCustomDetection = false
     @State private var customObjects: [ObjectClass] = []
@@ -149,7 +150,8 @@ struct CameraEditorView: View {
                 CardHeader(title: "General")
                 labeledField("Name", text: $name)
                 labeledField("RTSP URL", text: $rtspURL, monospaced: true)
-                Text("Use the camera's H.264 substream (640–1280 px) for detection. Changing the URL reconnects the camera when you save.")
+                labeledField("Detection stream URL (optional)", text: $detectionURL, monospaced: true)
+                Text("Leave the detection stream empty to run detection on the main stream. Point it at the camera's H.264 substream (640–1280 px, same aspect ratio) to keep the main stream smooth for live view and recording. Changing a URL reconnects the camera when you save.")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text3)
                     .lineSpacing(1)
@@ -341,6 +343,7 @@ struct CameraEditorView: View {
         loaded = true
         name = camera.name
         rtspURL = camera.rtspURL
+        detectionURL = camera.detectionURL ?? ""
         isDetecting = camera.isDetecting
         recordingMode = camera.recordingMode
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
@@ -366,6 +369,7 @@ struct CameraEditorView: View {
                 cameraID,
                 name: name,
                 rtspURL: rtspURL,
+                detectionURL: detectionURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : detectionURL,
                 isDetecting: isDetecting,
                 detectionOverride: override,
                 recordingMode: recordingMode

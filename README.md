@@ -34,16 +34,22 @@ cd Packages/SwiftNVRKit && swift test
   `RTSPClient` speaks RTSP over TCP with interleaved RTP, Basic and Digest authentication
   (MD5 / SHA-256, `qop=auth`, stale-nonce retry), lenient credential parsing and SDP parsing.
 - **Live view** — H.264 depacketizer (single NAL / STAP-A / FU-A), VideoToolbox decode to
-  `CVPixelBuffer`, frames and detection boxes rendered on the Live wall, camera page and sidebar.
+  `CVPixelBuffer`; every decoded frame (camera rate, ~20-25 fps) is drawn on the Live wall,
+  camera page and sidebar while preserving the stream's aspect ratio (letterboxed, with
+  detection boxes aligned to the video rect).
   When the camera has an AAC audio track (RTP MPEG4-GENERIC/AAC-hbr on interleaved channels
   2-3), SwiftNVR decodes it with AVAudioConverter and plays it through AVAudioEngine with
   mute/volume controls; a full-screen live view (Esc or the button to exit) is available from
   the camera page with the same sound controls.
 - **Detection** — Apple Vision built-in models: person (`DetectHumanRectanglesRequest`), animal
-  (`RecognizeAnimalsRequest`), face (`DetectFaceRectanglesRequest`) and text
-  (`RecognizeTextRequest`). Object classes, confidence, minimum object size and detection rate
-  are configurable globally; each camera can override objects, confidence, minimum object size
-  and detection rate in its editor. Average detection time is measured from the live pipelines.
+  (`RecognizeAnimalsRequest`), face (`DetectFaceRectanglesRequest`), text
+  (`RecognizeTextRequest`) and vehicle (objectness saliency boxes classified with
+  `ClassifyImageRequest` for car/vehicle labels — Apple has no dedicated vehicle detector, so
+  this is best-effort for prominent vehicles). Object classes, confidence, minimum object size
+  and detection rate are configurable globally; each camera can override them in its editor and
+  can optionally use a separate lower-resolution **Detection stream URL** (e.g. the camera's
+  substream) so detection runs on its own RTSP pipeline while live view and recording stay on
+  the main stream. Average detection time is measured from the live pipelines.
 - **Tracking and events** — IoU tracker (confirmed after 2 matching frames), one event per
   track with a JPEG snapshot from the camera frame, persisted to SQLite. Inbox with class
   filters, review state and detail panel (including the event's recording clips); History with
@@ -66,9 +72,9 @@ cd Packages/SwiftNVRKit && swift test
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
   reconnects automatically after a drop. Detection runs in its own task so slow object classes
   never block the stream.
-- **Camera editor** — rename, change the RTSP URL, toggle detection, set a confidence override,
-  recording mode, reconnect, or remove the camera together with its events, snapshots,
-  recordings and regions.
+- **Camera editor** — rename, change the RTSP URL, optional detection stream URL, toggle
+  detection, per-camera detection overrides, recording mode, reconnect, or remove the camera
+  together with its events, snapshots, recordings and regions.
 - **Storage** — everything lives in `~/Library/Application Support/SwiftNVR/` (`swiftnvr.sqlite`,
   `snapshots/`, `recordings/`). All configuration is done in the app.
 

@@ -34,11 +34,12 @@ on-device through Apple frameworks, and state lives in a local database edited i
 | Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
 | Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## Data model (SQLite schema v5)
+## Data model (SQLite schema v6)
 
 - `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
   sortOrder, detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
-  detectionFPSOverride, rtspURL, recordingMode (off | continuous | events).
+  detectionFPSOverride, rtspURL, detectionURL (optional substream for detection), recordingMode
+  (off | continuous | events).
 - `event` — id, title, objectClass, confidence, cameraID, cameraName, boxes (JSON), startedAt,
   duration, zone, reviewed, summary, snapshotPath.
 - `region` — id, cameraID, name, kind (zone | mask), points (JSON normalized polygon), enabled,
@@ -48,7 +49,8 @@ on-device through Apple frameworks, and state lives in a local database edited i
 
 Migration v3 rebuilt the tables around real data only (RTSP cameras kept, sample data dropped);
 v4 adds per-camera recording mode and the retention setting; v5 adds the remaining per-camera
-detection overrides (objects, minimum object size, detection rate) alongside confidence.
+detection overrides (objects, minimum object size, detection rate) alongside confidence; v6
+adds the optional per-camera detection stream URL.
 
 ## Recording pipeline
 
@@ -63,8 +65,16 @@ detection overrides (objects, minimum object size, detection rate) alongside con
   recording; events without any snapshot show a class-colored placeholder instead of black.
   Clicking a timeline event opens `CameraEventModal` (inline player, snapshot, details, link to
   Inbox) instead of navigating away from the camera.
-- `CameraPipeline` runs detection in a separate task fed by the latest decoded frame, so slow
-  classes (e.g. text on a 5 MP stream) can't stall the RTSP reader. Keep-alive requests
+- `CameraPipeline` emit a preview CGImage for every decoded frame (no wall-clock throttle, which
+  would alias against a ~20 fps stream). `FeedView` fits the image into its container preserving
+  aspect ratio and offsets detection boxes to the fitted video rect.
+- Detection runs in a separate task fed by the latest decoded frame, so slow classes (e.g. text
+  on a 5 MP stream) can't stall the RTSP reader. When a camera has a `detectionURL`, the app
+  runs a second detection-only `CameraPipeline` (no previews/audio/recording) on that substream
+  and the main pipeline sets `enableDetection: false`; both feed the same event tracker and the
+  substream's normalized boxes overlay the main video (same aspect ratio). Vehicle detection
+  uses `GenerateObjectnessBasedSaliencyImageRequest` boxes + `ClassifyImageRequest` region
+  classification (Apple Vision has no built-in vehicle bounding-box model). Keep-alive requests
   (`GET_PARAMETER`, 15 s) maintain the camera session; a watchdog stops the connection after
   12 s without RTP packets and the app reconnects after a drop.
 - **Live audio:** the SDP's optional AAC track (MPEG4-GENERIC / AAC-hbr, fmtp `config=` →

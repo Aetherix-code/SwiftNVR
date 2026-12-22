@@ -114,6 +114,7 @@ final class AppModel {
     var liveVolume: Double = 0.8
 
     @ObservationIgnored private var pipelines: [String: PipelineHandle] = [:]
+    @ObservationIgnored private var detectionPipelines: [String: PipelineHandle] = [:]
     @ObservationIgnored private var openEvents: [String: [Int: OpenEvent]] = [:]
     @ObservationIgnored private var snapshotCache: [String: CGImage] = [:]
     @ObservationIgnored private var recordingsTask: Task<Void, Never>?
@@ -189,6 +190,11 @@ final class AppModel {
         pipelines.removeAll()
         for handle in handles.values {
             handle.pipeline.recorder?.finish()
+            handle.task.cancel()
+        }
+        let detectionHandles = detectionPipelines
+        detectionPipelines.removeAll()
+        for handle in detectionHandles.values {
             handle.task.cancel()
         }
     }
@@ -289,6 +295,7 @@ final class AppModel {
         case "Animals": events.filter { $0.objectClass == .animal }
         case "Faces": events.filter { $0.objectClass == .face }
         case "Text": events.filter { $0.objectClass == .text }
+        case "Vehicles": events.filter { $0.objectClass == .vehicle }
         default: events
         }
     }
@@ -414,7 +421,10 @@ final class AppModel {
             try database.saveSettings(settings)
             for camera in cameras {
                 if let handle = pipelines[camera.id] {
-                    handle.pipeline.settings.update(effectiveSettings(for: camera))
+                    handle.pipeline.settings.update(effectiveSettings(for: camera, detecting: !hasSeparateDetection(for: camera)))
+                }
+                if let detection = detectionPipelines[camera.id] {
+                    detection.pipeline.settings.update(effectiveSettings(for: camera, detecting: true))
                 }
             }
             enforceRetention()
@@ -446,7 +456,7 @@ final class AppModel {
     // MARK: - Live pipelines
 
     /// Global detection settings with per-camera overrides applied.
-    private func effectiveSettings(for camera: Camera) -> AppSettings {
+    private func effectiveSettings(for camera: Camera, detecting: Bool = true) -> AppSettings {
         var effective = settings
         if let objects = camera.detectionObjectsOverride {
             effective.enabledObjects = objects
@@ -460,10 +470,15 @@ final class AppModel {
         if let fps = camera.detectionFPSOverride {
             effective.detectionFPS = fps
         }
-        if !camera.isDetecting {
+        if !detecting || !camera.isDetecting {
             effective.enabledObjects = []
         }
         return effective
+    }
+
+    /// True when the camera has a separate (lower-resolution) RTSP stream dedicated to detection.
+    private func hasSeparateDetection(for camera: Camera) -> Bool {
+        camera.hasSeparateDetectionStream && (try? RTSPURL(camera.detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")) != nil
     }
 
     func startLivePipelines() {
@@ -482,12 +497,16 @@ final class AppModel {
         let recorder: StreamRecorder? = camera.recordingMode == .off
             ? nil
             : StreamRecorder(cameraID: camera.id, mode: camera.recordingMode)
+        let separateDetection = hasSeparateDetection(for: camera)
         let pipeline = CameraPipeline(
             name: camera.name,
             url: url,
-            settings: effectiveSettings(for: camera),
+            settings: effectiveSettings(for: camera, detecting: !separateDetection),
             regions: regions(forCamera: camera.id),
-            recorder: recorder
+            recorder: recorder,
+            enableDetection: !separateDetection,
+            generatePreview: true,
+            includeAudio: true
         )
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
@@ -496,10 +515,50 @@ final class AppModel {
             }
         }
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
+
+        if separateDetection {
+            startDetectionPipeline(for: camera)
+        }
+    }
+
+    /// Starts a second pipeline on the camera's low-resolution detection stream. It runs Vision
+    /// and tracking only; live preview, audio and recording stay on the main stream.
+    private func startDetectionPipeline(for camera: Camera) {
+        stopDetectionPipeline(for: camera.id, finalize: true)
+        guard camera.isDetecting,
+              let raw = camera.detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let url = try? RTSPURL(raw) else { return }
+
+        let pipeline = CameraPipeline(
+            name: "\(camera.name) (detection)",
+            url: url,
+            settings: effectiveSettings(for: camera, detecting: true),
+            regions: regions(forCamera: camera.id),
+            recorder: nil,
+            enableDetection: true,
+            generatePreview: false,
+            includeAudio: false
+        )
+        let task = Task { [weak self] in
+            for await update in pipeline.updates() {
+                guard let self else { break }
+                self.handleDetectionUpdate(update, cameraID: camera.id)
+            }
+        }
+        detectionPipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
+    }
+
+    private func stopDetectionPipeline(for cameraID: String, finalize: Bool) {
+        detectionPipelines.removeValue(forKey: cameraID)?.task.cancel()
+        if finalize {
+            finalizeOpenEvents(for: cameraID)
+            liveTracks[cameraID] = nil
+        }
     }
 
     func stopPipeline(for cameraID: String) {
         pipelines.removeValue(forKey: cameraID)?.task.cancel()
+        stopDetectionPipeline(for: cameraID, finalize: false)
         audioPlayers.removeValue(forKey: cameraID)?.reset()
         finalizeOpenEvents(for: cameraID)
         liveFrames[cameraID] = nil
@@ -525,11 +584,16 @@ final class AppModel {
             }
             audioPlayers[cameraID]?.enqueue(audio)
         }
-        cameraStatus[cameraID] = update.status
+        if cameraStatus[cameraID] != update.status {
+            cameraStatus[cameraID] = update.status
+        }
         if let frame = update.frame {
             liveFrames[cameraID] = frame
         }
-        liveTracks[cameraID] = update.activeTracks
+        let separateDetection = camera(withID: cameraID).map(hasSeparateDetection) ?? false
+        if !separateDetection, liveTracks[cameraID] != update.activeTracks {
+            liveTracks[cameraID] = update.activeTracks
+        }
 
         // Track how long a pipeline actually delivered video, so dropped streams can reconnect.
         if update.status.isStreaming, update.frameIndex > 0, streamingSince[cameraID] == nil {
@@ -551,6 +615,38 @@ final class AppModel {
             }
         }
 
+        if !separateDetection {
+            for event in update.trackerEvents {
+                switch event.kind {
+                case .started:
+                    createLiveEvent(from: event.track, cameraID: cameraID, at: event.timestamp)
+                case .ended:
+                    finishLiveEvent(trackID: event.track.id, cameraID: cameraID, at: event.timestamp)
+                case .updated:
+                    break
+                }
+            }
+        }
+
+        switch update.status {
+        case .idle, .failed:
+            finalizeOpenEvents(for: cameraID)
+            if !separateDetection {
+                liveTracks[cameraID] = []
+            }
+        default:
+            break
+        }
+    }
+
+    private func handleDetectionUpdate(_ update: PipelineUpdate, cameraID: String) {
+        guard camera(withID: cameraID) != nil else { return }
+        if liveTracks[cameraID] != update.activeTracks {
+            liveTracks[cameraID] = update.activeTracks
+        }
+        if let latency = update.detectionLatencyMs {
+            detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
+        }
         for event in update.trackerEvents {
             switch event.kind {
             case .started:
@@ -561,7 +657,6 @@ final class AppModel {
                 break
             }
         }
-
         switch update.status {
         case .idle, .failed:
             finalizeOpenEvents(for: cameraID)
@@ -691,8 +786,18 @@ final class AppModel {
         } catch {
             errorMessage = error.localizedDescription
         }
-        if let handle = pipelines[id] {
-            handle.pipeline.settings.update(effectiveSettings(for: cameras[index]))
+        let camera = cameras[index]
+        if hasSeparateDetection(for: camera) {
+            if value {
+                startDetectionPipeline(for: camera)
+            } else {
+                stopDetectionPipeline(for: id, finalize: true)
+            }
+            if let handle = pipelines[id] {
+                handle.pipeline.settings.update(effectiveSettings(for: camera, detecting: false))
+            }
+        } else if let handle = pipelines[id] {
+            handle.pipeline.settings.update(effectiveSettings(for: camera))
         }
     }
 
@@ -701,6 +806,7 @@ final class AppModel {
         _ id: String,
         name: String,
         rtspURL: String,
+        detectionURL: String?,
         isDetecting: Bool,
         detectionOverride: DetectionOverride?,
         recordingMode: RecordingMode
@@ -715,9 +821,19 @@ final class AppModel {
         let newURL = trimmedURL
         let newHost = parsed.host
 
+        let trimmedDetection = detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var newDetectionURL: String?
+        if trimmedDetection.isEmpty {
+            newDetectionURL = nil
+        } else {
+            _ = try RTSPURL(trimmedDetection)
+            newDetectionURL = trimmedDetection
+        }
+
         cameras[index].name = trimmedName
         cameras[index].rtspURL = newURL
         cameras[index].host = newHost
+        cameras[index].detectionURL = newDetectionURL
         cameras[index].isDetecting = isDetecting
         cameras[index].detectionObjectsOverride = detectionOverride?.enabledObjects
         cameras[index].detectionConfidenceOverride = detectionOverride?.confidence
@@ -735,8 +851,22 @@ final class AppModel {
             }
         }
 
-        if previous.rtspURL != newURL || previous.recordingMode != recordingMode {
+        if previous.rtspURL != newURL || previous.detectionURL != newDetectionURL || previous.recordingMode != recordingMode {
             startPipeline(for: updated)
+        } else if hasSeparateDetection(for: updated) {
+            if previous.isDetecting != updated.isDetecting {
+                if updated.isDetecting {
+                    startDetectionPipeline(for: updated)
+                } else {
+                    stopDetectionPipeline(for: id, finalize: true)
+                }
+            }
+            if let detection = detectionPipelines[id] {
+                detection.pipeline.settings.update(effectiveSettings(for: updated, detecting: true))
+            }
+            if let handle = pipelines[id] {
+                handle.pipeline.settings.update(effectiveSettings(for: updated, detecting: false))
+            }
         } else if let handle = pipelines[id] {
             handle.pipeline.settings.update(effectiveSettings(for: updated))
         }
@@ -811,6 +941,7 @@ final class AppModel {
 
     private func updatePipelineRegions(_ cameraID: String) {
         pipelines[cameraID]?.pipeline.regions.update(regions(forCamera: cameraID))
+        detectionPipelines[cameraID]?.pipeline.regions.update(regions(forCamera: cameraID))
     }
 
     // MARK: - Recordings

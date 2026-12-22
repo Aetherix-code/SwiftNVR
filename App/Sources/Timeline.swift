@@ -90,6 +90,7 @@ extension ObjectClass {
         case .animal: Theme.green
         case .face: Theme.purple
         case .text: Theme.blue
+        case .vehicle: Color(hex: 0x5AC8FA)
         }
     }
 
@@ -99,6 +100,7 @@ extension ObjectClass {
         case .animal: "pawprint.fill"
         case .face: "face.smiling"
         case .text: "text.viewfinder"
+        case .vehicle: "car.fill"
         }
     }
 }
@@ -193,6 +195,7 @@ struct ClassLegend: View {
             MiniLegend(color: Theme.green, title: "Animals")
             MiniLegend(color: Theme.purple, title: "Faces")
             MiniLegend(color: Theme.blue, title: "Text")
+            MiniLegend(color: Color(hex: 0x5AC8FA), title: "Vehicles")
         }
     }
 }

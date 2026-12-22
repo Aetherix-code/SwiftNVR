@@ -5,7 +5,7 @@ import Foundation
 
 /// Object classes SwiftNVR can detect using Apple's built-in Vision models.
 public enum ObjectClass: String, Codable, Sendable, CaseIterable {
-    case person, animal, face, text
+    case person, animal, face, text, vehicle
 
     public var title: String {
         switch self {
@@ -13,6 +13,7 @@ public enum ObjectClass: String, Codable, Sendable, CaseIterable {
         case .animal: "Animal"
         case .face: "Face"
         case .text: "Text"
+        case .vehicle: "Vehicle"
         }
     }
 
@@ -136,6 +137,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var detectionMinObjectSizeOverride: Double?
     public var detectionFPSOverride: Int?
     public var rtspURL: String
+    /// Optional lower-resolution RTSP stream used only for object detection.
+    public var detectionURL: String?
     public var recordingMode: RecordingMode
 
     public init(
@@ -152,6 +155,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         detectionMinObjectSizeOverride: Double? = nil,
         detectionFPSOverride: Int? = nil,
         rtspURL: String,
+        detectionURL: String? = nil,
         recordingMode: RecordingMode = .off
     ) {
         self.id = id
@@ -167,10 +171,16 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.detectionMinObjectSizeOverride = detectionMinObjectSizeOverride
         self.detectionFPSOverride = detectionFPSOverride
         self.rtspURL = rtspURL
+        self.detectionURL = detectionURL
         self.recordingMode = recordingMode
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }
+
+    public var hasSeparateDetectionStream: Bool {
+        guard let detectionURL else { return false }
+        return !detectionURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     /// True when any detection setting is overridden for this camera.
     public var hasCustomDetection: Bool {

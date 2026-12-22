@@ -437,21 +437,52 @@ public final class CameraPipeline: @unchecked Sendable {
     public let regions: RegionBox
     /// Optional stream-copy recorder that receives the compressed H.264 access units.
     public let recorder: StreamRecorder?
+    /// When false the stream is decoded for live preview/recording but no Vision detection runs
+    /// (used for the main stream when a separate low-resolution detection stream is configured).
+    public let enableDetection: Bool
+    /// When false no preview CGImages are generated (used by detection-only pipelines).
+    public let generatePreview: Bool
+    /// When false AAC packets are ignored (used by detection-only pipelines).
+    public let includeAudio: Bool
 
-    public init(name: String, url: RTSPURL, settings: AppSettings, regions: [CameraRegion] = [], recorder: StreamRecorder? = nil) {
+    public init(
+        name: String,
+        url: RTSPURL,
+        settings: AppSettings,
+        regions: [CameraRegion] = [],
+        recorder: StreamRecorder? = nil,
+        enableDetection: Bool = true,
+        generatePreview: Bool = true,
+        includeAudio: Bool = true
+    ) {
         self.cameraName = name
         self.url = url
         self.settings = PipelineSettings(settings)
         self.regions = RegionBox(regions)
         self.recorder = recorder
+        self.enableDetection = enableDetection
+        self.generatePreview = generatePreview
+        self.includeAudio = includeAudio
     }
 
-    public init(name: String, url: RTSPURL, settingsBox: PipelineSettings, regions: RegionBox = RegionBox([]), recorder: StreamRecorder? = nil) {
+    public init(
+        name: String,
+        url: RTSPURL,
+        settingsBox: PipelineSettings,
+        regions: RegionBox = RegionBox([]),
+        recorder: StreamRecorder? = nil,
+        enableDetection: Bool = true,
+        generatePreview: Bool = true,
+        includeAudio: Bool = true
+    ) {
         self.cameraName = name
         self.url = url
         self.settings = settingsBox
         self.regions = regions
         self.recorder = recorder
+        self.enableDetection = enableDetection
+        self.generatePreview = generatePreview
+        self.includeAudio = includeAudio
     }
 
     /// Starts the pipeline. Cancelling the consuming task (or the stream's termination) stops it.
@@ -551,7 +582,7 @@ public final class CameraPipeline: @unchecked Sendable {
         // Detection runs in its own task so a slow class (e.g. text recognition on a 5 MP
         // stream) can never block the packet reader and cause TCP back-pressure. New frames
         // wake it immediately; it drops to the latest frame when it falls behind.
-        let detectionTask = Task { [weak self] in
+        let detectionTask: Task<Void, Never>? = enableDetection ? Task { [weak self] in
             var lastRun = Date.distantPast
             for await _ in wakeStream {
                 if Task.isCancelled { break }
@@ -582,32 +613,31 @@ public final class CameraPipeline: @unchecked Sendable {
                     latency: latency
                 )
             }
-        }
+        } : nil
 
         defer {
             keepAliveTask.cancel()
             watchdogTask.cancel()
             wakeContinuation.finish()
-            detectionTask.cancel()
+            detectionTask?.cancel()
         }
 
         var depacketizer = H264Depacketizer()
-        var audioDepacketizer: AACDepacketizer? = info.audio.map {
+        var audioDepacketizer: AACDepacketizer? = includeAudio ? info.audio.map {
             AACDepacketizer(
                 payloadType: $0.payloadType,
                 sizeLength: $0.sizeLength,
                 indexLength: $0.indexLength,
                 indexDeltaLength: $0.indexDeltaLength
             )
-        }
-        let audioDecoder: AACDecoder? = info.audio.flatMap {
+        } : nil
+        let audioDecoder: AACDecoder? = includeAudio ? info.audio.flatMap {
             AACDecoder(sampleRate: $0.clockRate, channels: $0.channels, config: $0.config)
-        }
+        } : nil
         var accessUnit: [Data] = []
         let ciContext = CIContext(options: nil)
 
         var frameIndex = 0
-        var lastPreviewAt = Date.distantPast
         // Monotonic presentation clock derived from RTP timestamps (handles 32-bit wrap-around).
         var elapsedTicks: Int64 = 0
         var lastRTPTimestamp: UInt32?
@@ -664,23 +694,19 @@ public final class CameraPipeline: @unchecked Sendable {
             }
 
             frameIndex += 1
-            mailbox.put(DetectionMailbox.Item(pixelBuffer: pixelBuffer, presentationTime: presentationTime, frameIndex: frameIndex))
-            wakeContinuation.yield()
-
-            // Preview frame for the UI, throttled to at most 8 fps.
-            var preview: VideoFrame?
-            if Date().timeIntervalSince(lastPreviewAt) >= 1.0 / 8.0,
-               let image = Self.makeCGImage(from: pixelBuffer, context: ciContext) {
-                preview = VideoFrame(image: image, timestamp: Date())
-                lastPreviewAt = Date()
+            if enableDetection {
+                mailbox.put(DetectionMailbox.Item(pixelBuffer: pixelBuffer, presentationTime: presentationTime, frameIndex: frameIndex))
+                wakeContinuation.yield()
             }
 
-            // Emit when there is a new preview, and a lightweight update every other frame.
-            if preview != nil || frameIndex.isMultiple(of: 2) {
+            // Emit a preview for every decoded frame. (A wall-clock throttle close to the
+            // camera's frame rate aliases and halves the displayed FPS.)
+            if generatePreview,
+               let image = Self.makeCGImage(from: pixelBuffer, context: ciContext) {
                 emit(
                     continuation,
                     status: statusBox.current,
-                    frame: preview,
+                    frame: VideoFrame(image: image, timestamp: Date()),
                     active: trackerBox.active,
                     events: [],
                     index: frameIndex,
@@ -690,7 +716,7 @@ public final class CameraPipeline: @unchecked Sendable {
         }
 
         wakeContinuation.finish()
-        await detectionTask.value
+        await detectionTask?.value
         let finalEvents = trackerBox.finish(at: Date())
         recorder?.finish()
         emit(continuation, status: .idle, active: [], events: finalEvents, index: frameIndex)

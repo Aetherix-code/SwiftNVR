@@ -39,6 +39,8 @@ public struct Detection: Sendable, Hashable, Codable {
 /// - Animal  → `RecognizeAnimalsRequest` (cats, dogs)
 /// - Face    → `DetectFaceRectanglesRequest`
 /// - Text    → `RecognizeTextRequest`
+/// - Vehicle → `GenerateObjectnessBasedSaliencyImageRequest` to propose object boxes, then
+///             `ClassifyImageRequest` on each region to check for car/vehicle labels
 ///
 /// Only the enabled classes run. Results are converted to top-left normalized coordinates,
 /// filtered by confidence and minimum area, and sorted by confidence.
@@ -105,6 +107,10 @@ public struct VisionDetector: Sendable {
             }
         }
 
+        if enabledClasses.contains(.vehicle) {
+            detections += try await vehicleDetections(in: image, orientation: orientation)
+        }
+
         return postprocess(detections)
     }
 
@@ -143,7 +149,59 @@ public struct VisionDetector: Sendable {
             }
         }
 
+        if enabledClasses.contains(.vehicle) {
+            detections += try await vehicleDetections(in: pixelBuffer, orientation: orientation)
+        }
+
         return postprocess(detections)
+    }
+
+    // MARK: - Vehicles (Apple Vision saliency + image classification)
+
+    /// ImageNet-style labels that describe road vehicles. Apple Vision has no built-in vehicle
+    /// bounding-box detector, so we combine objectness saliency boxes with region classification.
+    private static let vehicleLabels: Set<String> = [
+        "automobile", "car", "sportscar", "sports car", "vehicle", "convertible", "minivan",
+        "pickup", "jeep", "cab", "limousine", "station wagon", "beach wagon", "moving van",
+        "police van", "trailer truck", "tow truck", "truck", "bus", "school bus", "motorcycle",
+        "bicycle", "suv", "coupe", "sedan", "hatchback", "van", "minibus", "fire engine",
+    ]
+
+    private func vehicleConfidence(for results: [ClassificationObservation]) -> Double? {
+        results
+            .filter { Self.vehicleLabels.contains($0.identifier.lowercased()) }
+            .map { Double($0.confidence) }
+            .max()
+    }
+
+    private func vehicleDetections(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
+        let saliency = try await GenerateObjectnessBasedSaliencyImageRequest().perform(on: image, orientation: orientation)
+        var detections: [Detection] = []
+        for object in saliency.salientObjects {
+            guard object.boundingBox.width > 0.02, object.boundingBox.height > 0.02 else { continue }
+            var classify = ClassifyImageRequest()
+            classify.regionOfInterest = object.boundingBox
+            let results = try await classify.perform(on: image, orientation: orientation)
+            guard let labelConfidence = vehicleConfidence(for: results) else { continue }
+            let confidence = max(labelConfidence, Double(object.confidence))
+            detections.append(makeDetection(.vehicle, confidence: confidence, from: object.boundingBox))
+        }
+        return detections
+    }
+
+    private func vehicleDetections(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
+        let saliency = try await GenerateObjectnessBasedSaliencyImageRequest().perform(on: pixelBuffer, orientation: orientation)
+        var detections: [Detection] = []
+        for object in saliency.salientObjects {
+            guard object.boundingBox.width > 0.02, object.boundingBox.height > 0.02 else { continue }
+            var classify = ClassifyImageRequest()
+            classify.regionOfInterest = object.boundingBox
+            let results = try await classify.perform(on: pixelBuffer, orientation: orientation)
+            guard let labelConfidence = vehicleConfidence(for: results) else { continue }
+            let confidence = max(labelConfidence, Double(object.confidence))
+            detections.append(makeDetection(.vehicle, confidence: confidence, from: object.boundingBox))
+        }
+        return detections
     }
 
     // MARK: - Geometry & filtering

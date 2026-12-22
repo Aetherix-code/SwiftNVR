@@ -23,26 +23,31 @@ struct FeedView<Overlay: View>: View {
 
     var body: some View {
         GeometryReader { geo in
-            ZStack {
+            let imageSize = image.map { CGSize(width: $0.width, height: $0.height) }
+            let contentRect = Self.aspectFitRect(imageSize: imageSize, in: geo.size)
+
+            ZStack(alignment: .topLeading) {
+                Color(hex: 0x0B0F15)
+
                 if let image {
                     Image(decorative: image, scale: 1)
                         .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
+                        .interpolation(.medium)
+                        .frame(width: contentRect.width, height: contentRect.height)
+                        .position(x: contentRect.midX, y: contentRect.midY)
                     RadialGradient(
                         colors: [.clear, .black.opacity(0.45)],
                         center: .center,
-                        startRadius: min(geo.size.width, geo.size.height) * 0.38,
-                        endRadius: max(geo.size.width, geo.size.height) * 0.78
+                        startRadius: min(contentRect.width, contentRect.height) * 0.38,
+                        endRadius: max(contentRect.width, contentRect.height) * 0.78
                     )
+                    .frame(width: contentRect.width, height: contentRect.height)
+                    .position(x: contentRect.midX, y: contentRect.midY)
                     .allowsHitTesting(false)
-                } else {
-                    Color(hex: 0x0B0F15)
                 }
 
                 ForEach(Array(boxes.enumerated()), id: \.offset) { _, box in
-                    BBoxOverlay(box: box, showLabel: showBoxLabels, size: geo.size)
+                    BBoxOverlay(box: box, showLabel: showBoxLabels, size: contentRect.size, origin: contentRect.origin)
                 }
 
                 overlay()
@@ -52,6 +57,22 @@ struct FeedView<Overlay: View>: View {
         }
         .background(Color(hex: 0x0B0F15))
         .clipped()
+    }
+
+    /// Largest rect with the image's aspect ratio that fits inside the view (letterboxing / pillarboxing).
+    static func aspectFitRect(imageSize: CGSize?, in bounds: CGSize) -> CGRect {
+        guard let imageSize, imageSize.width > 0, imageSize.height > 0,
+              bounds.width > 0, bounds.height > 0 else {
+            return CGRect(origin: .zero, size: bounds)
+        }
+        let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+        let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        return CGRect(
+            x: (bounds.width - size.width) / 2,
+            y: (bounds.height - size.height) / 2,
+            width: size.width,
+            height: size.height
+        )
     }
 }
 
@@ -65,11 +86,12 @@ struct BBoxOverlay: View {
     let box: BoundingBox
     let showLabel: Bool
     let size: CGSize
+    var origin: CGPoint = .zero
 
     var body: some View {
         let rect = CGRect(
-            x: box.x * size.width,
-            y: box.y * size.height,
+            x: origin.x + box.x * size.width,
+            y: origin.y + box.y * size.height,
             width: max(1, box.width * size.width),
             height: max(1, box.height * size.height)
         )
@@ -156,6 +178,7 @@ extension ObjectClass {
         case .animal: (Color(hex: 0x06170A), Theme.green.opacity(0.85))
         case .face: (.white, Theme.purple.opacity(0.9))
         case .text: (.white, Theme.blue.opacity(0.9))
+        case .vehicle: (Color(hex: 0x06171F), Color(hex: 0x5AC8FA).opacity(0.9))
         }
     }
 }

@@ -77,6 +77,7 @@ struct AppDatabaseTests {
         camera.detectionConfidenceOverride = 0.45
         camera.detectionMinObjectSizeOverride = 0.12
         camera.detectionFPSOverride = 10
+        camera.detectionURL = "rtsp://user:pass@192.168.1.50/sub"
         camera.recordingMode = .events
         try db.saveCamera(camera)
 
@@ -89,6 +90,8 @@ struct AppDatabaseTests {
         #expect(reloaded.detectionMinObjectSizeOverride == 0.12)
         #expect(reloaded.detectionFPSOverride == 10)
         #expect(reloaded.hasCustomDetection)
+        #expect(reloaded.detectionURL == "rtsp://user:pass@192.168.1.50/sub")
+        #expect(reloaded.hasSeparateDetectionStream)
         #expect(reloaded.recordingMode == .events)
         #expect(reloaded.isLive)
 
