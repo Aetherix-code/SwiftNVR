@@ -19,6 +19,7 @@ struct SettingsRecordingPanel: View {
     var body: some View {
         VStack(spacing: 12) {
             storageCard
+            fileLengthCard
             diskLimitCard
             retentionCard
             deleteCard
@@ -131,6 +132,39 @@ struct SettingsRecordingPanel: View {
             diskTotalBytes = Int64(total)
         }
         appUsageBytes = AppPaths.storageUsageBytes()
+    }
+
+    // MARK: - File length
+
+    private var fileLengthCard: some View {
+        let options = [1, 5, 10, 15, 30, 60]
+        let current = model.settings.recordingSegmentMinutes
+        return Card {
+            VStack(alignment: .leading, spacing: 0) {
+                CardHeader(
+                    title: "Recording files",
+                    subtitle: "How long each MP4 file records before a new file is started. Existing files keep their current length."
+                )
+                HStack(spacing: 12) {
+                    Text("File length")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.text2)
+                    Spacer(minLength: 8)
+                    HStack(spacing: 6) {
+                        ForEach(options, id: \.self) { minutes in
+                            ChipButton(title: "\(minutes) min", isOn: current == minutes) {
+                                var updated = model.settings
+                                updated.recordingSegmentMinutes = minutes
+                                model.settings = updated
+                                model.saveSettings()
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 8)
+                .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+            }
+        }
     }
 
     // MARK: - Disk limit

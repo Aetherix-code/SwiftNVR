@@ -289,7 +289,7 @@ struct CameraEditorView: View {
         case .off:
             "Nothing is recorded."
         case .continuous:
-            "Records continuously in 1-minute MP4 files."
+            "Records continuously in MP4 files (\(model.settings.recordingSegmentMinutes) min each, set in Settings → Recording)."
         case .events:
             "Records only while objects are detected, including 5 seconds before and after."
         }

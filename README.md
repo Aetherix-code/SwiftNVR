@@ -71,7 +71,9 @@ cd Packages/SwiftNVRKit && swift test
   ignore detections inside them. Changes apply to the running pipeline.
 - **Recording** — per camera in the camera editor: **Off**, **Continuous** (one-minute MP4
   files, H.264 stream copy via AVAssetWriter, no re-encoding) or **When objects are detected**
-  (5 s pre-roll and 5 s post-roll). Video is stream-copied H.264; when the camera has an AAC
+  (5 s pre-roll and 5 s post-roll). MP4 files rotate every **5 minutes** by default; the file
+  length is configurable in **Settings → Recording** (1 / 5 / 10 / 15 / 30 / 60 min) and
+  applies live to running recorders. Video is stream-copied H.264; when the camera has an AAC
   audio track the decoded live audio is muxed into the MP4 as an AAC track (aligned to the
   video timeline, including event pre/post-roll). Files are written to `recordings/<camera>/`. The camera page
   has one full-width **Timeline** card: a multi-day colorful horizontal timeline with a cursor

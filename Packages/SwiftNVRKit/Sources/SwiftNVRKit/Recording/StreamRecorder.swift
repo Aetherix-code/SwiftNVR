@@ -17,7 +17,7 @@ public final class StreamRecorder: @unchecked Sendable {
     public let mode: RecordingMode
     public let directory: URL
 
-    private let segmentDuration: TimeInterval
+    private var segmentDuration: TimeInterval
     private let preRoll: TimeInterval
     private let postRoll: TimeInterval
 
@@ -73,6 +73,13 @@ public final class StreamRecorder: @unchecked Sendable {
 
     deinit {
         finish()
+    }
+
+    /// Changes the MP4 segment length for subsequent rotations (also affects the open file).
+    public func setSegmentDuration(_ duration: TimeInterval) {
+        queue.sync {
+            self.segmentDuration = max(0.1, duration)
+        }
     }
 
     /// Configures an AAC audio track for subsequent recordings. Call once before appending frames.

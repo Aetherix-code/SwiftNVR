@@ -362,6 +362,8 @@ public struct AppSettings: Codable, Sendable, Hashable {
     public var storageLimitGB: Int = 50
     /// Light / dark / follow the system appearance.
     public var appearance: AppAppearance = .system
+    /// How many minutes each continuous/events MP4 file records before rotating.
+    public var recordingSegmentMinutes: Int = 5
 
     public init() {}
 

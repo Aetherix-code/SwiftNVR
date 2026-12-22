@@ -510,6 +510,7 @@ final class AppModel {
             for camera in cameras {
                 if let handle = pipelines[camera.id] {
                     handle.pipeline.settings.update(effectiveSettings(for: camera, detecting: !hasSeparateDetection(for: camera)))
+                    handle.pipeline.recorder?.setSegmentDuration(TimeInterval(max(1, settings.recordingSegmentMinutes)) * 60)
                 }
                 if let detection = detectionPipelines[camera.id] {
                     detection.pipeline.settings.update(effectiveSettings(for: camera, detecting: true))
@@ -584,7 +585,11 @@ final class AppModel {
         }
         let recorder: StreamRecorder? = camera.recordingMode == .off
             ? nil
-            : StreamRecorder(cameraID: camera.id, mode: camera.recordingMode)
+            : StreamRecorder(
+                cameraID: camera.id,
+                mode: camera.recordingMode,
+                segmentDuration: TimeInterval(max(1, settings.recordingSegmentMinutes)) * 60
+            )
         let separateDetection = hasSeparateDetection(for: camera)
         let pipeline = CameraPipeline(
             name: camera.name,

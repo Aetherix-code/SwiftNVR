@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -107,7 +107,8 @@ public final class AppDatabase: @unchecked Sendable {
                         enabledObjects TEXT NOT NULL,
                         recordingRetentionDays INTEGER NOT NULL DEFAULT 30,
                         storageLimitGB INTEGER NOT NULL DEFAULT 50,
-                        appearance TEXT NOT NULL DEFAULT 'system'
+                        appearance TEXT NOT NULL DEFAULT 'system',
+                        recordingSegmentMinutes INTEGER NOT NULL DEFAULT 5
                     );
                     CREATE TABLE region (
                         id TEXT PRIMARY KEY,
@@ -301,6 +302,20 @@ public final class AppDatabase: @unchecked Sendable {
                     try connection.run(
                         "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                         [.text("v11"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
+
+            if !applied.contains("v12") {
+                try connection.transaction {
+                    // Configurable recording file length (minutes per MP4 segment).
+                    let settingsColumns = try connection.query("PRAGMA table_info(app_settings)") { $0.string(1) }
+                    if !settingsColumns.contains("recordingSegmentMinutes") {
+                        try connection.execute("ALTER TABLE app_settings ADD COLUMN recordingSegmentMinutes INTEGER NOT NULL DEFAULT 5")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v12"), .double(Date().timeIntervalSince1970)]
                     )
                 }
             }
@@ -631,7 +646,7 @@ public final class AppDatabase: @unchecked Sendable {
     public func settings() throws -> AppSettings {
         let stored: AppSettings? = try withLock {
             try connection.query("""
-                SELECT confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance
+                SELECT confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes
                 FROM app_settings WHERE id = 1
                 """) { row in
                 var settings = AppSettings()
@@ -642,6 +657,7 @@ public final class AppDatabase: @unchecked Sendable {
                 settings.recordingRetentionDays = row.int(4)
                 settings.storageLimitGB = row.int(5)
                 settings.appearance = AppAppearance(rawValue: row.string(6)) ?? .system
+                settings.recordingSegmentMinutes = row.int(7)
                 return settings
             }.first
         }
@@ -651,14 +667,15 @@ public final class AppDatabase: @unchecked Sendable {
     public func saveSettings(_ settings: AppSettings) throws {
         try withLock {
             try connection.run("""
-                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     confidence = excluded.confidence, minObjectSize = excluded.minObjectSize,
                     detectionFPS = excluded.detectionFPS, enabledObjects = excluded.enabledObjects,
                     recordingRetentionDays = excluded.recordingRetentionDays,
                     storageLimitGB = excluded.storageLimitGB,
-                    appearance = excluded.appearance
+                    appearance = excluded.appearance,
+                    recordingSegmentMinutes = excluded.recordingSegmentMinutes
                 """, [
                     .double(settings.confidence),
                     .double(settings.minObjectSize),
@@ -667,6 +684,7 @@ public final class AppDatabase: @unchecked Sendable {
                     .int(settings.recordingRetentionDays),
                     .int(settings.storageLimitGB),
                     .text(settings.appearance.rawValue),
+                    .int(settings.recordingSegmentMinutes),
                 ])
         }
     }
