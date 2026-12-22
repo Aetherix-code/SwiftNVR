@@ -25,6 +25,7 @@
 		E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */; };
 		ECAD7BEB5610D51FB8FE9074 /* LiveAudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */; };
 		F44A8ED911D1C8C0645A1E1A /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D41B944948585B227FFF0424 /* AppModel.swift */; };
+		F48C589CB329680B9F62F295 /* EventVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37A2E51EF0A4BA9129BA36D5 /* EventVideo.swift */; };
 		F9D9B4190D46C11478131614 /* Timeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85E406263E31C50B4394E750 /* Timeline.swift */; };
 		FE58AC5131C5D929B4A20DF5 /* SwiftNVRApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */; };
 /* End PBXBuildFile section */
@@ -34,6 +35,7 @@
 		194F227E25508FB258D89120 /* InboxScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxScreen.swift; sourceTree = "<group>"; };
 		2D691FC3DC16E83C05FD3927 /* CameraTimelineSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraTimelineSection.swift; sourceTree = "<group>"; };
 		2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
+		37A2E51EF0A4BA9129BA36D5 /* EventVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventVideo.swift; sourceTree = "<group>"; };
 		38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreen.swift; sourceTree = "<group>"; };
 		3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftNVRApp.swift; sourceTree = "<group>"; };
 		5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenCameraView.swift; sourceTree = "<group>"; };
@@ -89,6 +91,7 @@
 				D41B944948585B227FFF0424 /* AppModel.swift */,
 				B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */,
 				D987CC75D33061264A1C6FB2 /* DesignSystem.swift */,
+				37A2E51EF0A4BA9129BA36D5 /* EventVideo.swift */,
 				E82C2E7B8D28ADD979EF7309 /* FeedView.swift */,
 				5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */,
 				8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */,
@@ -202,6 +205,7 @@
 				5D531E8B365A73D8F862C8AE /* CameraTimelineSection.swift in Sources */,
 				E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */,
 				582590ACB630C842DB7A6C5C /* DesignSystem.swift in Sources */,
+				F48C589CB329680B9F62F295 /* EventVideo.swift in Sources */,
 				200760EDA8134768A351512F /* FeedView.swift in Sources */,
 				67C16058D9AB962AD374FBF9 /* FullScreenCameraView.swift in Sources */,
 				68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */,

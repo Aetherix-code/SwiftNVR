@@ -171,7 +171,7 @@ struct EventDetailPanel: View {
     @Environment(AppModel.self) private var model
     let event: DetectionEvent
 
-    @State private var playing: CameraRecording?
+    @State private var showVideo = false
     @State private var confirmDelete = false
 
     var body: some View {
@@ -220,22 +220,14 @@ struct EventDetailPanel: View {
             }
 
             if !linkedRecordings.isEmpty {
-                VStack(spacing: 6) {
-                    ForEach(Array(linkedRecordings.enumerated()), id: \.element.id) { index, clip in
-                        Button {
-                            playing = clip
-                        } label: {
-                            Label(
-                                linkedRecordings.count == 1 ? "Play Video" : "Play Part \(index + 1)",
-                                systemImage: "play.fill"
-                            )
-                            .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(ChromeButtonStyle(kind: .standard))
-                        .help("Play event video")
-                    }
+                Button {
+                    showVideo = true
+                } label: {
+                    Label("Play Video", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(ChromeButtonStyle(kind: .standard))
+                .help("Play event video")
             }
 
             Button {
@@ -261,8 +253,9 @@ struct EventDetailPanel: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
-        .sheet(item: $playing) { recording in
-            RecordingPlayerView(recording: recording)
+        .sheet(isPresented: $showVideo) {
+            EventVideoSheet(event: event)
+                .environment(model)
         }
         .confirmationDialog(
             "Delete this event?",
@@ -270,7 +263,7 @@ struct EventDetailPanel: View {
             titleVisibility: .visible
         ) {
             Button("Delete Event", role: .destructive) {
-                playing = nil
+                showVideo = false
                 model.deleteEvent(event.id)
             }
             Button("Cancel", role: .cancel) {}

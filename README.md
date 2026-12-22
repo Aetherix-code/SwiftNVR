@@ -81,8 +81,10 @@ cd Packages/SwiftNVRKit && swift test
   pans across days when the cursor crosses a day boundary). From the user's perspective an
   event *is* the recording: there are no separate recording rows or entities — events with
   saved video show a play button and open their video inline in the event modal; clips that
-  cover no event stay hidden on disk. Clicking an event opens an in-page modal with its
-  snapshot/video player, tags and details, without leaving the camera. **Settings → Recording**
+  cover no event stay hidden on disk. The event player plays exactly the event window (5 s
+  before the event through 5 s after its end), automatically stitching across file segments,
+  and **Save Video…** exports that trimmed range as a single MP4. Clicking an event opens an
+  in-page modal with its snapshot/video player, tags and details, without leaving the camera. **Settings → Recording**
   shows disk usage and lets you set the retention period (default 30 days), a **Disk Limit**
   (default 50 GB, 5 GB steps) — when total SwiftNVR storage (recordings, snapshots and
   database) exceeds it the oldest recordings are deleted automatically — or delete all

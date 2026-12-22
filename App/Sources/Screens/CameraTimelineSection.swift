@@ -564,18 +564,10 @@ struct CameraEventModal: View {
     @Environment(\.dismiss) private var dismiss
     let event: DetectionEvent
 
-    @State private var selectedClipID: String?
     @State private var confirmDelete = false
 
     private var linkedRecordings: [CameraRecording] {
         model.recordings(forEvent: event)
-    }
-
-    private var selectedClip: CameraRecording? {
-        if let selectedClipID, let clip = linkedRecordings.first(where: { $0.id == selectedClipID }) {
-            return clip
-        }
-        return linkedRecordings.first
     }
 
     var body: some View {
@@ -633,66 +625,9 @@ struct CameraEventModal: View {
 
     @ViewBuilder
     private var media: some View {
-        if let clip = selectedClip {
-            VStack(alignment: .leading, spacing: 8) {
-                PlayerView(url: clip.url)
-                    .frame(width: 580, height: 360)
-                    .background(Color.black)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
-
-                if linkedRecordings.count > 1 {
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 6) {
-                            ForEach(linkedRecordings) { recording in
-                                let isSelected = recording.id == clip.id
-                                Button {
-                                    selectedClipID = recording.id
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Circle().fill(Theme.red).frame(width: 5, height: 5)
-                                        Text(RecordingTime.clock(for: recording.startedAt))
-                                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                        Text(recording.sizeText)
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(Theme.text3)
-                                    }
-                                    .padding(.horizontal, 9)
-                                    .frame(height: 26)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 7)
-                                            .fill(isSelected ? Theme.red.opacity(0.18) : Theme.fill(0.05))
-                                    )
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7)
-                                            .strokeBorder(isSelected ? Theme.red.opacity(0.5) : Theme.line, lineWidth: 1)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .scrollIndicators(.hidden)
-                }
-
-                HStack(spacing: 8) {
-                    Image(systemName: "play.rectangle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.red)
-                    Text("Video · \(RecordingTime.clock(for: clip.startedAt)) · \(clip.sizeText)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.text2)
-                        .lineLimit(1)
-                    Spacer(minLength: 8)
-                    Button {
-                        NSWorkspace.shared.activateFileViewerSelecting([clip.url])
-                    } label: {
-                        Label("Show in Finder", systemImage: "folder")
-                    }
-                    .buttonStyle(ChromeButtonStyle(kind: .ghost, small: true))
-                }
-            }
-            .frame(width: 580, alignment: .leading)
+        if !linkedRecordings.isEmpty {
+            EventVideoPlayerView(event: event)
+                .frame(width: 580, height: 400, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if let image = model.snapshotImage(for: event) {
@@ -703,7 +638,7 @@ struct CameraEventModal: View {
                 } else {
                     ZStack {
                         LinearGradient(
-                            colors: [event.objectClass.timelineColor.opacity(0.28), Color(hex: 0x12161E)],
+                            colors: [event.objectClass.timelineColor.opacity(0.28), Theme.card],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -800,60 +735,40 @@ struct CameraEventModal: View {
     }
 }
 
-// MARK: - Player sheet
-
-struct RecordingPlayerView: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    let recording: CameraRecording
-
-    var body: some View {
-        ZStack {
-            Theme.window.ignoresSafeArea()
-            VStack(spacing: 0) {
-                header
-                Rectangle().fill(Theme.line).frame(height: 1)
-                PlayerView(url: recording.url)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black)
-            }
-        }
-        .frame(width: 860, height: 560)
-        .preferredColorScheme(model.preferredColorScheme)
-    }
-
-    private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Video")
-                    .font(.system(size: 15, weight: .semibold))
-                    .tracking(-0.2)
-                Text("\(RecordingTime.full(for: recording.startedAt)) · \(recording.sizeText)")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.text3)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 12)
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-            }
-            .buttonStyle(ChromeButtonStyle(kind: .ghost, small: true, iconOnly: true))
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
-    }
-}
-
 /// AVKit player view (inline transport controls) that starts playing as soon as it appears
 /// and pauses + releases its player when removed from the hierarchy.
 struct PlayerView: NSViewRepresentable {
-    let url: URL
+    enum Source {
+        case url(URL)
+        case asset(AVAsset)
+    }
+
+    let source: Source
+
+    init(url: URL) {
+        source = .url(url)
+    }
+
+    init(asset: AVAsset) {
+        source = .asset(asset)
+    }
 
     final class Coordinator {
-        var url: URL?
+        var key: String?
+    }
+
+    private var key: String {
+        switch source {
+        case .url(let url): "url:\(url.path)"
+        case .asset(let asset): "asset:\(ObjectIdentifier(asset))"
+        }
+    }
+
+    private func makeItem() -> AVPlayerItem {
+        switch source {
+        case .url(let url): AVPlayerItem(url: url)
+        case .asset(let asset): AVPlayerItem(asset: asset)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -864,18 +779,18 @@ struct PlayerView: NSViewRepresentable {
         let view = AVPlayerView()
         view.controlsStyle = .inline
         view.videoGravity = .resizeAspect
-        let player = AVPlayer(url: url)
+        let player = AVPlayer(playerItem: makeItem())
         view.player = player
-        context.coordinator.url = url
+        context.coordinator.key = key
         player.play()
         return view
     }
 
     func updateNSView(_ view: AVPlayerView, context: Context) {
-        guard context.coordinator.url != url else { return }
-        context.coordinator.url = url
+        guard context.coordinator.key != key else { return }
+        context.coordinator.key = key
         view.player?.pause()
-        let player = AVPlayer(url: url)
+        let player = AVPlayer(playerItem: makeItem())
         view.player = player
         player.play()
     }
@@ -883,7 +798,7 @@ struct PlayerView: NSViewRepresentable {
     static func dismantleNSView(_ view: AVPlayerView, coordinator: Coordinator) {
         view.player?.pause()
         view.player = nil
-        coordinator.url = nil
+        coordinator.key = nil
     }
 }
 
