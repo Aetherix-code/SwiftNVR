@@ -31,10 +31,12 @@ configuration files.
 - **`SwiftNVRKit`** — SQLite store (system libsqlite3, WAL, in-code migrations), models for
   cameras, events and settings, zero-config bootstrap and fixture seeding.
 - **Capture stack (Swift, no helpers)** — `RTSPClient` (RTSP over TCP with interleaved RTP,
-  Basic auth, SDP parsing), `H264Depacketizer` (RFC 6184 single NAL / STAP-A / FU-A) and
-  `H264Decoder` (VideoToolbox → BGRA `CVPixelBuffer`, parameter sets from SDP or in-band).
-  Verified end-to-end in tests against an in-process mock RTSP camera streaming a real H.264
-  bitstream produced by VideoToolbox.
+  **Basic and Digest authentication** — MD5 / SHA-256, `qop=auth`, stale-nonce retry — and a
+  lenient credential parser that percent-decodes user/password and tolerates raw `@` or `:` in
+  passwords), `H264Depacketizer` (RFC 6184 single NAL / STAP-A / FU-A) and `H264Decoder`
+  (VideoToolbox → BGRA `CVPixelBuffer`, parameter sets from SDP or in-band). Verified end-to-end
+  in tests against an in-process mock RTSP camera (unauthenticated, Basic and Digest) streaming a
+  real H.264 bitstream produced by VideoToolbox.
 - **Detection** — `VisionDetector` runs Apple's built-in Vision models on images or
   `CVPixelBuffer`s: `DetectHumanRectanglesRequest` (person), `RecognizeAnimalsRequest` (animal),
   `DetectFaceRectanglesRequest` (face) and `RecognizeTextRequest` (text). Enabled classes,

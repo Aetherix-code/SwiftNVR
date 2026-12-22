@@ -9,11 +9,23 @@ public enum CaptureError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidURL(let value): "Invalid RTSP URL: \(value)"
-        case .connectionClosed: "The camera closed the connection."
-        case .rtspError(let method, let status): "RTSP \(method) failed with status \(status)."
-        case .unsupportedStream(let message): message
-        case .decoder(let message): "Video decoder error: \(message)"
+        case .invalidURL(let value):
+            "Invalid RTSP URL: \(value)"
+        case .connectionClosed:
+            "The camera closed the connection."
+        case .rtspError(let method, let status):
+            switch status {
+            case 401, 403:
+                "The camera rejected the login (RTSP \(method) \(status)). Check the username and password in the RTSP URL — special characters such as @ : / ? # must be percent-encoded (for example @ → %40)."
+            case 404:
+                "RTSP \(method) failed with status 404 — check the stream path in the RTSP URL."
+            default:
+                "RTSP \(method) failed with status \(status)."
+            }
+        case .unsupportedStream(let message):
+            message
+        case .decoder(let message):
+            "Video decoder error: \(message)"
         }
     }
 }
@@ -27,21 +39,66 @@ public struct RTSPURL: Sendable, Hashable {
     public let username: String?
     public let password: String?
 
+    /// Lenient parser: tolerates unencoded `@` or `:` inside the password (the credentials are split
+    /// at the last `@` of the authority), and percent-decodes credentials that are encoded.
     public init(_ string: String) throws {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(), scheme == "rtsp" || scheme == "rtsps",
-              let host = url.host, !host.isEmpty else {
-            throw CaptureError.invalidURL(string)
+        guard let schemeRange = trimmed.range(of: "://") else { throw CaptureError.invalidURL(string) }
+        let scheme = trimmed[..<schemeRange.lowerBound].lowercased()
+        guard scheme == "rtsp" || scheme == "rtsps" else { throw CaptureError.invalidURL(string) }
+
+        let afterScheme = trimmed[schemeRange.upperBound...]
+        let authorityEnd = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
+        let authority = afterScheme[..<authorityEnd]
+        var path = String(afterScheme[authorityEnd...])
+        if path.isEmpty {
+            path = "/"
+        } else if !path.hasPrefix("/") {
+            path = "/" + path
         }
+
+        var username: String?
+        var password: String?
+        var hostPort = authority
+        if let at = authority.lastIndex(of: "@") {
+            let credentials = authority[..<at]
+            hostPort = authority[authority.index(after: at)...]
+            if let colon = credentials.firstIndex(of: ":") {
+                username = Self.decode(credentials[..<colon])
+                password = Self.decode(credentials[credentials.index(after: colon)...])
+            } else {
+                username = Self.decode(credentials)
+            }
+        }
+
+        var host = String(hostPort).trimmingCharacters(in: .whitespaces)
+        var port = scheme == "rtsps" ? 322 : 554
+        if host.hasPrefix("[") {
+            // IPv6 literal: [::1]:554
+            if let close = host.firstIndex(of: "]") {
+                let remainder = host[host.index(after: close)...]
+                if remainder.hasPrefix(":"), let parsed = Int(remainder.dropFirst()) {
+                    port = parsed
+                }
+                host = String(host[...close])
+            }
+        } else if let colon = host.lastIndex(of: ":"), let parsed = Int(host[host.index(after: colon)...]) {
+            port = parsed
+            host = String(host[..<colon])
+        }
+        guard !host.isEmpty, (1...65535).contains(port) else { throw CaptureError.invalidURL(string) }
+
         self.raw = trimmed
         self.host = host
-        self.port = url.port ?? (scheme == "rtsps" ? 322 : 554)
-        var path = url.path.isEmpty ? "/" : url.path
-        if let query = url.query { path += "?" + query }
+        self.port = port
         self.path = path
-        self.username = url.user
-        self.password = url.password
+        self.username = username
+        self.password = password
+    }
+
+    private static func decode(_ substring: Substring) -> String {
+        let raw = String(substring)
+        return raw.removingPercentEncoding ?? raw
     }
 
     /// `rtsp://host[:port]/path` without credentials — used in RTSP request lines.
@@ -149,7 +206,15 @@ enum SDPParser {
 struct RTSPResponse: Sendable {
     var statusCode: Int
     var headers: [String: String]
+    /// Every `WWW-Authenticate` header value, in order (a camera may offer Digest and Basic).
+    var authenticateChallenges: [String]
     var body: Data
+}
+
+struct RTSPHead: Sendable {
+    var statusCode: Int
+    var headers: [String: String]
+    var authenticateChallenges: [String]
 }
 
 enum RTSPMessage {
@@ -167,18 +232,22 @@ enum RTSPMessage {
     }
 
     /// Parses the status line and headers of an RTSP response head (without the trailing blank line).
-    static func parseHead(_ text: String) -> (statusCode: Int, headers: [String: String]) {
+    static func parseHead(_ text: String) -> RTSPHead {
         var lines = text.components(separatedBy: "\r\n")
         let statusLine = lines.first ?? ""
         if !lines.isEmpty { lines.removeFirst() }
         var headers: [String: String] = [:]
+        var challenges: [String] = []
         for line in lines {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             headers[key] = value
+            if key == "www-authenticate" {
+                challenges.append(value)
+            }
         }
         let statusCode = Int(statusLine.split(separator: " ").dropFirst().first ?? "") ?? 0
-        return (statusCode, headers)
+        return RTSPHead(statusCode: statusCode, headers: headers, authenticateChallenges: challenges)
     }
 }

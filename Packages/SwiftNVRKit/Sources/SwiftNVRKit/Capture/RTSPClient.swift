@@ -21,6 +21,13 @@ public final class RTSPClient: @unchecked Sendable {
     private var sessionID: String?
     private var isConnected = false
 
+    private enum AuthState {
+        case none
+        case basic
+        case digest(challenge: DigestChallenge, nonceCount: Int)
+    }
+    private var authState: AuthState = .none
+
     public init(url: RTSPURL) {
         self.url = url
         let host = NWEndpoint.Host(url.host)
@@ -92,8 +99,8 @@ public final class RTSPClient: @unchecked Sendable {
                 // A server message (e.g. keep-alive response) — consume it when complete.
                 if let range = buffer.range(of: Data("\r\n\r\n".utf8)) {
                     let headText = String(decoding: buffer[buffer.startIndex..<range.lowerBound], as: UTF8.self)
-                    let (_, headers) = RTSPMessage.parseHead(headText)
-                    let contentLength = Int(headers["content-length"] ?? "") ?? 0
+                    let head = RTSPMessage.parseHead(headText)
+                    let contentLength = Int(head.headers["content-length"] ?? "") ?? 0
                     let total = (range.upperBound - buffer.startIndex) + contentLength
                     if buffer.count >= total {
                         buffer.removeFirst(total)
@@ -184,7 +191,50 @@ public final class RTSPClient: @unchecked Sendable {
         }
     }
 
+    /// Sends a request and transparently handles 401 challenges: Digest is preferred when offered,
+    /// Basic is used when that is all the camera supports. A stale nonce gets one extra retry.
     private func request(_ method: String, url requestURL: String? = nil, headers: [String: String] = [:]) async throws -> RTSPResponse {
+        let target = requestURL ?? url.baseURL
+        var response = try await sendRequest(method, url: target, headers: headers)
+        guard response.statusCode == 401 else { return response }
+
+        for _ in 0..<2 {
+            guard let challenge = bestChallenge(from: response) else { break }
+            switch challenge {
+            case .digest(let digest):
+                authState = .digest(challenge: digest, nonceCount: 0)
+            case .basic:
+                if case .digest = authState {
+                    // The camera already told us Digest is what it wants; don't downgrade.
+                } else {
+                    authState = .basic
+                }
+            }
+            response = try await sendRequest(method, url: target, headers: headers)
+            if response.statusCode != 401 { break }
+        }
+        return response
+    }
+
+    private enum AuthChallenge {
+        case digest(DigestChallenge)
+        case basic
+    }
+
+    /// Picks the strongest challenge a camera offered (Digest over Basic).
+    private func bestChallenge(from response: RTSPResponse) -> AuthChallenge? {
+        for header in response.authenticateChallenges {
+            if let digest = RTSPAuth.parseDigestChallenge(header) {
+                return .digest(digest)
+            }
+        }
+        for header in response.authenticateChallenges where header.lowercased().hasPrefix("basic") {
+            return .basic
+        }
+        return nil
+    }
+
+    private func sendRequest(_ method: String, url target: String, headers: [String: String]) async throws -> RTSPResponse {
         cseq += 1
         var merged = headers
         if let sessionID {
@@ -192,13 +242,42 @@ public final class RTSPClient: @unchecked Sendable {
         }
         let message = RTSPMessage.request(
             method: method,
-            url: requestURL ?? url.baseURL,
+            url: target,
             cseq: cseq,
             headers: merged,
-            authorization: url.authorization
+            authorization: authorizationHeader(method: method, uri: target)
         )
         try await send(message)
         return try await readResponse()
+    }
+
+    private var basicAuthorization: String? {
+        guard let username = url.username else { return nil }
+        let credentials = "\(username):\(url.password ?? "")"
+        return "Basic " + Data(credentials.utf8).base64EncodedString()
+    }
+
+    private func authorizationHeader(method: String, uri: String) -> String? {
+        switch authState {
+        case .digest(let challenge, let count):
+            guard let username = url.username else { return nil }
+            let nextCount = count + 1
+            authState = .digest(challenge: challenge, nonceCount: nextCount)
+            return RTSPAuth.digestAuthorization(
+                challenge: challenge,
+                username: username,
+                password: url.password ?? "",
+                method: method,
+                uri: uri,
+                nonceCount: nextCount
+            )
+        case .basic:
+            return basicAuthorization
+        case .none:
+            // First attempt: try preemptive Basic when credentials exist. Cameras that want Digest
+            // answer 401 with a challenge, which switches the auth state above.
+            return basicAuthorization
+        }
     }
 
     private func readResponse() async throws -> RTSPResponse {
@@ -209,8 +288,8 @@ public final class RTSPClient: @unchecked Sendable {
             }
             if let range = buffer.range(of: Data("\r\n\r\n".utf8)) {
                 let headText = String(decoding: buffer[buffer.startIndex..<range.lowerBound], as: UTF8.self)
-                let (statusCode, headers) = RTSPMessage.parseHead(headText)
-                let contentLength = Int(headers["content-length"] ?? "") ?? 0
+                let head = RTSPMessage.parseHead(headText)
+                let contentLength = Int(head.headers["content-length"] ?? "") ?? 0
                 let total = (range.upperBound - buffer.startIndex) + contentLength
                 if buffer.count < total {
                     guard let chunk = try await receiveOnce() else { throw CaptureError.connectionClosed }
@@ -220,7 +299,12 @@ public final class RTSPClient: @unchecked Sendable {
                 let bodyStart = range.upperBound - buffer.startIndex
                 let body = Data(buffer[(buffer.startIndex + bodyStart)..<(buffer.startIndex + total)])
                 buffer.removeFirst(total)
-                return RTSPResponse(statusCode: statusCode, headers: headers, body: body)
+                return RTSPResponse(
+                    statusCode: head.statusCode,
+                    headers: head.headers,
+                    authenticateChallenges: head.authenticateChallenges,
+                    body: body
+                )
             }
             guard let chunk = try await receiveOnce() else { throw CaptureError.connectionClosed }
             buffer.append(chunk)

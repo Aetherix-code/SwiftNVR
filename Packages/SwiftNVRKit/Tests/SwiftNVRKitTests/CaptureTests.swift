@@ -1,6 +1,7 @@
 import CoreMedia
 import CoreText
 import CoreVideo
+import CryptoKit
 import Foundation
 import Network
 import Testing
@@ -230,18 +231,27 @@ enum RTPTestPacketizer {
 // MARK: - Mock RTSP camera (TCP interleaved RTP)
 
 final class MockRTSPCamera: @unchecked Sendable {
+    enum Auth: Sendable {
+        case none
+        case basic(username: String, password: String)
+        case digest(username: String, password: String)
+    }
+
     private let listener: NWListener
     private let queue = DispatchQueue(label: "app.swiftnvr.tests.mockcamera")
     private let sps: Data
     private let pps: Data
     private let rtpPackets: [Data]
+    private let auth: Auth
+    private let nonce = "3f8a1c2b9d4e5f60718293a4b5c6d7e8"
     private let lock = NSLock()
     private var connections: [NWConnection] = []
 
-    init(sps: Data, pps: Data, rtpPackets: [Data]) throws {
+    init(sps: Data, pps: Data, rtpPackets: [Data], auth: Auth = .none) throws {
         self.sps = sps
         self.pps = pps
         self.rtpPackets = rtpPackets
+        self.auth = auth
         self.listener = try NWListener(using: .tcp, on: .any)
     }
 
@@ -300,19 +310,26 @@ final class MockRTSPCamera: @unchecked Sendable {
             guard let requestLine = lines.first else { continue }
             let parts = requestLine.split(separator: " ")
             guard let method = parts.first.map(String.init) else { continue }
+            let requestURL = parts.count > 1 ? String(parts[1]) : ""
             var cseq = "0"
-            for line in lines.dropFirst() where line.lowercased().hasPrefix("cseq:") {
-                cseq = line.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? "0"
+            var authorization: String?
+            for line in lines.dropFirst() {
+                let lower = line.lowercased()
+                if lower.hasPrefix("cseq:") {
+                    cseq = line.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? "0"
+                } else if lower.hasPrefix("authorization:") {
+                    authorization = line.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) }
+                }
             }
-            handle(method: method, cseq: cseq, connection: connection)
+            handle(method: method, url: requestURL, cseq: cseq, authorization: authorization, connection: connection)
         }
         receive(connection, buffer: rest)
     }
 
-    private func respond(_ connection: NWConnection, cseq: String, headers: [String: String] = [:], body: Data = Data()) {
+    private func respond(_ connection: NWConnection, status: String = "200 OK", cseq: String, headers: [String: String] = [:], body: Data = Data()) {
         var merged = headers
         if !body.isEmpty { merged["Content-Length"] = "\(body.count)" }
-        var lines = ["RTSP/1.0 200 OK", "CSeq: \(cseq)"]
+        var lines = ["RTSP/1.0 \(status)", "CSeq: \(cseq)"]
         for key in merged.keys.sorted() {
             lines.append("\(key): \(merged[key]!)")
         }
@@ -323,7 +340,72 @@ final class MockRTSPCamera: @unchecked Sendable {
         connection.send(content: data, completion: .contentProcessed { _ in })
     }
 
-    private func handle(method: String, cseq: String, connection: NWConnection) {
+    // MARK: Mock authentication
+
+    private static func md5(_ text: String) -> String {
+        Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Parses `key=value, key="quoted value"` pairs from an Authorization header.
+    private static func parseAuthParameters(_ text: String) -> [String: String] {
+        var params: [String: String] = [:]
+        for rawPart in text.split(separator: ",") {
+            let part = rawPart.trimmingCharacters(in: .whitespaces)
+            guard let equals = part.firstIndex(of: "=") else { continue }
+            let key = part[..<equals].trimmingCharacters(in: .whitespaces).lowercased()
+            var value = part[part.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("\""), value.hasSuffix("\""), value.count >= 2 {
+                value = String(value.dropFirst().dropLast())
+            }
+            params[key] = value
+        }
+        return params
+    }
+
+    private func isAuthorized(method: String, url: String, authorization: String?) -> Bool {
+        switch auth {
+        case .none:
+            return true
+
+        case .basic(let username, let password):
+            let expected = "Basic " + Data("\(username):\(password)".utf8).base64EncodedString()
+            return authorization == expected
+
+        case .digest(let username, let password):
+            guard let authorization, authorization.lowercased().hasPrefix("digest ") else { return false }
+            let params = Self.parseAuthParameters(String(authorization.dropFirst("digest ".count)))
+            guard params["username"] == username,
+                  params["uri"] == url,
+                  params["nonce"] == nonce,
+                  let response = params["response"] else { return false }
+            let ha1 = Self.md5("\(username):MockCam:\(password)")
+            let ha2 = Self.md5("\(method):\(url)")
+            let expected: String
+            if let qop = params["qop"] {
+                expected = Self.md5("\(ha1):\(nonce):\(params["nc"] ?? ""):\(params["cnonce"] ?? ""):\(qop):\(ha2)")
+            } else {
+                expected = Self.md5("\(ha1):\(nonce):\(ha2)")
+            }
+            return response.lowercased() == expected
+        }
+    }
+
+    private var challengeHeaders: [String: String] {
+        switch auth {
+        case .none:
+            return [:]
+        case .basic:
+            return ["WWW-Authenticate": "Basic realm=\"MockCam\""]
+        case .digest:
+            return ["WWW-Authenticate": "Digest realm=\"MockCam\", nonce=\"\(nonce)\", qop=\"auth\", algorithm=MD5, opaque=\"mock\""]
+        }
+    }
+
+    private func handle(method: String, url: String, cseq: String, authorization: String?, connection: NWConnection) {
+        guard isAuthorized(method: method, url: url, authorization: authorization) else {
+            respond(connection, status: "401 Unauthorized", cseq: cseq, headers: challengeHeaders)
+            return
+        }
         switch method {
         case "OPTIONS":
             respond(connection, cseq: cseq, headers: ["Public": "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN"])
@@ -413,6 +495,125 @@ struct CaptureTests {
         #expect(url.authorization == "Basic " + Data("admin:secret".utf8).base64EncodedString())
         #expect(throws: (any Error).self) { try RTSPURL("http://example.com/stream") }
         #expect(throws: (any Error).self) { try RTSPURL("rtsp:///nohost") }
+
+        // Percent-encoded credentials are decoded.
+        let encoded = try RTSPURL("rtsp://admin:p%40ss%3A1@192.168.0.169:554/Streaming/Channels/101")
+        #expect(encoded.username == "admin")
+        #expect(encoded.password == "p@ss:1")
+        #expect(encoded.host == "192.168.0.169")
+        #expect(encoded.port == 554)
+        #expect(encoded.path == "/Streaming/Channels/101")
+        #expect(encoded.authorization == "Basic " + Data("admin:p@ss:1".utf8).base64EncodedString())
+
+        // Raw special characters in the password are tolerated (credentials end at the last @).
+        let lenient = try RTSPURL("rtsp://admin:p@ss:1@192.168.0.169/stream")
+        #expect(lenient.username == "admin")
+        #expect(lenient.password == "p@ss:1")
+        #expect(lenient.host == "192.168.0.169")
+    }
+
+    private func makeRTPPackets(for stream: H264TestEncoder.Stream) -> [Data] {
+        var sequence: UInt16 = 1
+        var timestamp: UInt32 = 90000
+        var packets: [Data] = []
+        for (index, accessUnit) in stream.accessUnits.enumerated() {
+            let nals = index == 0 ? [stream.sps, stream.pps] + accessUnit : accessUnit
+            packets += RTPTestPacketizer.packets(for: nals, timestamp: timestamp, sequenceStart: &sequence)
+            timestamp += 3000
+        }
+        return packets
+    }
+
+    @Test("Digest authorization matches the RFC 2617 example")
+    func digestAuthVector() throws {
+        let challenge = try #require(RTSPAuth.parseDigestChallenge(
+            "Digest realm=\"testrealm@host.com\", qop=\"auth,auth-int\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""
+        ))
+        #expect(challenge.realm == "testrealm@host.com")
+        #expect(challenge.nonce == "dcd98b7102dd2f0e8b11d0f600bfb0c093")
+        #expect(challenge.qop == "auth,auth-int")
+        #expect(challenge.algorithm == "MD5")
+        #expect(challenge.opaque == "5ccc069c403ebaf9f0171e9517f40e41")
+
+        let header = try #require(RTSPAuth.digestAuthorization(
+            challenge: challenge,
+            username: "Mufasa",
+            password: "Circle Of Life",
+            method: "GET",
+            uri: "/dir/index.html",
+            nonceCount: 1,
+            cnonce: "0a4f113b"
+        ))
+        #expect(header.hasPrefix("Digest "))
+        #expect(header.contains("response=\"6629fae49393a05397450978507c4ef1\""))
+        #expect(header.contains("qop=auth"))
+        #expect(header.contains("nc=00000001"))
+        #expect(header.contains("cnonce=\"0a4f113b\""))
+        #expect(header.contains("opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""))
+
+        // Without qop the legacy RFC 2069 formula is used.
+        func md5(_ text: String) -> String {
+            Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let legacy = try #require(RTSPAuth.parseDigestChallenge("Digest realm=\"r\", nonce=\"n\", algorithm=MD5"))
+        let legacyHeader = try #require(RTSPAuth.digestAuthorization(
+            challenge: legacy, username: "u", password: "p", method: "OPTIONS", uri: "rtsp://h/x", nonceCount: 1, cnonce: "c"
+        ))
+        let expected = md5("\(md5("u:r:p")):n:\(md5("OPTIONS:rtsp://h/x"))")
+        #expect(legacyHeader.contains("response=\"\(expected)\""))
+        #expect(!legacyHeader.contains("qop="))
+
+        #expect(RTSPAuth.parseDigestChallenge("Basic realm=\"MockCam\"") == nil)
+        #expect(RTSPAuth.parseDigestChallenge("Digest realm=\"r\"") == nil)
+    }
+
+    @Test("RTSP client authenticates with Basic and Digest challenges")
+    func rtspAuthentication() async throws {
+        let stream = try H264TestEncoder.makeStream(frameCount: 2)
+        let packets = makeRTPPackets(for: stream)
+        let password = "p@ss:word"
+
+        for auth in [
+            MockRTSPCamera.Auth.basic(username: "admin", password: password),
+            .digest(username: "admin", password: password),
+        ] {
+            let camera = try MockRTSPCamera(sps: stream.sps, pps: stream.pps, rtpPackets: packets, auth: auth)
+            let port = try await camera.start()
+            defer { camera.stop() }
+
+            let client = RTSPClient(url: try RTSPURL("rtsp://admin:p%40ss%3Aword@127.0.0.1:\(port)/cam"))
+            defer { client.stop() }
+            let info = try await client.start()
+            #expect(info.payloadType == 96)
+            #expect(info.control == "trackID=0")
+            let packet = try await client.nextPacket()
+            #expect(packet != nil)
+        }
+    }
+
+    @Test("wrong credentials surface a helpful 401 error")
+    func rtspWrongCredentials() async throws {
+        let camera = try MockRTSPCamera(
+            sps: Data([0x67]), pps: Data([0x68]), rtpPackets: [],
+            auth: .digest(username: "admin", password: "right-password")
+        )
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let client = RTSPClient(url: try RTSPURL("rtsp://admin:wrong-password@127.0.0.1:\(port)/cam"))
+        defer { client.stop() }
+        do {
+            _ = try await client.start()
+            Issue.record("Expected RTSPClient.start() to throw for wrong credentials")
+        } catch let error as CaptureError {
+            guard case .rtspError(let method, let status) = error else {
+                Issue.record("Unexpected error: \(error)")
+                return
+            }
+            #expect(status == 401)
+            #expect(!method.isEmpty)
+            #expect(error.localizedDescription.contains("username and password"))
+        }
     }
 
     @Test("SDP parser extracts the H.264 track, control URL and parameter sets")
