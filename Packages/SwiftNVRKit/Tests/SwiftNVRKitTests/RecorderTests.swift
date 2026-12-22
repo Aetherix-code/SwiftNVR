@@ -100,6 +100,57 @@ struct RecorderTests {
         #expect(sawValidFile)
     }
 
+    @Test("continuous mode records a playable AAC audio track")
+    func continuousModeRecordsAudio() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try makeStream()
+        let recorder = StreamRecorder(cameraID: "audio-cam", mode: .continuous, directory: directory, segmentDuration: 60)
+        recorder.configureAudio(sampleRate: 16000, channels: 1)
+
+        // 40 AAC-sized PCM chunks of 1024 samples each (~2.56 s at 16 kHz).
+        let frames = 1024
+        var tone = [Float](repeating: 0, count: frames)
+        for i in 0..<frames {
+            tone[i] = Float(sin(Double(i) * 2 * Double.pi * 440 / 16000)) * 0.2
+        }
+        let toneData = tone.withUnsafeBufferPointer { Data(buffer: $0) }
+        for chunkIndex in 0..<40 {
+            let timestamp = CMTime(value: CMTimeValue(chunkIndex * frames), timescale: 16000)
+            recorder.appendAudio(AudioChunk(sampleRate: 16000, channels: [toneData], frameCount: frames), timestamp: timestamp)
+            if chunkIndex % 3 == 0, chunkIndex / 3 < stream.accessUnits.count {
+                feed(stream, index: chunkIndex / 3, into: recorder)
+            }
+        }
+        recorder.finish()
+
+        let files = mp4Files(in: directory, cameraID: "audio-cam")
+        #expect(files.count == 1)
+        let file = try #require(files.first)
+        let asset = AVURLAsset(url: file)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let duration = try await asset.load(.duration)
+        #expect(!videoTracks.isEmpty)
+        #expect(!audioTracks.isEmpty)
+        #expect(duration.seconds > 1.5)
+
+        // Decode the AAC track to confirm the audio is actually usable.
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: try #require(audioTracks.first),
+            outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM]
+        )
+        reader.add(output)
+        #expect(reader.startReading())
+        var audioFrames = 0
+        while let sample = output.copyNextSampleBuffer() {
+            audioFrames += CMSampleBufferGetNumSamples(sample)
+        }
+        #expect(audioFrames > 1000)
+    }
+
     @Test("continuous mode skips leading inter frames until a keyframe")
     func continuousModeStartsOnKeyframe() async throws {
         let directory = makeTempDirectory()

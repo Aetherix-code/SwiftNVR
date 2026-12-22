@@ -9,8 +9,23 @@ import SwiftNVRKit
 struct NVRProbe {
     static func main() async {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "--discover" {
+            print("Searching the local network for cameras (ONVIF WS-Discovery + Bonjour)…")
+            let found = await CameraDiscovery.discover(timeout: 3.0)
+            if found.isEmpty {
+                print("No cameras found. Check that the Mac and cameras are on the same network, or enter the URL manually.")
+            }
+            for camera in found {
+                let port = camera.port.map { ":\($0)" } ?? ""
+                print("• \(camera.name) — \(camera.host)\(port) [\(camera.source)]\(camera.suggestedBrandID.map { " preset: \($0)" } ?? "")")
+                if let details = camera.details, !details.isEmpty {
+                    print("    \(details)")
+                }
+            }
+            return
+        }
         guard let raw = arguments.first else {
-            print("usage: nvr-probe <rtsp-url>")
+            print("usage: nvr-probe <rtsp-url> | nvr-probe --discover")
             exit(2)
         }
 

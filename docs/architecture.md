@@ -85,6 +85,17 @@ events, and the Inbox can mark all currently filtered events reviewed at once.
   box; isolated faces are ignored and Face is no longer a top-level class. Keep-alive requests
   (`GET_PARAMETER`, 15 s) maintain the camera session; a watchdog stops the connection after
   12 s without RTP packets and the app reconnects after a drop.
+- **Camera setup:** `CameraBrandPreset` provides RTSP path templates for popular brands and
+  percent-encodes credentials; presets with a substream can fill `detectionURL` automatically.
+  `CameraDiscovery` combines ONVIF WS-Discovery (POSIX UDP multicast to 239.255.255.250:3702,
+  parsing ProbeMatch XAddrs/Scopes) with Bonjour browsing via `NWBrowser` (`_rtsp._tcp`,
+  `_onvif._tcp`). Discovered hosts are deduplicated and guessed brand presets are suggested.
+- **Recorded audio:** `StreamRecorder` accepts decoded PCM via `appendAudio(_:timestamp:)`
+  (configured from the SDP AAC track) and writes an AAC audio input through AVAssetWriter
+  alongside the pass-through H.264 video input. Audio timestamps are mapped onto the video
+  presentation timeline; continuous mode appends while a file is open, events mode buffers
+  audio in the same pre-roll ring as video. The AAC bitrate is chosen per format (32 kbps for
+  16 kHz mono, 64 kbps otherwise).
 - **Live audio:** the SDP's optional AAC track (MPEG4-GENERIC / AAC-hbr, fmtp `config=` →
   AudioSpecificConfig) is SETUP on interleaved channels 2-3. `AACDepacketizer` extracts RFC 3640
   access units, `AACDecoder` (AVAudioConverter) decodes them to non-interleaved Float32 PCM

@@ -821,11 +821,17 @@ final class AppModel {
 
     // MARK: - Camera management
 
-    /// Adds an RTSP camera, persists it and starts its pipeline. Throws if the URL is invalid.
+    /// Adds an RTSP camera, persists it and starts its pipeline. Throws if a URL is invalid.
     @discardableResult
-    func addCamera(name: String, rtspURL: String) throws -> Camera {
+    func addCamera(name: String, rtspURL: String, detectionURL: String? = nil) throws -> Camera {
         let trimmedURL = rtspURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsed = try RTSPURL(trimmedURL)
+        let trimmedDetection = detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var finalDetectionURL: String?
+        if !trimmedDetection.isEmpty {
+            _ = try RTSPURL(trimmedDetection)
+            finalDetectionURL = trimmedDetection
+        }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmedName.isEmpty ? "Camera \(cameras.count + 1)" : trimmedName
         let camera = Camera(
@@ -837,7 +843,8 @@ final class AppModel {
             resolution: "",
             isDetecting: true,
             sortOrder: (cameras.map(\.sortOrder).max() ?? -1) + 1,
-            rtspURL: trimmedURL
+            rtspURL: trimmedURL,
+            detectionURL: finalDetectionURL
         )
         try database.saveCamera(camera)
         reload()

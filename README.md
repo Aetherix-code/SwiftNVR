@@ -30,9 +30,14 @@ cd Packages/SwiftNVRKit && swift test
 
 ## Features
 
-- **Cameras** — add an RTSP camera with an H.264 stream using **Add Camera** (name + RTSP URL).
-  `RTSPClient` speaks RTSP over TCP with interleaved RTP, Basic and Digest authentication
-  (MD5 / SHA-256, `qop=auth`, stale-nonce retry), lenient credential parsing and SDP parsing.
+- **Cameras** — add an RTSP camera with an H.264 stream using **Add Camera**: pick a **brand
+  preset** (Reolink, Hikvision, Dahua/Amcrest, Axis, Uniview, TP-Link Tapo), enter host,
+  credentials and optionally use the substream for detection, or paste a custom RTSP URL.
+  **Discover Cameras** finds cameras on the local network with ONVIF WS-Discovery (UDP
+  multicast 239.255.255.250:3702) and Bonjour (`_rtsp._tcp` / `_onvif._tcp`); `swift run
+  nvr-probe --discover` prints the same results from the CLI. `RTSPClient` speaks RTSP over
+  TCP with interleaved RTP, Basic and Digest authentication (MD5 / SHA-256, `qop=auth`,
+  stale-nonce retry), lenient credential parsing and SDP parsing.
 - **Live view** — H.264 depacketizer (single NAL / STAP-A / FU-A), VideoToolbox decode to
   `CVPixelBuffer`; every decoded frame (camera rate, ~20-25 fps) is drawn on the Live wall,
   camera page and sidebar while preserving the stream's aspect ratio (letterboxed, with
@@ -63,7 +68,9 @@ cd Packages/SwiftNVRKit && swift test
   enabled masks ignore detections inside them. Changes apply to the running pipeline.
 - **Recording** — per camera in the camera editor: **Off**, **Continuous** (one-minute MP4
   files, H.264 stream copy via AVAssetWriter, no re-encoding) or **When objects are detected**
-  (5 s pre-roll and 5 s post-roll). Files are written to `recordings/<camera>/`. The camera page
+  (5 s pre-roll and 5 s post-roll). Video is stream-copied H.264; when the camera has an AAC
+  audio track the decoded live audio is muxed into the MP4 as an AAC track (aligned to the
+  video timeline, including event pre/post-roll). Files are written to `recordings/<camera>/`. The camera page
   has one full-width **Timeline** card: a multi-day colorful horizontal timeline with a cursor
   that moves horizontally to follow the event row at the top of the scrolled list (the strip
   pans across days when the cursor crosses a day boundary). From the user's perspective an

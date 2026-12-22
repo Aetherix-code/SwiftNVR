@@ -583,6 +583,9 @@ public final class CameraPipeline: @unchecked Sendable {
 
     private func runLoop(client: RTSPClient, continuation: AsyncStream<PipelineUpdate>.Continuation) async throws {
         let info = try await client.start()
+        if let audio = info.audio, includeAudio {
+            recorder?.configureAudio(sampleRate: Double(audio.clockRate), channels: audio.channels)
+        }
         var width = info.width ?? 0
         var height = info.height ?? 0
         let statusBox = StatusBox(.streaming(width: width, height: height))
@@ -681,17 +684,40 @@ public final class CameraPipeline: @unchecked Sendable {
         // Monotonic presentation clock derived from RTP timestamps (handles 32-bit wrap-around).
         var elapsedTicks: Int64 = 0
         var lastRTPTimestamp: UInt32?
+        // Audio clock mapped onto the same presentation timeline as video (for recordings).
+        let audioClockRate = info.audio?.clockRate ?? 16000
+        var lastVideoPresentationTime = CMTime.zero
+        var audioBaseTime: CMTime?
+        var lastAudioRTP: UInt32?
+        var audioElapsedTicks: Int64 = 0
         var seededRecorderParameterSets = false
 
         while let media = try await client.nextMediaPacket() {
             if Task.isCancelled { break }
 
             if media.channel == 2 {
-                // AAC audio track. Decode each access unit to PCM and forward it to the app.
+                // AAC audio track. Decode each access unit to PCM, forward it to the app for live
+                // playback and to the recorder with a timestamp aligned to the video timeline.
                 if let result = audioDepacketizer?.push(media.payload), let audioDecoder {
+                    if audioBaseTime == nil { audioBaseTime = lastVideoPresentationTime }
+                    if let last = lastAudioRTP {
+                        audioElapsedTicks += Int64(result.timestamp &- last)
+                    }
+                    lastAudioRTP = result.timestamp
+                    let base = audioBaseTime ?? .zero
+                    var frameOffsetTicks: Int64 = 0
                     for frame in result.frames {
                         if let chunk = audioDecoder.decode(frame), !chunk.isEmpty {
+                            let tickOffset = audioElapsedTicks + frameOffsetTicks
+                            let audioTimestamp = CMTimeAdd(
+                                base,
+                                CMTime(value: tickOffset, timescale: CMTimeScale(max(1, audioClockRate)))
+                            )
+                            if let recorder {
+                                recorder.appendAudio(chunk, timestamp: audioTimestamp)
+                            }
                             emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                            frameOffsetTicks += Int64(Double(chunk.frameCount) * Double(audioClockRate) / max(chunk.sampleRate, 1))
                         }
                     }
                 }
@@ -709,6 +735,7 @@ public final class CameraPipeline: @unchecked Sendable {
             }
             lastRTPTimestamp = result.timestamp
             let presentationTime = CMTime(value: elapsedTicks, timescale: 90000)
+            lastVideoPresentationTime = presentationTime
 
             // Stream-copy recording gets the compressed access unit (with SPS/PPS seeded from SDP).
             if let recorder {

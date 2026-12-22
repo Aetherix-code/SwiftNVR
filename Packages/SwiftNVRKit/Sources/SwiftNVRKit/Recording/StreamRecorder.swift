@@ -1,4 +1,6 @@
 import AVFoundation
+import AudioToolbox
+import CoreAudioTypes
 import CoreMedia
 import Foundation
 
@@ -34,16 +36,23 @@ public final class StreamRecorder: @unchecked Sendable {
     private var cachedFormatKey: String?
 
     private var writer: SegmentWriter?
+    private var audioConfig: (sampleRate: Double, channels: Int)?
 
     // Events mode state.
-    private var ring: [BufferedAccessUnit] = []
+    private var ring: [BufferedEntry] = []
     private var objectsActive = false
     private var lastActiveTime: CMTime?
 
-    private struct BufferedAccessUnit {
-        let nals: [Data]
-        let timestamp: CMTime
-        let isKeyframe: Bool
+    private enum BufferedEntry {
+        case video(nals: [Data], timestamp: CMTime, isKeyframe: Bool)
+        case audio(chunk: AudioChunk, timestamp: CMTime)
+
+        var timestamp: CMTime {
+            switch self {
+            case .video(_, let timestamp, _): timestamp
+            case .audio(_, let timestamp): timestamp
+            }
+        }
     }
 
     public init(
@@ -66,10 +75,26 @@ public final class StreamRecorder: @unchecked Sendable {
         finish()
     }
 
+    /// Configures an AAC audio track for subsequent recordings. Call once before appending frames.
+    public func configureAudio(sampleRate: Double, channels: Int) {
+        queue.sync {
+            guard !self.finished, self.mode != .off, sampleRate > 0, channels > 0 else { return }
+            self.audioConfig = (sampleRate, min(channels, 8))
+        }
+    }
+
     /// Feed one access unit: H.264 NAL units without length prefixes (may include SPS/PPS NALs).
     public func append(accessUnit: [Data], timestamp: CMTime) {
         queue.sync {
             self.handleAppend(accessUnit: accessUnit, timestamp: timestamp)
+        }
+    }
+
+    /// Feed decoded live audio (PCM) to be muxed as an AAC track in the recording.
+    public func appendAudio(_ chunk: AudioChunk, timestamp: CMTime) {
+        guard !chunk.isEmpty else { return }
+        queue.sync {
+            self.handleAppendAudio(chunk, timestamp: timestamp)
         }
     }
 
@@ -137,12 +162,12 @@ public final class StreamRecorder: @unchecked Sendable {
                     if CMTimeCompare(timestamp, postRollEnd) > 0 {
                         endWriter()
                         self.lastActiveTime = nil
-                        buffer(nals: videoNals, timestamp: timestamp, isKeyframe: isKeyframe)
+                        bufferVideo(nals: videoNals, timestamp: timestamp, isKeyframe: isKeyframe)
                         return
                     }
                     // Still within the post-roll tail: keep writing.
                 } else {
-                    buffer(nals: videoNals, timestamp: timestamp, isKeyframe: isKeyframe)
+                    bufferVideo(nals: videoNals, timestamp: timestamp, isKeyframe: isKeyframe)
                     return
                 }
             }
@@ -166,6 +191,40 @@ public final class StreamRecorder: @unchecked Sendable {
         appendToWriter(nals: videoNals, timestamp: timestamp, isSync: isKeyframe)
     }
 
+    private func handleAppendAudio(_ chunk: AudioChunk, timestamp: CMTime) {
+        guard !finished, !disabled, mode != .off, timestamp.isValid, audioConfig != nil else { return }
+
+        switch mode {
+        case .off:
+            return
+
+        case .continuous:
+            break
+
+        case .events:
+            if !objectsActive {
+                if let lastActiveTime {
+                    let postRollEnd = CMTimeAdd(lastActiveTime, CMTime(seconds: postRoll, preferredTimescale: 600))
+                    if CMTimeCompare(timestamp, postRollEnd) > 0 {
+                        endWriter()
+                        self.lastActiveTime = nil
+                        bufferAudio(chunk, timestamp: timestamp)
+                        return
+                    }
+                    // Still within the post-roll tail: keep writing.
+                } else {
+                    bufferAudio(chunk, timestamp: timestamp)
+                    return
+                }
+            }
+        }
+
+        // Audio never starts a segment on its own; wait for a video keyframe to open the file.
+        guard let writer else { return }
+        guard CMTimeCompare(timestamp, writer.startTime) >= 0 else { return }
+        appendAudioToWriter(chunk, timestamp: timestamp, writer: writer)
+    }
+
     private func handleSetObjectsActive(_ active: Bool, at timestamp: CMTime) {
         guard mode == .events, !finished, !disabled else { return }
         guard timestamp.isValid else { return }
@@ -185,13 +244,23 @@ public final class StreamRecorder: @unchecked Sendable {
 
     // MARK: - Events pre-roll
 
-    private func buffer(nals: [Data], timestamp: CMTime, isKeyframe: Bool) {
-        guard !nals.isEmpty else { return }
-        ring.append(BufferedAccessUnit(nals: nals, timestamp: timestamp, isKeyframe: isKeyframe))
-        let cutoff = CMTimeSubtract(timestamp, CMTime(seconds: preRoll, preferredTimescale: 600))
+    private func trimRing(beforeCutoff cutoff: CMTime) {
         while let first = ring.first, CMTimeCompare(first.timestamp, cutoff) < 0 {
             ring.removeFirst()
         }
+    }
+
+    private func bufferVideo(nals: [Data], timestamp: CMTime, isKeyframe: Bool) {
+        guard !nals.isEmpty else { return }
+        ring.append(.video(nals: nals, timestamp: timestamp, isKeyframe: isKeyframe))
+        let cutoff = CMTimeSubtract(timestamp, CMTime(seconds: preRoll, preferredTimescale: 600))
+        trimRing(beforeCutoff: cutoff)
+    }
+
+    private func bufferAudio(_ chunk: AudioChunk, timestamp: CMTime) {
+        ring.append(.audio(chunk: chunk, timestamp: timestamp))
+        let cutoff = CMTimeSubtract(timestamp, CMTime(seconds: preRoll, preferredTimescale: 600))
+        trimRing(beforeCutoff: cutoff)
     }
 
     private func flushPreRoll(activationTime: CMTime) {
@@ -204,15 +273,30 @@ public final class StreamRecorder: @unchecked Sendable {
             CMTimeCompare($0.timestamp, activationTime) <= 0
         }
         ring.removeAll()
-        // The clip must begin on an IDR keyframe to be decodable; if the pre-roll contains
-        // one, start there and drop the undecodable leading inter frames.
-        guard let keyframeIndex = candidates.firstIndex(where: \.isKeyframe) else { return }
-        let usable = candidates[keyframeIndex...]
-        guard let first = usable.first else { return }
 
-        guard startWriter(at: first.timestamp, format: format, formatKey: key) else { return }
+        // The clip must begin on an IDR keyframe to be decodable; if the pre-roll contains
+        // one, start there and drop the undecodable leading inter frames / earlier audio.
+        guard let keyframeIndex = candidates.firstIndex(where: { entry in
+            if case .video(_, _, let isKeyframe) = entry { return isKeyframe }
+            return false
+        }) else { return }
+
+        let startTime = candidates[keyframeIndex].timestamp
+        let usable = candidates[keyframeIndex...].filter {
+            CMTimeCompare($0.timestamp, startTime) >= 0
+        }
+        guard !usable.isEmpty else { return }
+        guard startWriter(at: startTime, format: format, formatKey: key) else { return }
+
         for entry in usable {
-            appendToWriter(nals: entry.nals, timestamp: entry.timestamp, isSync: entry.isKeyframe)
+            switch entry {
+            case .video(let nals, let timestamp, let isKeyframe):
+                appendToWriter(nals: nals, timestamp: timestamp, isSync: isKeyframe)
+            case .audio(let chunk, let timestamp):
+                if let writer {
+                    appendAudioToWriter(chunk, timestamp: timestamp, writer: writer)
+                }
+            }
             if disabled { break }
         }
     }
@@ -242,7 +326,8 @@ public final class StreamRecorder: @unchecked Sendable {
             url: url,
             formatDescription: format,
             formatKey: formatKey,
-            startTime: startTime
+            startTime: startTime,
+            audio: audioConfig
         ) else {
             disabled = true
             return false
@@ -287,6 +372,15 @@ public final class StreamRecorder: @unchecked Sendable {
             suffix += 1
         }
         return nil
+    }
+
+    private func appendAudioToWriter(_ chunk: AudioChunk, timestamp: CMTime, writer: SegmentWriter) {
+        guard !disabled else { return }
+        guard let sampleBuffer = writer.makeAudioSampleBuffer(chunk, timestamp: timestamp) else { return }
+        if !writer.appendAudio(sampleBuffer) {
+            disabled = true
+            endWriter()
+        }
     }
 
     // MARK: - Format description
@@ -403,7 +497,8 @@ public final class StreamRecorder: @unchecked Sendable {
 
 // MARK: - Segment writer
 
-/// One open MP4 file with its `AVAssetWriter` and video input.
+/// One open MP4 file with its `AVAssetWriter`, pass-through video input and optional AAC audio
+/// input (PCM from the live decoder is encoded to AAC by AVAssetWriter).
 private final class SegmentWriter {
     let url: URL
     let formatDescription: CMVideoFormatDescription
@@ -413,13 +508,16 @@ private final class SegmentWriter {
 
     private let assetWriter: AVAssetWriter
     private let input: AVAssetWriterInput
+    private let audioInput: AVAssetWriterInput?
+    private let audioFormatDescription: CMAudioFormatDescription?
     private var isFinished = false
 
     init?(
         url: URL,
         formatDescription: CMVideoFormatDescription,
         formatKey: String,
-        startTime: CMTime
+        startTime: CMTime,
+        audio: (sampleRate: Double, channels: Int)?
     ) {
         self.url = url
         self.formatDescription = formatDescription
@@ -446,6 +544,27 @@ private final class SegmentWriter {
             return nil
         }
         assetWriter.add(input)
+
+        var audioInput: AVAssetWriterInput?
+        var audioFormat: CMAudioFormatDescription?
+        if let audio {
+            // 64 kbps is rejected by the AAC encoder for narrow-band mono (e.g. 16 kHz).
+            let bitrate = audio.sampleRate <= 16_000 && audio.channels == 1 ? 32_000 : 64_000
+            let settings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: audio.sampleRate,
+                AVNumberOfChannelsKey: audio.channels,
+                AVEncoderBitRateKey: bitrate,
+            ]
+            let candidate = AVAssetWriterInput(mediaType: .audio, outputSettings: settings)
+            candidate.expectsMediaDataInRealTime = true
+            if assetWriter.canAdd(candidate) {
+                assetWriter.add(candidate)
+                audioInput = candidate
+                audioFormat = Self.makeAudioFormatDescription(sampleRate: audio.sampleRate, channels: audio.channels)
+            }
+        }
+
         guard assetWriter.startWriting() else {
             assetWriter.cancelWriting()
             try? FileManager.default.removeItem(at: url)
@@ -459,6 +578,8 @@ private final class SegmentWriter {
         assetWriter.startSession(atSourceTime: startTime)
         self.assetWriter = assetWriter
         self.input = input
+        self.audioInput = audioInput
+        self.audioFormatDescription = audioFormat
     }
 
     func duration(for presentationTimeStamp: CMTime) -> CMTime {
@@ -479,7 +600,111 @@ private final class SegmentWriter {
         return input.append(sampleBuffer)
     }
 
-    /// Marks the input finished and waits for `finishWriting` to complete. Idempotent.
+    func appendAudio(_ sampleBuffer: CMSampleBuffer) -> Bool {
+        guard !isFinished, assetWriter.status == .writing, let audioInput else { return false }
+        guard audioInput.isReadyForMoreMediaData else { return true }
+        return audioInput.append(sampleBuffer)
+    }
+
+    func makeAudioSampleBuffer(_ chunk: AudioChunk, timestamp: CMTime) -> CMSampleBuffer? {
+        guard let audioFormatDescription, let audio = audioConfig else { return nil }
+        let channels = min(audio.channels, chunk.channelCount)
+        let frames = chunk.frameCount
+        guard channels > 0, frames > 0 else { return nil }
+
+        // Interleave the non-interleaved Float32 channel data.
+        let byteCount = frames * channels * MemoryLayout<Float>.size
+        var pcm = Data(count: byteCount)
+        pcm.withUnsafeMutableBytes { destination in
+            guard let destinationBase = destination.bindMemory(to: Float.self).baseAddress else { return }
+            for channel in 0..<channels {
+                chunk.channels[channel].withUnsafeBytes { raw in
+                    guard let source = raw.bindMemory(to: Float.self).baseAddress else { return }
+                    let count = min(frames, raw.count / MemoryLayout<Float>.size)
+                    for frame in 0..<count {
+                        destinationBase[frame * channels + channel] = source[frame]
+                    }
+                }
+            }
+        }
+
+        var blockBuffer: CMBlockBuffer?
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: byteCount,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteCount,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &blockBuffer
+        )
+        guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else { return nil }
+        let copyStatus: OSStatus = pcm.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: byteCount)
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return nil }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: CMTimeScale(audio.sampleRate)),
+            presentationTimeStamp: timestamp,
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        let status = CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
+            dataReady: true,
+            makeDataReadyCallback: nil,
+            refcon: nil,
+            formatDescription: audioFormatDescription,
+            sampleCount: frames,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0,
+            sampleSizeArray: nil,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard status == noErr else { return nil }
+        return sampleBuffer
+    }
+
+    private var audioConfig: (sampleRate: Double, channels: Int)? {
+        guard let audioFormatDescription else { return nil }
+        let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(audioFormatDescription)?.pointee
+        guard let asbd else { return nil }
+        return (asbd.mSampleRate, Int(asbd.mChannelsPerFrame))
+    }
+
+    private static func makeAudioFormatDescription(sampleRate: Double, channels: Int) -> CMAudioFormatDescription? {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: sampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagsNativeEndian,
+            mBytesPerPacket: UInt32(4 * channels),
+            mFramesPerPacket: 1,
+            mBytesPerFrame: UInt32(4 * channels),
+            mChannelsPerFrame: UInt32(channels),
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        let status = CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &asbd,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &format
+        )
+        return status == noErr ? format : nil
+    }
+
+    /// Marks the inputs finished and waits for `finishWriting` to complete. Idempotent.
     func finish() {
         guard !isFinished else { return }
         isFinished = true
@@ -491,6 +716,7 @@ private final class SegmentWriter {
         }
 
         input.markAsFinished()
+        audioInput?.markAsFinished()
         let semaphore = DispatchSemaphore(value: 0)
         assetWriter.finishWriting {
             semaphore.signal()

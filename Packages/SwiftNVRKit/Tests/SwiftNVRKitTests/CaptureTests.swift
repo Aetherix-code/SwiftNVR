@@ -526,6 +526,30 @@ struct CaptureTests {
         return packets
     }
 
+    @Test("brand presets build encoded main and detection RTSP URLs")
+    func brandPresets() throws {
+        let reolink = try #require(CameraBrandPreset.preset(id: "reolink"))
+        let main = reolink.rtspURL(host: "192.168.0.169", username: "admin", password: "p@ss:word/1")
+        #expect(main == "rtsp://admin:p%40ss%3Aword%2F1@192.168.0.169/Preview_01_main")
+        let sub = reolink.rtspURL(host: "192.168.0.169", username: "admin", password: "p@ss:word/1", useSubstream: true)
+        #expect(sub == "rtsp://admin:p%40ss%3Aword%2F1@192.168.0.169/Preview_01_sub")
+        let parsed = try RTSPURL(main)
+        #expect(parsed.username == "admin")
+        #expect(parsed.password == "p@ss:word/1")
+
+        let hik = try #require(CameraBrandPreset.preset(id: "hikvision"))
+        #expect(hik.rtspURL(host: "10.0.0.5", username: "admin", password: "pw", port: 8554) == "rtsp://admin:pw@10.0.0.5:8554/Streaming/Channels/101")
+        #expect(hik.rtspURL(host: "10.0.0.5", username: "admin", password: "", useSubstream: true) == "rtsp://admin@10.0.0.5/Streaming/Channels/102")
+
+        let dahua = try #require(CameraBrandPreset.preset(id: "dahua"))
+        #expect(dahua.rtspURL(host: "cam.local", username: "", password: "") == "rtsp://cam.local/cam/realmonitor?channel=1&subtype=0")
+
+        #expect(CameraBrandPreset.cleanedHost("rtsp://admin:pw@192.168.1.50:554/stream") == "192.168.1.50")
+        #expect(CameraBrandPreset.guessBrand(from: "Reolink RLC-810A")?.id == "reolink")
+        #expect(CameraBrandPreset.guessBrand(from: "HIKVISION DS-2CD")?.id == "hikvision")
+        #expect(CameraBrandPreset.guessBrand(from: "Some Camera") == nil)
+    }
+
     @Test("Digest authorization matches the RFC 2617 example")
     func digestAuthVector() throws {
         let challenge = try #require(RTSPAuth.parseDigestChallenge(
