@@ -104,6 +104,7 @@ struct CameraTimelinePanel: View {
 
     @State private var activeEvent: DetectionEvent?
     @State private var cursorDate: Date?
+    @State private var highlightedEventID: String?
 
     var body: some View {
         let calendar = Calendar.current
@@ -120,42 +121,50 @@ struct CameraTimelinePanel: View {
                 events: events,
                 days: stripDays,
                 cursorDate: cursor,
-                onOpenEvent: { activeEvent = $0 }
+                onOpenEvent: { openEvent($0) }
             )
 
             if sections.isEmpty {
                 emptyState
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        ForEach(sections) { section in
-                            Section {
-                                ForEach(section.nodes) { node in
-                                    TimelineNodeRow(
-                                        node: node,
-                                        onOpenEvent: { activeEvent = $0 }
-                                    )
-                                    .background(
-                                        GeometryReader { geo in
-                                            Color.clear.preference(
-                                                key: TimelineRowOffsetKey.self,
-                                                value: [node.id: geo.frame(in: .named("timelineList")).minY]
-                                            )
-                                        }
-                                    )
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                            ForEach(sections) { section in
+                                Section {
+                                    ForEach(section.nodes) { node in
+                                        TimelineNodeRow(
+                                            node: node,
+                                            isHighlighted: highlightedEventID == node.id,
+                                            onOpenEvent: { openEvent($0) }
+                                        )
+                                        .id(node.id)
+                                        .background(
+                                            GeometryReader { geo in
+                                                Color.clear.preference(
+                                                    key: TimelineRowOffsetKey.self,
+                                                    value: [node.id: geo.frame(in: .named("timelineList")).minY]
+                                                )
+                                            }
+                                        )
+                                    }
+                                } header: {
+                                    TimelineDayHeader(section: section)
                                 }
-                            } header: {
-                                TimelineDayHeader(section: section)
                             }
                         }
+                        .padding(.top, 2)
                     }
-                    .padding(.top, 2)
+                    .coordinateSpace(name: "timelineList")
+                    .onPreferenceChange(TimelineRowOffsetKey.self) { offsets in
+                        updateCursor(offsets: offsets, sections: sections)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onAppear { revealPendingEvent(proxy: proxy, events: events) }
+                    .onChange(of: model.pendingTimelineEventID) { _, _ in
+                        revealPendingEvent(proxy: proxy, events: events)
+                    }
                 }
-                .coordinateSpace(name: "timelineList")
-                .onPreferenceChange(TimelineRowOffsetKey.self) { offsets in
-                    updateCursor(offsets: offsets, sections: sections)
-                }
-                .scrollIndicators(.hidden)
             }
         }
         .padding(14)
@@ -172,6 +181,28 @@ struct CameraTimelinePanel: View {
         }
         .sheet(item: $activeEvent) { event in
             CameraEventModal(event: event)
+        }
+    }
+
+    private func openEvent(_ event: DetectionEvent) {
+        highlightedEventID = event.id
+        activeEvent = event
+    }
+
+    /// Scrolls the event list to an event chosen from another screen (e.g. Live → Recent events)
+    /// and moves the timeline cursor to that event's time.
+    private func revealPendingEvent(proxy: ScrollViewProxy, events: [DetectionEvent]) {
+        guard let id = model.pendingTimelineEventID,
+              let event = events.first(where: { $0.id == id }) else { return }
+        cursorDate = event.startedAt
+        highlightedEventID = id
+        Task { @MainActor in
+            // Let the LazyVStack lay out its rows before scrolling to the target row.
+            try? await Task.sleep(for: .milliseconds(40))
+            proxy.scrollTo(id, anchor: .top)
+            if model.pendingTimelineEventID == id {
+                model.pendingTimelineEventID = nil
+            }
         }
     }
 
@@ -435,6 +466,7 @@ private struct TimelineDayHeader: View {
 private struct TimelineNodeRow: View {
     @Environment(AppModel.self) private var model
     let node: TimelineEventNode
+    var isHighlighted = false
     let onOpenEvent: (DetectionEvent) -> Void
 
     var body: some View {
@@ -465,6 +497,7 @@ private struct TimelineNodeRow: View {
             TimelineEventCard(
                 event: node.event,
                 hasVideo: node.hasVideo,
+                isHighlighted: isHighlighted,
                 onOpen: { onOpenEvent(node.event) }
             )
             .padding(.leading, 2)
@@ -483,6 +516,7 @@ private struct TimelineEventCard: View {
     @Environment(AppModel.self) private var model
     let event: DetectionEvent
     let hasVideo: Bool
+    var isHighlighted = false
     let onOpen: () -> Void
 
     @State private var hovering = false
@@ -534,11 +568,14 @@ private struct TimelineEventCard: View {
             .padding(7)
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(hovering ? Theme.fill(0.065) : Theme.fill(0.028))
+                    .fill(isHighlighted ? Theme.blue.opacity(0.14) : (hovering ? Theme.fill(0.065) : Theme.fill(0.028)))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(hovering ? Theme.lineStrong : Theme.line, lineWidth: 1)
+                    .strokeBorder(
+                        isHighlighted ? Theme.blue.opacity(0.85) : (hovering ? Theme.lineStrong : Theme.line),
+                        lineWidth: isHighlighted ? 1.5 : 1
+                    )
             )
             .contentShape(Rectangle())
         }

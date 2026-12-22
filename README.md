@@ -158,5 +158,6 @@ reports the video size.
 | `SWIFTNVR_SETTINGS_PANEL` | Open `detection`, `cameras` or `zones` in Settings |
 | `SWIFTNVR_EDIT_CAMERA=<id>` | Open the camera editor sheet for a camera |
 | `SWIFTNVR_ZONES_CAMERA=<id>` | Select a camera in the Zones & Masks editor |
+| `SWIFTNVR_FOCUS_EVENT=<event-id>` | Open the event's camera and scroll its timeline to the event |
 | `SWIFTNVR_SNAPSHOT=/path/out.png` | Render the window to a PNG and quit |
 | `SWIFTNVR_SNAPSHOT_DELAY=<seconds>` | Delay before the snapshot is taken (default 1.4) |

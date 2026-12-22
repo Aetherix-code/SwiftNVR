@@ -182,8 +182,7 @@ struct RecentEventsStrip: View {
             HStack(alignment: .top, spacing: 10) {
                 ForEach(Array(model.events.prefix(6))) { event in
                     Button {
-                        model.selectedEventID = event.id
-                        model.route = .inbox
+                        model.openEventInCamera(event)
                     } label: {
                         RecentEventCard(event: event)
                     }

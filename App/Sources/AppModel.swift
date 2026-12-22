@@ -116,6 +116,9 @@ final class AppModel {
     var settingsPanel: SettingsPanel = .detection
     var inboxFilter: String = "All"
     var selectedEventID: String?
+    /// Event that the camera timeline should scroll to and highlight on its next appearance
+    /// (set when jumping to an event from Recent events on the Live screen).
+    var pendingTimelineEventID: String?
     var errorMessage: String?
 
     // Live pipeline state
@@ -196,6 +199,11 @@ final class AppModel {
                     if cameras.contains(where: { $0.id == id }) { route = .camera(id) }
                 }
             }
+        }
+        if let focusEventID = env["SWIFTNVR_FOCUS_EVENT"],
+           let event = events.first(where: { $0.id == focusEventID }) {
+            pendingTimelineEventID = focusEventID
+            route = .camera(event.cameraID)
         }
         if let panelValue = env["SWIFTNVR_SETTINGS_PANEL"], let panel = SettingsPanel(rawValue: panelValue) {
             settingsPanel = panel
@@ -461,6 +469,12 @@ final class AppModel {
 
     func openCamera(_ id: String) {
         route = .camera(id)
+    }
+
+    /// Opens the event's camera and asks its timeline to scroll to that event.
+    func openEventInCamera(_ event: DetectionEvent) {
+        pendingTimelineEventID = event.id
+        route = .camera(event.cameraID)
     }
 
     func openSettings(_ panel: SettingsPanel, cameraID: String? = nil) {
