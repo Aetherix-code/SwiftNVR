@@ -250,6 +250,49 @@ struct RecorderTests {
         #expect(totalDuration < 2.0)
     }
 
+    @Test("events mode stops after post-roll when inactive is reported repeatedly")
+    func eventsModeRepeatedInactiveDoesNotExtendPostRoll() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try makeStream()
+        let cameraID = "repeat-inactive-cam"
+        let recorder = StreamRecorder(
+            cameraID: cameraID,
+            mode: .events,
+            directory: directory,
+            segmentDuration: 10,
+            preRoll: 0.5,
+            postRoll: 0.5
+        )
+        for index in 0..<9 {
+            feed(stream, index: index, into: recorder)
+        }
+        recorder.setObjectsActive(true, at: frameTime(9))
+        #expect(recorder.isRecording)
+
+        for index in 9..<stream.accessUnits.count {
+            if index >= 15 {
+                // Mimic the pipeline reporting the current inactive state on every frame.
+                recorder.setObjectsActive(false, at: frameTime(index))
+            }
+            feed(stream, index: index, into: recorder)
+        }
+
+        // Deactivated at frame 15 (1.0 s) with 0.5 s post-roll => writer must finish at frame 22.
+        #expect(!recorder.isRecording)
+        recorder.finish()
+
+        let files = mp4Files(in: directory, cameraID: cameraID)
+        #expect(files.count == 1)
+        if let file = files.first {
+            let asset = try await loadAsset(from: file)
+            // ~frames 2...22 = 1.4 s, not the full 2.0 s stream.
+            #expect(asset.duration > 0.8)
+            #expect(asset.duration < 1.8)
+        }
+    }
+
     @Test("events mode with no activation ever writes no files")
     func eventsModeWithoutActivityWritesNothing() throws {
         let directory = makeTempDirectory()

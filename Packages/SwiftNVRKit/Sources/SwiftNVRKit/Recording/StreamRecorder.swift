@@ -243,7 +243,11 @@ public final class StreamRecorder: @unchecked Sendable {
                 flushPreRoll(activationTime: timestamp)
             }
         } else {
-            guard objectsActive || lastActiveTime != nil else { return }
+            // Only record the true -> false transition. Callers report the current state on
+            // every frame/detection run; resetting lastActiveTime on repeated false updates used
+            // to push the post-roll deadline forward forever, leaving event files open until
+            // the writer eventually failed and deleted them.
+            guard objectsActive else { return }
             objectsActive = false
             lastActiveTime = timestamp
         }

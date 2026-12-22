@@ -725,11 +725,16 @@ public final class CameraPipeline: @unchecked Sendable {
         // Monotonic presentation clock derived from RTP timestamps (handles 32-bit wrap-around).
         var elapsedTicks: Int64 = 0
         var lastRTPTimestamp: UInt32?
+        // Last valid positive RTP delta, reused when a camera repeats or rewinds its RTP
+        // timestamp. AVAssetWriter rejects non-increasing presentation timestamps (-16364),
+        // which otherwise caused just-recorded event clips to be discarded.
+        var lastVideoDeltaTicks: Int64 = 3000
         // Audio clock mapped onto the same presentation timeline as video (for recordings).
         let audioClockRate = info.audio?.clockRate ?? 16000
         var lastVideoPresentationTime = CMTime.zero
         var audioBaseTime: CMTime?
         var lastAudioRTP: UInt32?
+        var lastAudioDeltaTicks: Int64 = Int64(max(1, audioClockRate / 25))
         var audioElapsedTicks: Int64 = 0
         var seededRecorderParameterSets = false
 
@@ -742,7 +747,11 @@ public final class CameraPipeline: @unchecked Sendable {
                 if let result = audioDepacketizer?.push(media.payload), let audioDecoder {
                     if audioBaseTime == nil { audioBaseTime = lastVideoPresentationTime }
                     if let last = lastAudioRTP {
-                        audioElapsedTicks += Int64(result.timestamp &- last)
+                        let delta = Int64(result.timestamp &- last)
+                        if delta > 0, delta <= Int64(audioClockRate) * 10 {
+                            lastAudioDeltaTicks = delta
+                        }
+                        audioElapsedTicks += lastAudioDeltaTicks
                     }
                     lastAudioRTP = result.timestamp
                     let base = audioBaseTime ?? .zero
@@ -772,7 +781,11 @@ public final class CameraPipeline: @unchecked Sendable {
             guard result.endOfAccessUnit else { continue }
 
             if let last = lastRTPTimestamp {
-                elapsedTicks += Int64(result.timestamp &- last)
+                let delta = Int64(result.timestamp &- last)
+                if delta > 0, delta <= 90000 * 10 {
+                    lastVideoDeltaTicks = delta
+                }
+                elapsedTicks += lastVideoDeltaTicks
             }
             lastRTPTimestamp = result.timestamp
             let presentationTime = CMTime(value: elapsedTicks, timescale: 90000)
