@@ -47,14 +47,25 @@ cd Packages/SwiftNVRKit && swift test
 - **Zones and masks** — drawn per camera on the live frame (Settings → Zones & Masks, or the
   "Zones & Masks…" button on a camera). Enabled zones restrict which detections become events;
   enabled masks ignore detections inside them. Changes apply to the running pipeline.
+- **Recording** — per camera in the camera editor: **Off**, **Continuous** (one-minute MP4
+  files, H.264 stream copy via AVAssetWriter, no re-encoding) or **When objects are detected**
+  (5 s pre-roll and 5 s post-roll). Files are written to `recordings/<camera>/`. The camera page
+  lists its clips with a built-in player, "Show in Finder" and delete; **Settings → Recording**
+  shows disk usage and lets you set the retention period (default 30 days) or delete all
+  recordings.
+- **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
+  past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
+  reconnects automatically after a drop. Detection runs in its own task so slow object classes
+  never block the stream.
 - **Camera editor** — rename, change the RTSP URL, toggle detection, set a confidence override,
-  reconnect, or remove the camera together with its events, snapshots and regions.
-- **Storage** — everything lives in `~/Library/Application Support/SwiftNVR/swiftnvr.sqlite`
-  with event snapshots in `snapshots/`. All configuration is done in the app.
+  recording mode, reconnect, or remove the camera together with its events, snapshots,
+  recordings and regions.
+- **Storage** — everything lives in `~/Library/Application Support/SwiftNVR/` (`swiftnvr.sqlite`,
+  `snapshots/`, `recordings/`). All configuration is done in the app.
 
 ## Not implemented yet
 
-- Recording, playback and clip export
+- Clip export and timeline playback of recordings
 - H.265 streams (H.264 only)
 - Notifications and remote/pairing clients
 
