@@ -172,7 +172,10 @@ public struct ObjectTracker: Sendable {
         for (trackIndex, track) in tracks.enumerated() {
             for (detectionIndex, detection) in detections.enumerated() where detection.objectClass == track.objectClass {
                 let value = Self.iou(track.box, detection.boundingBox)
-                if value >= iouThreshold {
+                // Motion boxes can jump/resize as movement changes: keep updating the existing
+                // Motion track instead of starting overlapping Motion events.
+                let threshold = detection.objectClass == .motion ? 0.0 : iouThreshold
+                if value >= threshold {
                     pairs.append((trackIndex, detectionIndex, value))
                 }
             }
@@ -643,7 +646,13 @@ public final class CameraPipeline: @unchecked Sendable {
                 if settings.enabledObjects.contains(.motion) {
                     rawDetections += motionDetector.detect(in: item.pixelBuffer, minimumAreaPercent: settings.minObjectSize)
                 }
-                rawDetections += (try? await detector.detect(in: item.pixelBuffer)) ?? []
+                let visionDetections = (try? await detector.detect(in: item.pixelBuffer)) ?? []
+                // When a person/animal/vehicle explains the movement, don't also emit Motion.
+                let objectDetections = visionDetections.filter { $0.objectClass != .text }
+                let motionDetections = rawDetections.filter { $0.objectClass == .motion }.filter { motion in
+                    !objectDetections.contains { Self.overlaps(motion.boundingBox, $0.boundingBox) }
+                }
+                rawDetections = motionDetections + visionDetections
                 let latency = Date().timeIntervalSince(began) * 1000
                 if Task.isCancelled { break }
 
@@ -795,6 +804,15 @@ public final class CameraPipeline: @unchecked Sendable {
         let finalEvents = trackerBox.finish(at: Date())
         recorder?.finish()
         emit(continuation, status: .idle, active: [], events: finalEvents, index: frameIndex)
+    }
+
+    private static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
+        let intersection = a.intersection(b)
+        guard !intersection.isNull else { return false }
+        let intersectionArea = intersection.width * intersection.height
+        let smallerArea = min(a.width * a.height, b.width * b.height)
+        guard smallerArea > 0 else { return false }
+        return intersectionArea / smallerArea > 0.25
     }
 
     private static func makeCGImage(from pixelBuffer: CVPixelBuffer, context: CIContext) -> CGImage? {

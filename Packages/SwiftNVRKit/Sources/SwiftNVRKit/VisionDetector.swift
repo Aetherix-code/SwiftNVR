@@ -269,10 +269,33 @@ public struct VisionDetector: Sendable {
     }
 
     private func postprocess(_ detections: [Detection]) -> [Detection] {
-        detections
+        let filtered = detections
             .filter { $0.confidence >= Double(minimumConfidence) }
             .filter { $0.boundingBox.width > 0 && $0.boundingBox.height > 0 }
             .filter { Double($0.boundingBox.width * $0.boundingBox.height) * 100 >= minimumAreaPercent }
             .sorted { $0.confidence > $1.confidence }
+
+        // Vision can return several overlapping observations for the same object/text; keep
+        // only the highest-confidence one per class + text + region.
+        var kept: [Detection] = []
+        for detection in filtered {
+            let duplicate = kept.contains { existing in
+                existing.objectClass == detection.objectClass
+                    && (existing.text ?? "") == (detection.text ?? "")
+                    && Self.nearDuplicate(existing.boundingBox, detection.boundingBox)
+            }
+            if !duplicate { kept.append(detection) }
+        }
+        return kept
+    }
+
+    private static func nearDuplicate(_ a: CGRect, _ b: CGRect) -> Bool {
+        let intersection = a.intersection(b)
+        guard !intersection.isNull else { return false }
+        let intersectionArea = intersection.width * intersection.height
+        let union = a.width * a.height + b.width * b.height - intersectionArea
+        if union > 0, intersectionArea / union > 0.4 { return true }
+        let smaller = min(a.width * a.height, b.width * b.height)
+        return smaller > 0 && intersectionArea / smaller > 0.6
     }
 }

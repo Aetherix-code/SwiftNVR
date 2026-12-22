@@ -111,7 +111,14 @@ public struct MotionDetector: Sendable {
         guard changedCells >= max(minimumCells, 6) else { return [] }
 
         var visited = [Bool](repeating: false, count: count)
-        var detections: [Detection] = []
+        // Generic motion is reported as one region per frame so a single movement never spawns
+        // multiple overlapping Motion tracks/events.
+        var unionMinX = gw
+        var unionMaxX = -1
+        var unionMinY = gh
+        var unionMaxY = -1
+        var bestConfidence = 0.0
+        var foundComponent = false
 
         for start in 0..<count where active[start] && !visited[start] {
             var stack = [start]
@@ -152,27 +159,32 @@ public struct MotionDetector: Sendable {
             }
 
             guard cells >= minimumCells else { continue }
-
-            let x0 = Double(minX) / Double(gw)
-            let x1 = Double(maxX + 1) / Double(gw)
-            let y0 = Double(minY) / Double(gh)
-            let y1 = Double(maxY + 1) / Double(gh)
-            let boxWidth = x1 - x0
-            let boxHeight = y1 - y0
-            guard boxWidth > 0, boxHeight > 0 else { continue }
-            guard Double(boxWidth * boxHeight) * 100 >= minimumAreaPercent else { continue }
+            foundComponent = true
+            unionMinX = min(unionMinX, minX)
+            unionMaxX = max(unionMaxX, maxX)
+            unionMinY = min(unionMinY, minY)
+            unionMaxY = max(unionMaxY, maxY)
 
             let boxCells = Double((maxX - minX + 1) * (maxY - minY + 1))
             let fill = Double(cells) / max(boxCells, 1)
             let averageDifference = Double(differenceSum) / Double(cells)
             let confidence = min(0.99, max(0.5, 0.5 + fill * 0.25 + min(averageDifference / 100.0, 0.24)))
-            detections.append(Detection(
-                objectClass: .motion,
-                confidence: confidence,
-                boundingBox: CGRect(x: x0, y: y0, width: boxWidth, height: boxHeight)
-            ))
+            bestConfidence = max(bestConfidence, confidence)
         }
 
-        return Array(detections.sorted { $0.confidence > $1.confidence }.prefix(4))
+        guard foundComponent, unionMaxX >= unionMinX, unionMaxY >= unionMinY else { return [] }
+        let x0 = Double(unionMinX) / Double(gw)
+        let x1 = Double(unionMaxX + 1) / Double(gw)
+        let y0 = Double(unionMinY) / Double(gh)
+        let y1 = Double(unionMaxY + 1) / Double(gh)
+        let boxWidth = x1 - x0
+        let boxHeight = y1 - y0
+        guard boxWidth > 0, boxHeight > 0 else { return [] }
+        guard Double(boxWidth * boxHeight) * 100 >= minimumAreaPercent else { return [] }
+        return [Detection(
+            objectClass: .motion,
+            confidence: bestConfidence,
+            boundingBox: CGRect(x: x0, y: y0, width: boxWidth, height: boxHeight)
+        )]
     }
 }

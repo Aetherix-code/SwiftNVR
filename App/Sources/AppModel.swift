@@ -778,6 +778,15 @@ final class AppModel {
     private func createLiveEvent(from track: TrackedDetection, cameraID: String, at date: Date) {
         guard let camera = camera(withID: cameraID), openEvents[cameraID]?[track.id] == nil else { return }
 
+        // If another track of the same class is already open for this camera, fold it into
+        // that event instead of creating overlapping events.
+        if let existing = openEvents[cameraID]?.values.first(where: { open in
+            events.first(where: { $0.id == open.eventID })?.objectClass == track.objectClass
+        }) {
+            openEvents[cameraID]?[track.id] = existing
+            return
+        }
+
         let eventID = "evt-" + UUID().uuidString
         let center = NormalizedPoint(x: Double(track.boundingBox.midX), y: Double(track.boundingBox.midY))
         let zone = RegionFilter(regions: regions(forCamera: cameraID)).zoneName(at: center) ?? "—"

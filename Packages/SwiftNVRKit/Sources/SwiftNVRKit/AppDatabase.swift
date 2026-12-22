@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -291,6 +291,81 @@ public final class AppDatabase: @unchecked Sendable {
                         [.text("v10"), .double(Date().timeIntervalSince1970)]
                     )
                 }
+            }
+
+            if !applied.contains("v11") {
+                try connection.transaction {
+                    // Clean up overlapping Motion events and exact duplicate events created by
+                    // older versions (multiple motion components / duplicate Vision observations).
+                    try mergeOverlappingEvents()
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v11"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
+        }
+    }
+
+    private struct EventMergeRow {
+        let id: String
+        let cameraID: String
+        let objectClass: String
+        var startedAt: Double
+        var duration: Double
+    }
+
+    private func mergeOverlappingEvents() throws {
+        let rows = try connection.query("""
+            SELECT id, cameraID, objectClass, startedAt, duration
+            FROM event ORDER BY cameraID, objectClass, startedAt
+            """) { row in
+            EventMergeRow(
+                id: row.string(0),
+                cameraID: row.string(1),
+                objectClass: row.string(2),
+                startedAt: row.double(3),
+                duration: row.double(4)
+            )
+        }
+        var groups: [String: [EventMergeRow]] = [:]
+        for row in rows {
+            groups["\(row.cameraID)|\(row.objectClass)", default: []].append(row)
+        }
+        for (_, group) in groups {
+            let sorted = group.sorted { $0.startedAt < $1.startedAt }
+            var index = 0
+            while index < sorted.count {
+                let original = sorted[index]
+                var current = original
+                var nextIndex = index + 1
+                while nextIndex < sorted.count {
+                    let next = sorted[nextIndex]
+                    let currentEnd = current.startedAt + max(current.duration, 0)
+                    let nextEnd = next.startedAt + max(next.duration, 0)
+                    let shouldMerge: Bool
+                    if current.objectClass == ObjectClass.motion.rawValue {
+                        // Generic motion is a single ongoing condition: merge any chain of
+                        // overlapping/touching Motion events.
+                        shouldMerge = next.startedAt <= currentEnd + 1.0
+                    } else {
+                        // Exact duplicates (same class, same start and duration ±0.75 s).
+                        shouldMerge = abs(next.startedAt - current.startedAt) < 0.75
+                            && abs(next.duration - current.duration) < 0.75
+                    }
+                    guard shouldMerge else { break }
+                    let mergedEnd = max(currentEnd, nextEnd)
+                    current.duration = max(current.duration, mergedEnd - current.startedAt)
+                    try connection.run("DELETE FROM event WHERE id = ?", [.text(next.id)])
+                    nextIndex += 1
+                }
+                if abs(current.duration - original.duration) > 0.001 {
+                    try connection.run(
+                        "UPDATE event SET duration = ? WHERE id = ?",
+                        [.double(current.duration), .text(current.id)]
+                    )
+                }
+                index = nextIndex
             }
         }
     }
