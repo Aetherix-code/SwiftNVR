@@ -154,6 +154,24 @@ public final class RTSPClient: @unchecked Sendable {
         }
     }
 
+    /// Sends an RTSP keep-alive (`GET_PARAMETER` with the `Session` header) so the camera keeps
+    /// streaming past its session timeout. Safe to call while `nextPacket()` is running: it only
+    /// writes to the connection; the server's reply is consumed by `nextPacket()`.
+    public func sendKeepAlive() async throws {
+        guard isConnected, let sessionID else { return }
+        cseq += 1
+        let target = url.baseURL
+        let authorization = authorizationHeader(method: "GET_PARAMETER", uri: target)
+        let message = RTSPMessage.request(
+            method: "GET_PARAMETER",
+            url: target,
+            cseq: cseq,
+            headers: ["Session": sessionID],
+            authorization: authorization
+        )
+        try await send(message)
+    }
+
     /// Network.framework can report a peer's graceful half-close as a POSIX error (e.g. ENODATA)
     /// instead of a clean EOF. Treat those as the end of the stream.
     private static let closedStreamCodes: Set<Int32> = [

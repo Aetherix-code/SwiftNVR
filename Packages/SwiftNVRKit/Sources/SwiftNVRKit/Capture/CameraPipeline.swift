@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreImage
+import CoreMedia
 import CoreVideo
 import Foundation
 
@@ -330,6 +331,96 @@ public struct RegionFilter: Sendable {
     }
 }
 
+/// Thread-safe timestamp of the last RTP packet received by a pipeline.
+private final class ActivityClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = Date()
+
+    func touch() {
+        lock.lock()
+        last = Date()
+        lock.unlock()
+    }
+
+    func secondsSinceTouch() -> TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return Date().timeIntervalSince(last)
+    }
+}
+
+/// Latest decoded frame handed from the reader loop to the detection task.
+private final class DetectionMailbox: @unchecked Sendable {
+    struct Item {
+        let pixelBuffer: CVPixelBuffer
+        let presentationTime: CMTime
+        let frameIndex: Int
+    }
+
+    private let lock = NSLock()
+    private var latest: Item?
+
+    func put(_ item: Item) {
+        lock.lock()
+        latest = item
+        lock.unlock()
+    }
+
+    func take() -> Item? {
+        lock.lock()
+        defer { lock.unlock() }
+        let item = latest
+        latest = nil
+        return item
+    }
+}
+
+/// Tracker state shared between the detection task and the reader loop.
+private final class TrackerBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tracker = ObjectTracker()
+
+    func update(detections: [Detection], at date: Date) -> (active: [TrackedDetection], events: [TrackerEvent]) {
+        lock.lock()
+        defer { lock.unlock() }
+        return tracker.update(detections: detections, timestamp: date)
+    }
+
+    var active: [TrackedDetection] {
+        lock.lock()
+        defer { lock.unlock() }
+        return tracker.activeTracks
+    }
+
+    func finish(at date: Date) -> [TrackerEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return tracker.finish(timestamp: date)
+    }
+}
+
+/// Pipeline status shared between the reader loop and the detection task.
+private final class StatusBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: PipelineStatus
+
+    init(_ value: PipelineStatus) {
+        self.value = value
+    }
+
+    func set(_ value: PipelineStatus) {
+        lock.lock()
+        self.value = value
+        lock.unlock()
+    }
+
+    var current: PipelineStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
 // MARK: - Pipeline
 
 /// End-to-end camera pipeline built only on Apple frameworks:
@@ -340,19 +431,23 @@ public final class CameraPipeline: @unchecked Sendable {
     public let url: RTSPURL
     public let settings: PipelineSettings
     public let regions: RegionBox
+    /// Optional stream-copy recorder that receives the compressed H.264 access units.
+    public let recorder: StreamRecorder?
 
-    public init(name: String, url: RTSPURL, settings: AppSettings, regions: [CameraRegion] = []) {
+    public init(name: String, url: RTSPURL, settings: AppSettings, regions: [CameraRegion] = [], recorder: StreamRecorder? = nil) {
         self.cameraName = name
         self.url = url
         self.settings = PipelineSettings(settings)
         self.regions = RegionBox(regions)
+        self.recorder = recorder
     }
 
-    public init(name: String, url: RTSPURL, settingsBox: PipelineSettings, regions: RegionBox = RegionBox([])) {
+    public init(name: String, url: RTSPURL, settingsBox: PipelineSettings, regions: RegionBox = RegionBox([]), recorder: StreamRecorder? = nil) {
         self.cameraName = name
         self.url = url
         self.settings = settingsBox
         self.regions = regions
+        self.recorder = recorder
     }
 
     /// Starts the pipeline. Cancelling the consuming task (or the stream's termination) stops it.
@@ -404,6 +499,7 @@ public final class CameraPipeline: @unchecked Sendable {
                 emit(continuation, status: .failed(error.localizedDescription))
             }
         }
+        recorder?.finish()
         client.stop()
         continuation.finish()
     }
@@ -412,28 +508,113 @@ public final class CameraPipeline: @unchecked Sendable {
         let info = try await client.start()
         var width = info.width ?? 0
         var height = info.height ?? 0
-        var streaming = PipelineStatus.streaming(width: width, height: height)
-        emit(continuation, status: streaming)
+        let statusBox = StatusBox(.streaming(width: width, height: height))
+        emit(continuation, status: statusBox.current)
+
+        // RTSP keep-alive (cameras commonly stop streaming after ~30 s without one) and a
+        // watchdog that ends the pipeline if no RTP packets arrive for a while, so the UI
+        // never shows a stale "LIVE" state on a dead stream.
+        let activity = ActivityClock()
+        let keepAliveTask = Task { [weak client] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled, let client else { break }
+                try? await client.sendKeepAlive()
+            }
+        }
+        let watchdogTask = Task { [weak client] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { break }
+                if activity.secondsSinceTouch() > 12 {
+                    client?.stop()
+                    break
+                }
+            }
+        }
 
         let decoder = H264Decoder()
         if !info.sps.isEmpty || !info.pps.isEmpty {
             _ = try? decoder.decode(accessUnit: info.sps + info.pps)
         }
 
+        let mailbox = DetectionMailbox()
+        let trackerBox = TrackerBox()
+
+        // Detection runs in its own task so a slow class (e.g. text recognition on a 5 MP
+        // stream) can never block the packet reader and cause TCP back-pressure.
+        let detectionTask = Task { [weak self] in
+            var lastRun = Date.distantPast
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled, let self else { break }
+                let settings = self.settings.snapshot()
+                let interval = 1.0 / Double(max(1, settings.detectionFPS))
+                let now = Date()
+                guard now.timeIntervalSince(lastRun) >= interval, let item = mailbox.take() else { continue }
+                lastRun = now
+
+                let detector = VisionDetector(settings: settings)
+                let began = Date()
+                let rawDetections = (try? await detector.detect(in: item.pixelBuffer)) ?? []
+                let latency = Date().timeIntervalSince(began) * 1000
+                if Task.isCancelled { break }
+
+                // Zones and masks filter what counts as an object.
+                let filtered = RegionFilter(regions: self.regions.snapshot()).apply(to: rawDetections)
+                let output = trackerBox.update(detections: filtered, at: Date())
+                self.recorder?.setObjectsActive(!output.active.isEmpty, at: item.presentationTime)
+                self.emit(
+                    continuation,
+                    status: statusBox.current,
+                    frame: nil,
+                    active: output.active,
+                    events: output.events,
+                    index: item.frameIndex,
+                    latency: latency
+                )
+            }
+        }
+
+        defer {
+            keepAliveTask.cancel()
+            watchdogTask.cancel()
+            detectionTask.cancel()
+        }
+
         var depacketizer = H264Depacketizer()
         var accessUnit: [Data] = []
-        var tracker = ObjectTracker()
         let ciContext = CIContext(options: nil)
 
         var frameIndex = 0
         var lastPreviewAt = Date.distantPast
-        var lastDetectionAt = Date.distantPast
+        // Monotonic presentation clock derived from RTP timestamps (handles 32-bit wrap-around).
+        var elapsedTicks: Int64 = 0
+        var lastRTPTimestamp: UInt32?
+        var seededRecorderParameterSets = false
 
         while let packet = try await client.nextPacket() {
             if Task.isCancelled { break }
+            activity.touch()
             guard let result = depacketizer.push(packet) else { continue }
             accessUnit.append(contentsOf: result.nalUnits)
             guard result.endOfAccessUnit else { continue }
+
+            if let last = lastRTPTimestamp {
+                elapsedTicks += Int64(result.timestamp &- last)
+            }
+            lastRTPTimestamp = result.timestamp
+            let presentationTime = CMTime(value: elapsedTicks, timescale: 90000)
+
+            // Stream-copy recording gets the compressed access unit (with SPS/PPS seeded from SDP).
+            if let recorder {
+                var recordedUnit = accessUnit
+                if !seededRecorderParameterSets {
+                    recordedUnit = info.sps + info.pps + accessUnit
+                    seededRecorderParameterSets = true
+                }
+                recorder.append(accessUnit: recordedUnit, timestamp: presentationTime)
+            }
 
             let decoded = try decoder.decode(accessUnit: accessUnit)
             accessUnit.removeAll(keepingCapacity: true)
@@ -445,44 +626,37 @@ public final class CameraPipeline: @unchecked Sendable {
             if frameWidth > 0, frameHeight > 0, frameWidth != width || frameHeight != height {
                 width = frameWidth
                 height = frameHeight
-                streaming = .streaming(width: width, height: height)
+                statusBox.set(.streaming(width: width, height: height))
             }
 
             frameIndex += 1
-            let now = Date()
-            let settings = settings.snapshot()
+            mailbox.put(DetectionMailbox.Item(pixelBuffer: pixelBuffer, presentationTime: presentationTime, frameIndex: frameIndex))
 
             // Preview frame for the UI, throttled to at most 8 fps.
             var preview: VideoFrame?
-            if now.timeIntervalSince(lastPreviewAt) >= 1.0 / 8.0,
+            if Date().timeIntervalSince(lastPreviewAt) >= 1.0 / 8.0,
                let image = Self.makeCGImage(from: pixelBuffer, context: ciContext) {
-                preview = VideoFrame(image: image, timestamp: now)
-                lastPreviewAt = now
+                preview = VideoFrame(image: image, timestamp: Date())
+                lastPreviewAt = Date()
             }
 
-            // Detection at the configured rate.
-            var active = tracker.activeTracks
-            var events: [TrackerEvent] = []
-            var latency: Double?
-            let interval = 1.0 / Double(max(1, settings.detectionFPS))
-            if now.timeIntervalSince(lastDetectionAt) >= interval {
-                lastDetectionAt = now
-                let detector = VisionDetector(settings: settings)
-                let began = Date()
-                let rawDetections = try await detector.detect(in: pixelBuffer)
-                latency = Date().timeIntervalSince(began) * 1000
-
-                // Zones and masks filter what counts as an object.
-                let filtered = RegionFilter(regions: regions.snapshot()).apply(to: rawDetections)
-                let output = tracker.update(detections: filtered, timestamp: now)
-                active = output.active
-                events = output.events
+            // Emit when there is a new preview, and a lightweight update every other frame.
+            if preview != nil || frameIndex.isMultiple(of: 2) {
+                emit(
+                    continuation,
+                    status: statusBox.current,
+                    frame: preview,
+                    active: trackerBox.active,
+                    events: [],
+                    index: frameIndex,
+                    latency: nil
+                )
             }
-
-            emit(continuation, status: streaming, frame: preview, active: active, events: events, index: frameIndex, latency: latency)
         }
 
-        let finalEvents = tracker.finish()
+        detectionTask.cancel()
+        let finalEvents = trackerBox.finish(at: Date())
+        recorder?.finish()
         emit(continuation, status: .idle, active: [], events: finalEvents, index: frameIndex)
     }
 

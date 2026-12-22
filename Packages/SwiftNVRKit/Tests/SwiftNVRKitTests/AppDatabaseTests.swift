@@ -60,6 +60,7 @@ struct AppDatabaseTests {
         #expect(settings.confidence == 0.55)
         #expect(settings.minObjectSize == 0.3)
         #expect(settings.enabledObjects == [.person, .animal])
+        #expect(settings.recordingRetentionDays == 30)
     }
 
     @Test("cameras persist and can be removed")
@@ -73,6 +74,7 @@ struct AppDatabaseTests {
         camera.isDetecting = false
         camera.resolution = "640×480"
         camera.detectionConfidenceOverride = 0.45
+        camera.recordingMode = .events
         try db.saveCamera(camera)
 
         let reloaded = try #require(try db.fetchCameras().first)
@@ -80,6 +82,7 @@ struct AppDatabaseTests {
         #expect(!reloaded.isDetecting)
         #expect(reloaded.resolution == "640×480")
         #expect(reloaded.detectionConfidenceOverride == 0.45)
+        #expect(reloaded.recordingMode == .events)
         #expect(reloaded.isLive)
 
         try db.deleteCamera(id: camera.id)
@@ -118,12 +121,14 @@ struct AppDatabaseTests {
         settings.toggleObject(.text)
         settings.confidence = 0.7
         settings.detectionFPS = 10
+        settings.recordingRetentionDays = 45
         try db.saveSettings(settings)
 
         let reloaded = try db.settings()
         #expect(reloaded.enabledObjects == [.person, .animal, .text])
         #expect(reloaded.confidence == 0.7)
         #expect(reloaded.detectionFPS == 10)
+        #expect(reloaded.recordingRetentionDays == 45)
     }
 
     @Test("regions persist per camera and polygons test containment")
@@ -227,6 +232,8 @@ struct AppDatabaseTests {
         #expect(camera.rtspURL == "rtsp://admin:pw@192.168.0.169/Preview_01_main")
         #expect(camera.detectionConfidenceOverride == 0.45)
         #expect(camera.resolution.isEmpty) // the old "Live" placeholder is cleared
+        #expect(camera.recordingMode == .off)
+        #expect(try db.settings().recordingRetentionDays == 30)
 
         // Sample events and old settings are gone; defaults apply.
         #expect(try db.fetchEvents().isEmpty)

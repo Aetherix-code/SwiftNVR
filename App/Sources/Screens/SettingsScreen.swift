@@ -31,6 +31,8 @@ struct SettingsScreen: View {
                             CamerasSettingsPanel()
                         case .zones:
                             ZonesSettingsPanel()
+                        case .recording:
+                            SettingsRecordingPanel()
                         }
                     }
                     .padding(.bottom, 18)

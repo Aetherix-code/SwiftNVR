@@ -1,0 +1,272 @@
+import SwiftUI
+import SwiftNVRKit
+import AppKit
+
+/// Settings pane for recordings: storage location and usage, retention window and bulk delete.
+struct SettingsRecordingPanel: View {
+    @Environment(AppModel.self) private var model
+
+    @State private var confirmDelete = false
+    @State private var diskFreeBytes: Int64?
+    @State private var diskTotalBytes: Int64?
+
+    private var directory: URL { AppPaths.recordingsDirectory() }
+    private var totalRecordedBytes: Int64 {
+        model.recordings.reduce(Int64(0)) { $0 + $1.sizeBytes }
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            storageCard
+            retentionCard
+            deleteCard
+        }
+        .task {
+            refreshDisk()
+            model.refreshRecordings()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { break }
+                model.refreshRecordings()
+                refreshDisk()
+            }
+        }
+    }
+
+    // MARK: - Storage
+
+    private var storageCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 0) {
+                CardHeader(title: "Storage", subtitle: "Where clips are saved and how much disk space they use") {
+                    Button {
+                        revealInFinder()
+                    } label: {
+                        Label("Show in Finder", systemImage: "folder")
+                    }
+                    .buttonStyle(ChromeButtonStyle(small: true))
+                }
+
+                InfoRow(
+                    label: "Folder",
+                    value: directory.path,
+                    monospaced: true,
+                    truncation: .middle
+                )
+
+                InfoRow(
+                    label: "Recordings",
+                    value: "\(model.recordings.count) \(model.recordings.count == 1 ? "file" : "files") · \(formatBytes(totalRecordedBytes))"
+                )
+
+                InfoRow(label: "Disk", value: diskSummary) {
+                    if let fraction = diskFraction {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ProgressBar(fraction: fraction, height: 5)
+                            Text("\(formatBytes(usedDiskBytes)) used · \(formatBytes(diskFreeBytes ?? 0)) free")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.text3)
+                        }
+                        .padding(.top, 2)
+                    }
+                }
+            }
+        }
+    }
+
+    private var diskSummary: String {
+        guard let free = diskFreeBytes, let total = diskTotalBytes, total > 0 else {
+            return "Unavailable"
+        }
+        return "\(formatBytes(free)) free of \(formatBytes(total))"
+    }
+
+    private var usedDiskBytes: Int64 {
+        guard let free = diskFreeBytes, let total = diskTotalBytes else { return 0 }
+        return max(0, total - free)
+    }
+
+    private var diskFraction: Double? {
+        guard let free = diskFreeBytes, let total = diskTotalBytes, total > 0 else { return nil }
+        return min(max(Double(total - free) / Double(total), 0), 1)
+    }
+
+    private func refreshDisk() {
+        let dir = directory
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        guard let values = try? dir.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeTotalCapacityKey
+        ]) else { return }
+        if let available = values.volumeAvailableCapacityForImportantUsage {
+            diskFreeBytes = available
+        } else if let available = values.volumeAvailableCapacity {
+            diskFreeBytes = Int64(available)
+        }
+        if let total = values.volumeTotalCapacity {
+            diskTotalBytes = Int64(total)
+        }
+    }
+
+    // MARK: - Retention
+
+    private var retentionCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 0) {
+                CardHeader(title: "Retention", subtitle: "Recordings older than this are deleted automatically")
+                HStack(spacing: 12) {
+                    Text("Keep recordings for")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.text2)
+                    Spacer(minLength: 8)
+                    RetentionStepper(days: model.settingsBinding(\.recordingRetentionDays))
+                }
+                .padding(.vertical, 8)
+                .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+            }
+        }
+    }
+
+    // MARK: - Delete
+
+    private var deleteCard: some View {
+        let count = model.recordings.count
+        let empty = count == 0
+        return Card {
+            VStack(alignment: .leading, spacing: 0) {
+                CardHeader(title: "Delete", subtitle: "Removes every saved clip from all cameras")
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(count) \(count == 1 ? "recording" : "recordings") · \(formatBytes(totalRecordedBytes))")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(empty ? Theme.text3 : Theme.text)
+                        Text("This cannot be undone.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text3)
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        confirmDelete = true
+                    } label: {
+                        Label("Delete All Recordings…", systemImage: "trash")
+                    }
+                    .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
+                    .disabled(empty)
+                    .opacity(empty ? 0.45 : 1)
+                }
+                .padding(.vertical, 8)
+                .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+            }
+        }
+        .confirmationDialog(
+            "Delete all recordings?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete All Recordings", role: .destructive) {
+                model.deleteAllRecordings()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All saved clips from every camera are removed from disk. This cannot be undone.")
+        }
+    }
+
+    // MARK: - Finder
+
+    private func revealInFinder() {
+        let dir = directory
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir.path) {
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+    }
+}
+
+// MARK: - Rows
+
+private struct InfoRow<Content: View>: View {
+    let label: String
+    let value: String
+    var monospaced = false
+    var truncation: Text.TruncationMode = .tail
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                Text(label)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(Theme.text2)
+                    .fixedSize()
+                Text(value)
+                    .font(.system(size: monospaced ? 11.5 : 12.5, weight: .medium, design: monospaced ? .monospaced : .default))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(truncation)
+                    .multilineTextAlignment(.trailing)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            content()
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+    }
+}
+
+extension InfoRow where Content == EmptyView {
+    init(label: String, value: String, monospaced: Bool = false, truncation: Text.TruncationMode = .tail) {
+        self.init(label: label, value: value, monospaced: monospaced, truncation: truncation) { EmptyView() }
+    }
+}
+
+private struct RetentionStepper: View {
+    @Binding var days: Int
+
+    private var clampedDays: Int { min(max(days, 1), 365) }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            stepButton(systemImage: "minus", enabled: clampedDays > 1) {
+                days = min(max(clampedDays - 1, 1), 365)
+            }
+            Text("\(clampedDays) \(clampedDays == 1 ? "day" : "days")")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(Theme.text)
+                .frame(minWidth: 76)
+                .multilineTextAlignment(.center)
+                .contentTransition(.numericText())
+            stepButton(systemImage: "plus", enabled: clampedDays < 365) {
+                days = min(max(clampedDays + 1, 1), 365)
+            }
+        }
+        .padding(2)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.04), lineWidth: 1))
+    }
+
+    private func stepButton(systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(enabled ? Theme.text : Theme.text3.opacity(0.5))
+                .frame(width: 26, height: 24)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(enabled ? 0.07 : 0.02)))
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+}
+
+// MARK: - Helpers
+
+private func formatBytes(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}

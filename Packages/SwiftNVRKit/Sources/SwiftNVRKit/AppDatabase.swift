@@ -52,8 +52,9 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") { return }
+            if applied.contains("v3") && applied.contains("v4") { return }
 
+            if !applied.contains("v3") {
             try connection.transaction {
                 // v3 is the real-data schema. Keep configured RTSP cameras from earlier schemas,
                 // drop the old sample cameras/events/settings and rebuild the tables.
@@ -73,7 +74,8 @@ public final class AppDatabase: @unchecked Sendable {
                         isDetecting INTEGER NOT NULL,
                         sortOrder INTEGER NOT NULL,
                         detectionConfidenceOverride REAL,
-                        rtspURL TEXT NOT NULL
+                        rtspURL TEXT NOT NULL,
+                        recordingMode TEXT NOT NULL DEFAULT 'off'
                     );
                     CREATE TABLE event (
                         id TEXT PRIMARY KEY,
@@ -95,7 +97,8 @@ public final class AppDatabase: @unchecked Sendable {
                         confidence REAL NOT NULL,
                         minObjectSize REAL NOT NULL,
                         detectionFPS INTEGER NOT NULL,
-                        enabledObjects TEXT NOT NULL
+                        enabledObjects TEXT NOT NULL,
+                        recordingRetentionDays INTEGER NOT NULL DEFAULT 30
                     );
                     CREATE TABLE region (
                         id TEXT PRIMARY KEY,
@@ -126,6 +129,25 @@ public final class AppDatabase: @unchecked Sendable {
                     "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                     [.text("v3"), .double(Date().timeIntervalSince1970)]
                 )
+            }
+            }
+
+            if !applied.contains("v4") {
+                try connection.transaction {
+                    // Fresh v3 databases already have the columns; pre-v3 ones get them here.
+                    let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                    if !cameraColumns.contains("recordingMode") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN recordingMode TEXT NOT NULL DEFAULT 'off'")
+                    }
+                    let settingsColumns = try connection.query("PRAGMA table_info(app_settings)") { $0.string(1) }
+                    if !settingsColumns.contains("recordingRetentionDays") {
+                        try connection.execute("ALTER TABLE app_settings ADD COLUMN recordingRetentionDays INTEGER NOT NULL DEFAULT 30")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v4"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
             }
         }
     }
@@ -172,7 +194,7 @@ public final class AppDatabase: @unchecked Sendable {
     public func fetchCameras() throws -> [Camera] {
         try withLock {
             try connection.query("""
-                SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder, detectionConfidenceOverride, rtspURL
+                SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder, detectionConfidenceOverride, rtspURL, recordingMode
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 Camera(
@@ -185,7 +207,8 @@ public final class AppDatabase: @unchecked Sendable {
                     isDetecting: row.bool(6),
                     sortOrder: row.int(7),
                     detectionConfidenceOverride: row.optionalDouble(8),
-                    rtspURL: row.string(9)
+                    rtspURL: row.string(9),
+                    recordingMode: RecordingMode(rawValue: row.string(10)) ?? .off
                 )
             }
         }
@@ -193,12 +216,13 @@ public final class AppDatabase: @unchecked Sendable {
 
     private func insertCamera(_ camera: Camera) throws {
         try connection.run("""
-            INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder, detectionConfidenceOverride, rtspURL)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder, detectionConfidenceOverride, rtspURL, recordingMode)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
-                detectionConfidenceOverride = excluded.detectionConfidenceOverride, rtspURL = excluded.rtspURL
+                detectionConfidenceOverride = excluded.detectionConfidenceOverride, rtspURL = excluded.rtspURL,
+                recordingMode = excluded.recordingMode
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -210,6 +234,7 @@ public final class AppDatabase: @unchecked Sendable {
                 .int(camera.sortOrder),
                 camera.detectionConfidenceOverride.map { .double($0) } ?? .null,
                 .text(camera.rtspURL),
+                .text(camera.recordingMode.rawValue),
             ])
     }
 
@@ -361,7 +386,7 @@ public final class AppDatabase: @unchecked Sendable {
     public func settings() throws -> AppSettings {
         let stored: AppSettings? = try withLock {
             try connection.query("""
-                SELECT confidence, minObjectSize, detectionFPS, enabledObjects
+                SELECT confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays
                 FROM app_settings WHERE id = 1
                 """) { row in
                 var settings = AppSettings()
@@ -369,6 +394,7 @@ public final class AppDatabase: @unchecked Sendable {
                 settings.minObjectSize = row.double(1)
                 settings.detectionFPS = row.int(2)
                 settings.enabledObjects = try decode([ObjectClass].self, from: row.string(3))
+                settings.recordingRetentionDays = row.int(4)
                 return settings
             }.first
         }
@@ -378,16 +404,18 @@ public final class AppDatabase: @unchecked Sendable {
     public func saveSettings(_ settings: AppSettings) throws {
         try withLock {
             try connection.run("""
-                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects)
-                VALUES (1, ?, ?, ?, ?)
+                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays)
+                VALUES (1, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     confidence = excluded.confidence, minObjectSize = excluded.minObjectSize,
-                    detectionFPS = excluded.detectionFPS, enabledObjects = excluded.enabledObjects
+                    detectionFPS = excluded.detectionFPS, enabledObjects = excluded.enabledObjects,
+                    recordingRetentionDays = excluded.recordingRetentionDays
                 """, [
                     .double(settings.confidence),
                     .double(settings.minObjectSize),
                     .int(settings.detectionFPS),
                     .text(try encode(settings.enabledObjects)),
+                    .int(settings.recordingRetentionDays),
                 ])
         }
     }

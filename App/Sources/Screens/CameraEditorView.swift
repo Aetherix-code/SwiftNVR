@@ -14,6 +14,7 @@ struct CameraEditorView: View {
     @State private var isDetecting = true
     @State private var useCustomConfidence = false
     @State private var confidenceOverride = 0.55
+    @State private var recordingMode: RecordingMode = .off
     @State private var errorMessage: String?
     @State private var loaded = false
     @State private var confirmDelete = false
@@ -34,6 +35,7 @@ struct CameraEditorView: View {
                         }
                         generalCard
                         detectionCard
+                        recordingCard
                         if let errorMessage {
                             HStack(spacing: 7) {
                                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11))
@@ -55,7 +57,7 @@ struct CameraEditorView: View {
                 footer
             }
         }
-        .frame(width: 580, height: 620)
+        .frame(width: 580, height: 760)
         .preferredColorScheme(.dark)
         .onAppear(perform: load)
         .confirmationDialog(
@@ -176,6 +178,68 @@ struct CameraEditorView: View {
         }
     }
 
+    private var recordingCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                CardHeader(title: "Recording", subtitle: "The H.264 stream is saved as MP4 files without re-encoding")
+                ForEach(RecordingMode.allCases, id: \.self) { option in
+                    recordingOption(option)
+                }
+                Text("Files are kept for \(model.settings.recordingRetentionDays) days (Settings → Recording).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+                    .padding(.top, 2)
+            }
+        }
+    }
+
+    private func recordingOption(_ option: RecordingMode) -> some View {
+        let selected = recordingMode == option
+        return Button {
+            recordingMode = option
+        } label: {
+            HStack(alignment: .top, spacing: 9) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(selected ? Theme.blue : Color.white.opacity(0.25), lineWidth: 1.5)
+                        .frame(width: 16, height: 16)
+                    if selected {
+                        Circle().fill(Theme.blue).frame(width: 8, height: 8)
+                    }
+                }
+                .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                    Text(recordingDescription(option))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                        .multilineTextAlignment(.leading)
+                        .lineSpacing(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(9)
+            .background(Color.white.opacity(selected ? 0.06 : 0.025), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Theme.blue.opacity(0.6) : Theme.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func recordingDescription(_ option: RecordingMode) -> String {
+        switch option {
+        case .off:
+            "Nothing is recorded."
+        case .continuous:
+            "Records continuously in 1-minute MP4 files."
+        case .events:
+            "Records only while objects are detected, including 5 seconds before and after."
+        }
+    }
+
     private var footer: some View {
         HStack(spacing: 8) {
             Button {
@@ -226,6 +290,7 @@ struct CameraEditorView: View {
         name = camera.name
         rtspURL = camera.rtspURL
         isDetecting = camera.isDetecting
+        recordingMode = camera.recordingMode
         if let override = camera.detectionConfidenceOverride {
             useCustomConfidence = true
             confidenceOverride = override
@@ -243,7 +308,8 @@ struct CameraEditorView: View {
                 name: name,
                 rtspURL: rtspURL,
                 isDetecting: isDetecting,
-                confidenceOverride: useCustomConfidence ? confidenceOverride : nil
+                confidenceOverride: useCustomConfidence ? confidenceOverride : nil,
+                recordingMode: recordingMode
             )
             dismiss()
         } catch {

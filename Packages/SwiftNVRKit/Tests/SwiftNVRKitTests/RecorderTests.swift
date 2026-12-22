@@ -1,0 +1,175 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+import Testing
+@testable import SwiftNVRKit
+
+@Suite("StreamRecorder")
+struct RecorderTests {
+    private func makeTempDirectory() -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SwiftNVRRecorderTests-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func mp4Files(in directory: URL, cameraID: String) -> [URL] {
+        let cameraDirectory = directory.appendingPathComponent(cameraID, isDirectory: true)
+        let items = (try? FileManager.default.contentsOfDirectory(at: cameraDirectory, includingPropertiesForKeys: nil)) ?? []
+        return items
+            .filter { $0.pathExtension.lowercased() == "mp4" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    private func frameTime(_ index: Int) -> CMTime {
+        CMTime(value: CMTimeValue(index), timescale: 15)
+    }
+
+    private func makeStream() throws -> H264TestEncoder.Stream {
+        try H264TestEncoder.makeStream(width: 640, height: 360, frameCount: 30)
+    }
+
+    private func feed(_ stream: H264TestEncoder.Stream, index: Int, into recorder: StreamRecorder) {
+        let accessUnit = index == 0 ? [stream.sps, stream.pps] + stream.accessUnits[index] : stream.accessUnits[index]
+        recorder.append(accessUnit: accessUnit, timestamp: frameTime(index))
+    }
+
+    private func loadAsset(from url: URL) async throws -> (hasVideoTrack: Bool, duration: TimeInterval) {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.load(.tracks)
+        let duration = try await asset.load(.duration)
+        return (tracks.contains { $0.mediaType == .video }, duration.seconds)
+    }
+
+    @Test("off mode ignores access units and creates no files")
+    func offModeWritesNothing() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try makeStream()
+        let recorder = StreamRecorder(cameraID: "off-cam", mode: .off, directory: directory)
+        for index in stream.accessUnits.indices {
+            feed(stream, index: index, into: recorder)
+        }
+        recorder.setObjectsActive(true, at: frameTime(10))
+        recorder.finish()
+
+        #expect(mp4Files(in: directory, cameraID: "off-cam").isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("off-cam").path))
+        #expect(!recorder.isRecording)
+    }
+
+    @Test("continuous mode writes a valid playable mp4")
+    func continuousModeWritesValidMP4() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try makeStream()
+        let recorder = StreamRecorder(cameraID: "cont-cam", mode: .continuous, directory: directory, segmentDuration: 60)
+        for index in stream.accessUnits.indices {
+            feed(stream, index: index, into: recorder)
+        }
+        recorder.finish()
+        #expect(!recorder.isRecording)
+
+        let files = mp4Files(in: directory, cameraID: "cont-cam")
+        #expect(!files.isEmpty)
+
+        var sawValidFile = false
+        for file in files {
+            let asset = try await loadAsset(from: file)
+            if asset.hasVideoTrack && asset.duration > 0.5 {
+                sawValidFile = true
+            }
+        }
+        #expect(sawValidFile)
+    }
+
+    @Test("continuous mode rotates files at the segment duration")
+    func continuousModeRotatesSegments() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try makeStream()
+        let recorder = StreamRecorder(cameraID: "rot-cam", mode: .continuous, directory: directory, segmentDuration: 0.6)
+        for index in stream.accessUnits.indices {
+            feed(stream, index: index, into: recorder)
+        }
+        recorder.finish()
+
+        let files = mp4Files(in: directory, cameraID: "rot-cam")
+        #expect(files.count >= 2)
+        for file in files {
+            let asset = try await loadAsset(from: file)
+            #expect(asset.hasVideoTrack)
+            #expect(asset.duration > 0)
+        }
+    }
+
+    @Test("events mode records pre-roll, active time and post-roll")
+    func eventsModeRecordsPreAndPostRoll() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try makeStream()
+        let cameraID = "event-cam"
+        let recorder = StreamRecorder(
+            cameraID: cameraID,
+            mode: .events,
+            directory: directory,
+            segmentDuration: 10,
+            preRoll: 0.5,
+            postRoll: 0.5
+        )
+
+        // Frames 0...8 (0 ... 0.533 s) arrive before any activation.
+        for index in 0..<9 {
+            feed(stream, index: index, into: recorder)
+        }
+        #expect(mp4Files(in: directory, cameraID: cameraID).isEmpty)
+        #expect(!recorder.isRecording)
+
+        // Activate at frame 9 (0.6 s): pre-roll window starts at 0.1 s (frame 2).
+        recorder.setObjectsActive(true, at: frameTime(9))
+        #expect(recorder.isRecording)
+
+        for index in 9..<stream.accessUnits.count {
+            if index == 15 {
+                // Deactivate at frame 15 (1.0 s): recording continues until 1.5 s (frame 22).
+                recorder.setObjectsActive(false, at: frameTime(index))
+            }
+            feed(stream, index: index, into: recorder)
+        }
+        recorder.finish()
+        #expect(!recorder.isRecording)
+
+        let files = mp4Files(in: directory, cameraID: cameraID)
+        #expect(files.count >= 1)
+
+        var totalDuration: TimeInterval = 0
+        for file in files {
+            let asset = try await loadAsset(from: file)
+            #expect(asset.hasVideoTrack)
+            totalDuration += asset.duration
+        }
+        // Expected: frames 2...22 = 21 frames at 15 fps = 1.4 s. Use loose bounds.
+        #expect(totalDuration > 0.8)
+        #expect(totalDuration < 2.0)
+    }
+
+    @Test("events mode with no activation ever writes no files")
+    func eventsModeWithoutActivityWritesNothing() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try makeStream()
+        let recorder = StreamRecorder(cameraID: "idle-cam", mode: .events, directory: directory, segmentDuration: 10, preRoll: 0.5, postRoll: 0.5)
+        for index in stream.accessUnits.indices {
+            feed(stream, index: index, into: recorder)
+        }
+        recorder.finish()
+
+        #expect(mp4Files(in: directory, cameraID: "idle-cam").isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("idle-cam").path))
+    }
+}

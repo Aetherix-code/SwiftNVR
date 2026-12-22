@@ -172,83 +172,91 @@ struct CameraRail: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Events").font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    Text("\(model.eventsToday(forCamera: camera.id).count) today")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.text3)
-                }
-                .padding(.horizontal, 2)
-                .padding(.bottom, 4)
+            cameraCard
+            CameraRecordingsSection(cameraID: camera.id)
+            eventsCard
+        }
+    }
 
-                if cameraEvents.isEmpty {
-                    Text("No events yet.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.text3)
-                        .padding(.horizontal, 2)
-                        .padding(.top, 6)
-                } else {
-                    ScrollView {
-                        VStack(spacing: 2) {
-                            ForEach(cameraEvents) { event in
-                                CameraEventRow(event: event, isActive: model.selectedEventID == event.id) {
-                                    model.selectedEventID = event.id
-                                    model.route = .inbox
-                                }
+    private var cameraCard: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Camera").font(.system(size: 12, weight: .semibold))
+                Spacer()
+            }
+            .padding(.horizontal, 2)
+            .padding(.bottom, 4)
+
+            SwitchRow(
+                systemImage: "sparkles",
+                title: "Detect objects",
+                isOn: Binding(
+                    get: { model.camera(withID: camera.id)?.isDetecting ?? false },
+                    set: { model.setCameraDetecting(camera.id, $0) }
+                ),
+                tint: Theme.blue
+            )
+
+            HStack(spacing: 6) {
+                Button {
+                    model.beginEditingCamera(camera.id)
+                } label: {
+                    Label("Edit Camera…", systemImage: "slider.horizontal.3")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(ChromeButtonStyle(small: true))
+
+                Button {
+                    model.openSettings(.zones, cameraID: camera.id)
+                } label: {
+                    Label("Zones & Masks…", systemImage: "pentagon")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(ChromeButtonStyle(small: true))
+            }
+            .padding(.top, 6)
+        }
+        .padding(11)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    private var eventsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Events").font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Text("\(model.eventsToday(forCamera: camera.id).count) today")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+            }
+            .padding(.horizontal, 2)
+            .padding(.bottom, 4)
+
+            if cameraEvents.isEmpty {
+                Text("No events yet.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.text3)
+                    .padding(.horizontal, 2)
+                    .padding(.top, 6)
+            } else {
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(cameraEvents) { event in
+                            CameraEventRow(event: event, isActive: model.selectedEventID == event.id) {
+                                model.selectedEventID = event.id
+                                model.route = .inbox
                             }
                         }
                     }
-                    .scrollIndicators(.hidden)
                 }
+                .scrollIndicators(.hidden)
             }
-            .padding(11)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text("Camera").font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                }
-                .padding(.horizontal, 2)
-                .padding(.bottom, 4)
-
-                SwitchRow(
-                    systemImage: "sparkles",
-                    title: "Detect objects",
-                    isOn: Binding(
-                        get: { model.camera(withID: camera.id)?.isDetecting ?? false },
-                        set: { model.setCameraDetecting(camera.id, $0) }
-                    ),
-                    tint: Theme.blue
-                )
-
-                HStack(spacing: 6) {
-                    Button {
-                        model.beginEditingCamera(camera.id)
-                    } label: {
-                        Label("Edit Camera…", systemImage: "slider.horizontal.3")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(ChromeButtonStyle(small: true))
-
-                    Button {
-                        model.openSettings(.zones, cameraID: camera.id)
-                    } label: {
-                        Label("Zones & Masks…", systemImage: "pentagon")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(ChromeButtonStyle(small: true))
-                }
-                .padding(.top, 6)
-            }
-            .padding(11)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
         }
+        .padding(11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
     }
 }
 

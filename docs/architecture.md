@@ -34,18 +34,33 @@ on-device through Apple frameworks, and state lives in a local database edited i
 | Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
 | Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## Data model (SQLite schema v3)
+## Data model (SQLite schema v4)
 
 - `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
-  sortOrder, detectionConfidenceOverride, rtspURL.
+  sortOrder, detectionConfidenceOverride, rtspURL, recordingMode (off | continuous | events).
 - `event` — id, title, objectClass, confidence, cameraID, cameraName, boxes (JSON), startedAt,
   duration, zone, reviewed, summary, snapshotPath.
 - `region` — id, cameraID, name, kind (zone | mask), points (JSON normalized polygon), enabled,
   sortOrder.
-- `app_settings` — single row: confidence, minObjectSize, detectionFPS, enabledObjects.
+- `app_settings` — single row: confidence, minObjectSize, detectionFPS, enabledObjects,
+  recordingRetentionDays.
 
-Migration v3 rebuilds these tables from the earlier prototype schema: RTSP cameras are kept,
-sample/mock data and placeholder events are dropped.
+Migration v3 rebuilt the tables around real data only (RTSP cameras kept, sample data dropped);
+v4 adds per-camera recording mode and the retention setting.
+
+## Recording pipeline
+
+- `StreamRecorder` (SwiftNVRKit) receives the compressed H.264 access units from
+  `CameraPipeline` and muxes them with AVAssetWriter in pass-through mode (fragmented MP4,
+  one-minute files) into `recordings/<cameraID>/`. Modes: off, continuous, or events-only with a
+  5 s in-memory pre-roll ring buffer and 5 s post-roll. Parameter sets (SPS/PPS) are tracked
+  from SDP or in-band NALs.
+- `CameraPipeline` runs detection in a separate task fed by the latest decoded frame, so slow
+  classes (e.g. text on a 5 MP stream) can't stall the RTSP reader. Keep-alive requests
+  (`GET_PARAMETER`, 15 s) maintain the camera session; a watchdog stops the connection after
+  12 s without RTP packets and the app reconnects after a drop.
+- The app rescans the recordings folder every 4 s, deletes files older than the retention
+  period, and shows clips per camera with an AVKit player.
 
 ## UI map
 
@@ -79,8 +94,9 @@ docs/
 - **M1 — done.** Swift RTSP ingest → VideoToolbox decode → Vision detection → region filtering →
   IoU tracker → snapshot + events; camera editor; per-camera zones & masks; all placeholder data
   removed.
-- **M2 — Recording & playback.** fMP4 recording (stream copy), retention, timeline playback,
-  clip export.
+- **M2 — in progress.** Recording (stream copy MP4, per-camera modes, pre/post-roll for events),
+  retention, recordings list and player are in place. Remaining: timeline playback of
+  recordings, clip export.
 - **M3 — More.** H.265 support, notifications, menu bar/widgets/Shortcuts, Home Assistant client.
 
 ## Non-goals (for now)

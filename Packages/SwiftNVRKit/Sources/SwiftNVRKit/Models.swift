@@ -34,6 +34,18 @@ public enum RegionKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public enum RecordingMode: String, Codable, Sendable, CaseIterable {
+    case off, continuous, events
+
+    public var title: String {
+        switch self {
+        case .off: "Off"
+        case .continuous: "Continuous"
+        case .events: "When objects are detected"
+        }
+    }
+}
+
 // MARK: - Geometry
 
 /// A detection box in normalized coordinates (0...1) relative to the frame, with a
@@ -100,6 +112,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var sortOrder: Int
     public var detectionConfidenceOverride: Double?
     public var rtspURL: String
+    public var recordingMode: RecordingMode
 
     public init(
         id: String,
@@ -111,7 +124,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         isDetecting: Bool = true,
         sortOrder: Int = 0,
         detectionConfidenceOverride: Double? = nil,
-        rtspURL: String
+        rtspURL: String,
+        recordingMode: RecordingMode = .off
     ) {
         self.id = id
         self.name = name
@@ -123,6 +137,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.sortOrder = sortOrder
         self.detectionConfidenceOverride = detectionConfidenceOverride
         self.rtspURL = rtspURL
+        self.recordingMode = recordingMode
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }
@@ -242,6 +257,8 @@ public struct AppSettings: Codable, Sendable, Hashable {
     public var minObjectSize: Double = 0.3
     public var detectionFPS: Int = 5
     public var enabledObjects: [ObjectClass] = [.person, .animal]
+    /// Recordings older than this many days are deleted.
+    public var recordingRetentionDays: Int = 30
 
     public init() {}
 
@@ -276,5 +293,10 @@ public enum AppPaths {
     /// Event snapshots live next to the database in `snapshots/`.
     public static func snapshotsDirectory() -> URL {
         applicationSupportDirectory().appendingPathComponent("snapshots", isDirectory: true)
+    }
+
+    /// Recordings live in `recordings/<cameraID>/…`.
+    public static func recordingsDirectory() -> URL {
+        applicationSupportDirectory().appendingPathComponent("recordings", isDirectory: true)
     }
 }

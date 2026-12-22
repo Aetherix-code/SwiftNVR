@@ -13,7 +13,7 @@ enum Route: Hashable {
 }
 
 enum SettingsPanel: String, CaseIterable, Identifiable {
-    case detection, cameras, zones
+    case detection, cameras, zones, recording
 
     var id: String { rawValue }
 
@@ -22,6 +22,7 @@ enum SettingsPanel: String, CaseIterable, Identifiable {
         case .detection: "Detection"
         case .cameras: "Cameras"
         case .zones: "Zones & Masks"
+        case .recording: "Recording"
         }
     }
 
@@ -30,7 +31,21 @@ enum SettingsPanel: String, CaseIterable, Identifiable {
         case .detection: "sparkles"
         case .cameras: "video"
         case .zones: "pentagon"
+        case .recording: "record.circle"
         }
+    }
+}
+
+/// A recorded MP4 clip on disk.
+struct CameraRecording: Identifiable, Hashable, Sendable {
+    let id: String
+    let url: URL
+    let cameraID: String
+    let startedAt: Date
+    let sizeBytes: Int64
+
+    var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
     }
 }
 
@@ -64,6 +79,7 @@ final class AppModel {
     var cameras: [Camera] = []
     var events: [DetectionEvent] = []
     var regions: [CameraRegion] = []
+    var recordings: [CameraRecording] = []
     var settings = AppSettings()
 
     var route: Route = .live
@@ -86,6 +102,9 @@ final class AppModel {
     @ObservationIgnored private var pipelines: [String: PipelineHandle] = [:]
     @ObservationIgnored private var openEvents: [String: [Int: OpenEvent]] = [:]
     @ObservationIgnored private var snapshotCache: [String: CGImage] = [:]
+    @ObservationIgnored private var recordingsTask: Task<Void, Never>?
+    @ObservationIgnored private var streamingSince: [String: Date] = [:]
+    @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
 
     init() {
         var loaded: AppDatabase
@@ -133,7 +152,10 @@ final class AppModel {
             if route == .settings { settingsPanel = .zones }
         }
 
+        refreshRecordings()
+        enforceRetention()
         startLivePipelines()
+        startRecordingsLoop()
     }
 
     // MARK: - Loading
@@ -310,6 +332,7 @@ final class AppModel {
                     handle.pipeline.settings.update(effectiveSettings(for: camera))
                 }
             }
+            enforceRetention()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -357,15 +380,20 @@ final class AppModel {
 
     private func startPipeline(for camera: Camera) {
         stopPipeline(for: camera.id)
+        pipelineGeneration[camera.id, default: 0] += 1
         guard let url = try? RTSPURL(camera.rtspURL) else {
             cameraStatus[camera.id] = .failed("Invalid RTSP URL")
             return
         }
+        let recorder: StreamRecorder? = camera.recordingMode == .off
+            ? nil
+            : StreamRecorder(cameraID: camera.id, mode: camera.recordingMode)
         let pipeline = CameraPipeline(
             name: camera.name,
             url: url,
             settings: effectiveSettings(for: camera),
-            regions: regions(forCamera: camera.id)
+            regions: regions(forCamera: camera.id),
+            recorder: recorder
         )
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
@@ -398,6 +426,15 @@ final class AppModel {
             liveFrames[cameraID] = frame
         }
         liveTracks[cameraID] = update.activeTracks
+
+        // Track how long a pipeline actually delivered video, so dropped streams can reconnect.
+        if update.status.isStreaming, update.frameIndex > 0, streamingSince[cameraID] == nil {
+            streamingSince[cameraID] = Date()
+        } else if case .idle = update.status {
+            scheduleReconnectIfNeeded(cameraID: cameraID)
+        } else if case .failed = update.status {
+            scheduleReconnectIfNeeded(cameraID: cameraID)
+        }
         if let latency = update.detectionLatencyMs {
             detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
         }
@@ -427,6 +464,21 @@ final class AppModel {
             liveTracks[cameraID] = []
         default:
             break
+        }
+    }
+
+    /// Reconnects a camera whose stream dropped after it had been running for a while.
+    /// Failures at startup (bad credentials, wrong URL) are not retried automatically.
+    private func scheduleReconnectIfNeeded(cameraID: String) {
+        let since = streamingSince.removeValue(forKey: cameraID)
+        guard let since, Date().timeIntervalSince(since) > 10 else { return }
+        guard camera(withID: cameraID) != nil else { return }
+        let generation = pipelineGeneration[cameraID] ?? 0
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled else { return }
+            guard self.camera(withID: cameraID) != nil, self.pipelineGeneration[cameraID] == generation else { return }
+            self.reconnectCamera(cameraID)
         }
     }
 
@@ -547,7 +599,8 @@ final class AppModel {
         name: String,
         rtspURL: String,
         isDetecting: Bool,
-        confidenceOverride: Double?
+        confidenceOverride: Double?,
+        recordingMode: RecordingMode
     ) throws {
         guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -564,6 +617,7 @@ final class AppModel {
         cameras[index].host = newHost
         cameras[index].isDetecting = isDetecting
         cameras[index].detectionConfidenceOverride = confidenceOverride
+        cameras[index].recordingMode = recordingMode
 
         let updated = cameras[index]
         try database.saveCamera(updated)
@@ -575,7 +629,7 @@ final class AppModel {
             }
         }
 
-        if previous.rtspURL != newURL {
+        if previous.rtspURL != newURL || previous.recordingMode != recordingMode {
             startPipeline(for: updated)
         } else if let handle = pipelines[id] {
             handle.pipeline.settings.update(effectiveSettings(for: updated))
@@ -596,6 +650,8 @@ final class AppModel {
         try? database.deleteCamera(id: id)
         try? database.deleteEvents(cameraID: id)
         try? database.deleteRegions(cameraID: id)
+        try? FileManager.default.removeItem(at: AppPaths.recordingsDirectory().appendingPathComponent(id))
+        refreshRecordings()
 
         if editingCameraID == id { editingCameraID = nil }
         if zonesCameraID == id { zonesCameraID = cameras.first?.id }
@@ -649,6 +705,79 @@ final class AppModel {
 
     private func updatePipelineRegions(_ cameraID: String) {
         pipelines[cameraID]?.pipeline.regions.update(regions(forCamera: cameraID))
+    }
+
+    // MARK: - Recordings
+
+    func recordings(forCamera cameraID: String) -> [CameraRecording] {
+        recordings.filter { $0.cameraID == cameraID }
+    }
+
+    /// Rescans the recordings directory.
+    func refreshRecordings() {
+        let base = AppPaths.recordingsDirectory()
+        let fileManager = FileManager.default
+        var found: [CameraRecording] = []
+
+        if let cameraDirectories = try? fileManager.contentsOfDirectory(
+            at: base, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) {
+            for cameraDirectory in cameraDirectories {
+                guard (try? cameraDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                let cameraID = cameraDirectory.lastPathComponent
+                guard let files = try? fileManager.contentsOfDirectory(
+                    at: cameraDirectory,
+                    includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey],
+                    options: [.skipsHiddenFiles]
+                ) else { continue }
+                for file in files where file.pathExtension.lowercased() == "mp4" {
+                    let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
+                    let startedAt = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
+                    let size = Int64(values?.fileSize ?? 0)
+                    found.append(CameraRecording(id: file.path, url: file, cameraID: cameraID, startedAt: startedAt, sizeBytes: size))
+                }
+            }
+        }
+
+        found.sort { $0.startedAt > $1.startedAt }
+        if found != recordings {
+            recordings = found
+        }
+    }
+
+    func deleteRecording(_ recording: CameraRecording) {
+        try? FileManager.default.removeItem(at: recording.url)
+        refreshRecordings()
+    }
+
+    func deleteAllRecordings() {
+        try? FileManager.default.removeItem(at: AppPaths.recordingsDirectory())
+        refreshRecordings()
+    }
+
+    /// Deletes recordings older than the retention setting.
+    func enforceRetention() {
+        let cutoff = Date().addingTimeInterval(-TimeInterval(max(1, settings.recordingRetentionDays)) * 86_400)
+        var removed = false
+        for recording in recordings where recording.startedAt < cutoff {
+            try? FileManager.default.removeItem(at: recording.url)
+            removed = true
+        }
+        if removed {
+            refreshRecordings()
+        }
+    }
+
+    private func startRecordingsLoop() {
+        recordingsTask?.cancel()
+        recordingsTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                guard let self, !Task.isCancelled else { break }
+                self.refreshRecordings()
+                self.enforceRetention()
+            }
+        }
     }
 
     // MARK: - Live display helpers
