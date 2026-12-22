@@ -87,6 +87,11 @@ private struct PipelineHandle {
     let task: Task<Void, Never>
 }
 
+private struct ONVIFMonitorHandle {
+    let monitor: ONVIFMotionMonitor
+    let task: Task<Void, Never>
+}
+
 private struct OpenEvent {
     let eventID: String
     let startedAt: Date
@@ -127,6 +132,8 @@ final class AppModel {
     var sidebarFrames: [String: VideoFrame] = [:]
     var liveTracks: [String: [TrackedDetection]] = [:]
     var cameraStatus: [String: PipelineStatus] = [:]
+    /// ONVIF motion-trigger connection state per camera (for the camera editor).
+    var onvifTriggerStatuses: [String: ONVIFTriggerState] = [:]
     /// Rolling average of Apple Vision detection time measured from live pipelines, in ms.
     var detectionLatencyMs: Double?
     /// Camera currently open in the editor sheet.
@@ -162,6 +169,9 @@ final class AppModel {
     @ObservationIgnored private var audioPlayers: [String: LiveAudioPlayer] = [:]
     @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
     @ObservationIgnored private var lastSidebarFrameUpdate: [String: Date] = [:]
+    @ObservationIgnored private var onvifMonitors: [String: ONVIFMonitorHandle] = [:]
+    @ObservationIgnored private var onvifMotionActive: [String: Bool] = [:]
+    @ObservationIgnored private var onvifStopTasks: [String: Task<Void, Never>] = [:]
 
     init() {
         var loaded: AppDatabase
@@ -245,6 +255,13 @@ final class AppModel {
         for handle in detectionHandles.values {
             handle.task.cancel()
         }
+        for handle in onvifMonitors.values {
+            handle.monitor.stop()
+            handle.task.cancel()
+        }
+        onvifMonitors.removeAll()
+        for task in onvifStopTasks.values { task.cancel() }
+        onvifStopTasks.removeAll()
     }
 
     // MARK: - Loading
@@ -639,6 +656,16 @@ final class AppModel {
         camera.hasSeparateDetectionStream && (try? RTSPURL(camera.detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")) != nil
     }
 
+    /// True when the camera's ONVIF motion event should wake detection on demand instead of
+    /// running detection continuously. Only applies to events-mode recording with a separate
+    /// detection stream; continuous recording and cameras without a substream keep detection on.
+    private func shouldUseONVIFMotionTrigger(for camera: Camera) -> Bool {
+        camera.useONVIFMotionTrigger
+            && camera.recordingMode == .events
+            && camera.isDetecting
+            && hasSeparateDetection(for: camera)
+    }
+
     func startLivePipelines() {
         for camera in cameras where camera.isLive {
             startPipeline(for: camera)
@@ -680,7 +707,118 @@ final class AppModel {
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
 
         if separateDetection {
-            startDetectionPipeline(for: camera)
+            if shouldUseONVIFMotionTrigger(for: camera) {
+                // Detection stays stopped until the camera's ONVIF motion event wakes it.
+                startONVIFMonitor(for: camera)
+            } else {
+                startDetectionPipeline(for: camera)
+            }
+        }
+    }
+
+    // MARK: - ONVIF motion trigger
+
+    private func startONVIFMonitor(for camera: Camera) {
+        stopONVIFMonitor(for: camera.id)
+        guard shouldUseONVIFMotionTrigger(for: camera),
+              let url = try? RTSPURL(camera.rtspURL) else { return }
+        let cameraID = camera.id
+        let monitor = ONVIFMotionMonitor(
+            host: url.host,
+            username: url.username ?? "",
+            password: url.password ?? "",
+            onState: { [weak self] state in
+                Task { @MainActor [weak self] in
+                    self?.handleONVIFState(state, cameraID: cameraID)
+                }
+            },
+            onMotion: { [weak self] active in
+                Task { @MainActor [weak self] in
+                    self?.handleONVIFMotion(active, cameraID: cameraID)
+                }
+            }
+        )
+        onvifTriggerStatuses[cameraID] = .connecting
+        let task = Task { await monitor.run() }
+        onvifMonitors[cameraID] = ONVIFMonitorHandle(monitor: monitor, task: task)
+    }
+
+    private func stopONVIFMonitor(for cameraID: String) {
+        onvifStopTasks[cameraID]?.cancel()
+        onvifStopTasks[cameraID] = nil
+        if let handle = onvifMonitors.removeValue(forKey: cameraID) {
+            handle.monitor.stop()
+            handle.task.cancel()
+        }
+        onvifMotionActive[cameraID] = nil
+        onvifTriggerStatuses[cameraID] = nil
+    }
+
+    private func handleONVIFState(_ state: ONVIFTriggerState, cameraID: String) {
+        guard camera(withID: cameraID) != nil else { return }
+        onvifTriggerStatuses[cameraID] = state
+        if case .unavailable = state {
+            // Unsupported/unreachable ONVIF must never leave a camera without detection:
+            // fall back to always-on detection for this camera.
+            if let handle = onvifMonitors.removeValue(forKey: cameraID) {
+                handle.monitor.stop()
+                handle.task.cancel()
+            }
+            onvifMotionActive[cameraID] = false
+            onvifStopTasks[cameraID]?.cancel()
+            onvifStopTasks[cameraID] = nil
+            if let camera = camera(withID: cameraID),
+               shouldUseONVIFMotionTrigger(for: camera),
+               detectionPipelines[cameraID] == nil {
+                startDetectionPipeline(for: camera)
+            }
+        }
+    }
+
+    private func handleONVIFMotion(_ active: Bool, cameraID: String) {
+        guard let camera = camera(withID: cameraID),
+              shouldUseONVIFMotionTrigger(for: camera) else { return }
+        if active {
+            onvifMotionActive[cameraID] = true
+            onvifStopTasks[cameraID]?.cancel()
+            if detectionPipelines[cameraID] == nil {
+                startDetectionPipeline(for: camera)
+            }
+            // Safety net for cameras that report motion=true without a matching false.
+            onvifStopTasks[cameraID] = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(90))
+                guard let self, !Task.isCancelled else { return }
+                self.onvifMotionActive[cameraID] = false
+                self.stopDetectionIfONVIFIdle(cameraID: cameraID)
+            }
+        } else {
+            guard onvifMotionActive[cameraID] == true else { return }
+            onvifMotionActive[cameraID] = false
+            scheduleONVIFStop(cameraID: cameraID, delay: 10)
+        }
+    }
+
+    private func scheduleONVIFStop(cameraID: String, delay: TimeInterval) {
+        onvifStopTasks[cameraID]?.cancel()
+        onvifStopTasks[cameraID] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            self.stopDetectionIfONVIFIdle(cameraID: cameraID)
+        }
+    }
+
+    private func stopDetectionIfONVIFIdle(cameraID: String) {
+        guard let camera = camera(withID: cameraID),
+              shouldUseONVIFMotionTrigger(for: camera) else { return }
+        guard onvifMotionActive[cameraID] != true else { return }
+        // Keep detection running while a track/event is still open; check again shortly.
+        if !(liveTracks[cameraID] ?? []).isEmpty || !(openEvents[cameraID] ?? [:]).isEmpty {
+            scheduleONVIFStop(cameraID: cameraID, delay: 5)
+            return
+        }
+        onvifStopTasks[cameraID] = nil
+        if detectionPipelines[cameraID] != nil {
+            stopDetectionPipeline(for: cameraID, finalize: true)
         }
     }
 
@@ -724,6 +862,7 @@ final class AppModel {
     func stopPipeline(for cameraID: String) {
         pipelines.removeValue(forKey: cameraID)?.task.cancel()
         stopDetectionPipeline(for: cameraID, finalize: false)
+        stopONVIFMonitor(for: cameraID)
         audioPlayers.removeValue(forKey: cameraID)?.reset()
         finalizeOpenEvents(for: cameraID)
         liveFrames[cameraID] = nil
@@ -1076,8 +1215,14 @@ final class AppModel {
         let camera = cameras[index]
         if hasSeparateDetection(for: camera) {
             if value {
-                startDetectionPipeline(for: camera)
+                if shouldUseONVIFMotionTrigger(for: camera) {
+                    startONVIFMonitor(for: camera)
+                } else {
+                    stopONVIFMonitor(for: id)
+                    startDetectionPipeline(for: camera)
+                }
             } else {
+                stopONVIFMonitor(for: id)
                 stopDetectionPipeline(for: id, finalize: true)
             }
             if let handle = pipelines[id] {
@@ -1096,7 +1241,8 @@ final class AppModel {
         detectionURL: String?,
         isDetecting: Bool,
         detectionOverride: DetectionOverride?,
-        recordingMode: RecordingMode
+        recordingMode: RecordingMode,
+        useONVIFMotionTrigger: Bool
     ) throws {
         guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1127,6 +1273,7 @@ final class AppModel {
         cameras[index].detectionMinObjectSizeOverride = detectionOverride?.minObjectSize
         cameras[index].detectionFPSOverride = detectionOverride?.detectionFPS
         cameras[index].recordingMode = recordingMode
+        cameras[index].useONVIFMotionTrigger = useONVIFMotionTrigger
 
         let updated = cameras[index]
         try database.saveCamera(updated)
@@ -1138,13 +1285,21 @@ final class AppModel {
             }
         }
 
-        if previous.rtspURL != newURL || previous.detectionURL != newDetectionURL || previous.recordingMode != recordingMode {
+        if previous.rtspURL != newURL || previous.detectionURL != newDetectionURL
+            || previous.recordingMode != recordingMode
+            || previous.useONVIFMotionTrigger != useONVIFMotionTrigger {
             startPipeline(for: updated)
         } else if hasSeparateDetection(for: updated) {
             if previous.isDetecting != updated.isDetecting {
                 if updated.isDetecting {
-                    startDetectionPipeline(for: updated)
+                    if shouldUseONVIFMotionTrigger(for: updated) {
+                        startONVIFMonitor(for: updated)
+                    } else {
+                        stopONVIFMonitor(for: id)
+                        startDetectionPipeline(for: updated)
+                    }
                 } else {
+                    stopONVIFMonitor(for: id)
                     stopDetectionPipeline(for: id, finalize: true)
                 }
             }

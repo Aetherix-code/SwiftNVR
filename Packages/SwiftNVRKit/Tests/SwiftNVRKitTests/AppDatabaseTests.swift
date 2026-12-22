@@ -84,6 +84,7 @@ struct AppDatabaseTests {
         camera.detectionURL = "rtsp://user:pass@192.168.1.50/sub"
         camera.recordingMode = .events
         camera.sendToInbox = true
+        camera.useONVIFMotionTrigger = true
         try db.saveCamera(camera)
 
         let reloaded = try #require(try db.fetchCameras().first)
@@ -99,6 +100,7 @@ struct AppDatabaseTests {
         #expect(reloaded.hasSeparateDetectionStream)
         #expect(reloaded.recordingMode == .events)
         #expect(reloaded.sendToInbox)
+        #expect(reloaded.useONVIFMotionTrigger)
         #expect(reloaded.isLive)
 
         var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())

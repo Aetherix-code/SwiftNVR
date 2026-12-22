@@ -74,7 +74,13 @@ cd Packages/SwiftNVRKit && swift test
   ignore detections inside them. Changes apply to the running pipeline.
 - **Recording** — per camera in the camera editor: **Off**, **Continuous** (one-minute MP4
   files, H.264 stream copy via AVAssetWriter, no re-encoding) or **When objects are detected**
-  (5 s pre-roll and 5 s post-roll). MP4 files rotate every **5 minutes** by default; the file
+  (5 s pre-roll and 5 s post-roll). In **When objects are detected** mode, a camera can also
+  enable **Wake detection from camera ONVIF motion** in its editor: SwiftNVR subscribes to the
+  camera's ONVIF event service (PullPoint, WS-Security + HTTP Digest) and keeps the detection
+  stream stopped while the scene is quiet, starting Vision detection only when the camera
+  reports motion (CellMotionDetector/Motion or MotionAlarm), then stopping it again after
+  motion ends. Cameras without ONVIF or without a detection stream automatically fall back to
+  always-on detection. MP4 files rotate every **5 minutes** by default; the file
   length is configurable in **Settings → Recording** (1 / 5 / 10 / 15 / 30 / 60 min) and
   applies live to running recorders. Video is stream-copied H.264; when the camera has an AAC
   audio track the decoded live audio is muxed into the MP4 as an AAC track (aligned to the

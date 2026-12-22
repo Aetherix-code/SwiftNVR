@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -80,7 +80,8 @@ public final class AppDatabase: @unchecked Sendable {
                         rtspURL TEXT NOT NULL,
                         detectionURL TEXT,
                         recordingMode TEXT NOT NULL DEFAULT 'off',
-                        sendToInbox INTEGER NOT NULL DEFAULT 0
+                        sendToInbox INTEGER NOT NULL DEFAULT 0,
+                        useONVIFMotionTrigger INTEGER NOT NULL DEFAULT 0
                     );
                     CREATE TABLE event (
                         id TEXT PRIMARY KEY,
@@ -333,6 +334,20 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v14") {
+                try connection.transaction {
+                    // Optional ONVIF camera motion trigger (wakes detection in events recording mode).
+                    let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                    if !cameraColumns.contains("useONVIFMotionTrigger") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN useONVIFMotionTrigger INTEGER NOT NULL DEFAULT 0")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v14"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -443,7 +458,7 @@ public final class AppDatabase: @unchecked Sendable {
             try connection.query("""
                 SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
                        detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
-                       detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox
+                       detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
@@ -465,7 +480,8 @@ public final class AppDatabase: @unchecked Sendable {
                     rtspURL: row.string(12),
                     detectionURL: row.optionalString(13),
                     recordingMode: RecordingMode(rawValue: row.string(14)) ?? .off,
-                    sendToInbox: row.bool(15)
+                    sendToInbox: row.bool(15),
+                    useONVIFMotionTrigger: row.bool(16)
                 )
             }
         }
@@ -475,8 +491,8 @@ public final class AppDatabase: @unchecked Sendable {
         try connection.run("""
             INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
                                detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
-                               detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
@@ -485,7 +501,7 @@ public final class AppDatabase: @unchecked Sendable {
                 detectionMinObjectSizeOverride = excluded.detectionMinObjectSizeOverride,
                 detectionFPSOverride = excluded.detectionFPSOverride,
                 rtspURL = excluded.rtspURL, detectionURL = excluded.detectionURL, recordingMode = excluded.recordingMode,
-                sendToInbox = excluded.sendToInbox
+                sendToInbox = excluded.sendToInbox, useONVIFMotionTrigger = excluded.useONVIFMotionTrigger
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -503,6 +519,7 @@ public final class AppDatabase: @unchecked Sendable {
                 camera.detectionURL.map { .text($0) } ?? .null,
                 .text(camera.recordingMode.rawValue),
                 .int(camera.sendToInbox ? 1 : 0),
+                .int(camera.useONVIFMotionTrigger ? 1 : 0),
             ])
     }
 

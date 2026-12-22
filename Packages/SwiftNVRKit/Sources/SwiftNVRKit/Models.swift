@@ -197,6 +197,9 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var recordingMode: RecordingMode
     /// When true, new detections from this camera are also sent to the Inbox.
     public var sendToInbox: Bool
+    /// When true and recording is "When objects are detected" (events mode), the camera's ONVIF
+    /// motion event wakes the detection pipeline instead of running detection continuously.
+    public var useONVIFMotionTrigger: Bool
 
     public init(
         id: String,
@@ -214,7 +217,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         rtspURL: String,
         detectionURL: String? = nil,
         recordingMode: RecordingMode = .off,
-        sendToInbox: Bool = false
+        sendToInbox: Bool = false,
+        useONVIFMotionTrigger: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -232,6 +236,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.detectionURL = detectionURL
         self.recordingMode = recordingMode
         self.sendToInbox = sendToInbox
+        self.useONVIFMotionTrigger = useONVIFMotionTrigger
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }

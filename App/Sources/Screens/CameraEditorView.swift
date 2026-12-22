@@ -19,6 +19,7 @@ struct CameraEditorView: View {
     @State private var minObjectSizeOverride = 0.3
     @State private var fpsIndex = 1
     @State private var recordingMode: RecordingMode = .off
+    @State private var useONVIFMotionTrigger = false
     @State private var errorMessage: String?
     @State private var loaded = false
     @State private var confirmDelete = false
@@ -240,11 +241,59 @@ struct CameraEditorView: View {
                 ForEach(RecordingMode.allCases, id: \.self) { option in
                     recordingOption(option)
                 }
+                if recordingMode == .events {
+                    Rectangle().fill(Theme.line).frame(height: 1)
+                    if detectionURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text("Add a detection stream URL above to wake detection from the camera's ONVIF motion events.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text3)
+                            .lineSpacing(1)
+                    } else {
+                        InlineSwitchRow(
+                            label: "Wake detection from camera ONVIF motion",
+                            isOn: $useONVIFMotionTrigger,
+                            tint: Theme.blue,
+                            showsDivider: false
+                        )
+                        Text("Keeps the detection stream stopped while the scene is quiet and starts Vision detection only when the camera reports motion. Falls back to always-on detection if ONVIF is unavailable.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text3)
+                            .lineSpacing(1)
+                        if let statusText = onvifStatusText {
+                            Text(statusText)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(onvifStatusColor)
+                                .lineSpacing(1)
+                        }
+                    }
+                }
                 Text("Files are kept for \(model.settings.recordingRetentionDays) days (Settings → Recording).")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text3)
                     .padding(.top, 2)
             }
+        }
+    }
+
+    private var onvifStatusText: String? {
+        guard let camera, camera.useONVIFMotionTrigger,
+              let status = model.onvifTriggerStatuses[camera.id] else { return nil }
+        switch status {
+        case .connecting:
+            return "Connecting to the camera's ONVIF event service…"
+        case .connected:
+            return "ONVIF connected — detection wakes on camera motion."
+        case .unavailable(let reason):
+            return "\(reason) Falling back to always-on detection."
+        }
+    }
+
+    private var onvifStatusColor: Color {
+        guard let camera, let status = model.onvifTriggerStatuses[camera.id] else { return Theme.text3 }
+        switch status {
+        case .connected: return Theme.green
+        case .connecting: return Theme.text2
+        case .unavailable: return Theme.amber
         }
     }
 
@@ -347,6 +396,7 @@ struct CameraEditorView: View {
         detectionURL = camera.detectionURL ?? ""
         isDetecting = camera.isDetecting
         recordingMode = camera.recordingMode
+        useONVIFMotionTrigger = camera.useONVIFMotionTrigger
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
         useCustomDetection = camera.hasCustomDetection
         customObjects = Camera.normalizedObjects(resolved.enabledObjects)
@@ -373,7 +423,8 @@ struct CameraEditorView: View {
                 detectionURL: detectionURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : detectionURL,
                 isDetecting: isDetecting,
                 detectionOverride: override,
-                recordingMode: recordingMode
+                recordingMode: recordingMode,
+                useONVIFMotionTrigger: useONVIFMotionTrigger
             )
             dismiss()
         } catch {
