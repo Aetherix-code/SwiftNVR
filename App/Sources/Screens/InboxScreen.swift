@@ -154,6 +154,7 @@ struct EventDetailPanel: View {
     let event: DetectionEvent
 
     @State private var playing: CameraRecording?
+    @State private var confirmDelete = false
 
     var body: some View {
         let linkedRecordings = model.recordings(forEvent: event)
@@ -228,6 +229,14 @@ struct EventDetailPanel: View {
             .buttonStyle(ChromeButtonStyle(kind: .primary))
             .padding(.top, 2)
 
+            Button {
+                confirmDelete = true
+            } label: {
+                Label("Delete Event…", systemImage: "trash")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
+
             Spacer(minLength: 0)
         }
         .padding(11)
@@ -236,6 +245,19 @@ struct EventDetailPanel: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
         .sheet(item: $playing) { recording in
             RecordingPlayerView(recording: recording)
+        }
+        .confirmationDialog(
+            "Delete this event?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Event", role: .destructive) {
+                playing = nil
+                model.deleteEvent(event.id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The event, its snapshot and any videos used only by this event will be removed.")
         }
     }
 }

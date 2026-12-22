@@ -565,6 +565,7 @@ struct CameraEventModal: View {
     let event: DetectionEvent
 
     @State private var selectedClipID: String?
+    @State private var confirmDelete = false
 
     private var linkedRecordings: [CameraRecording] {
         model.recordings(forEvent: event)
@@ -593,6 +594,19 @@ struct CameraEventModal: View {
         }
         .frame(width: 880, height: 560)
         .preferredColorScheme(.dark)
+        .confirmationDialog(
+            "Delete this event?",
+            isPresented: $confirmDelete,
+            titleVisibility: .visible
+        ) {
+            Button("Delete Event", role: .destructive) {
+                model.deleteEvent(event.id)
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The event, its snapshot and any videos used only by this event will be removed.")
+        }
     }
 
     private var header: some View {
@@ -753,6 +767,14 @@ struct CameraEventModal: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(ChromeButtonStyle())
+
+            Button {
+                confirmDelete = true
+            } label: {
+                Label("Delete Event…", systemImage: "trash")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
 
             Button {
                 dismiss()

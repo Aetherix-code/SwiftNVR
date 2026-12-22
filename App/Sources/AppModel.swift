@@ -403,6 +403,45 @@ final class AppModel {
 
     // MARK: - Event mutations
 
+    /// Deletes an event, its snapshot, and any linked recording clips that no other event uses.
+    func deleteEvent(_ eventID: String) {
+        guard let index = events.firstIndex(where: { $0.id == eventID }) else { return }
+        let event = events[index]
+        let linkedClips = recordings(forEvent: event)
+
+        if let path = event.snapshotPath {
+            SnapshotStore.delete(path: path)
+        }
+        snapshotCache[eventID] = nil
+        events.remove(at: index)
+        for (cameraID, handles) in openEvents {
+            openEvents[cameraID] = handles.filter { $0.value.eventID != eventID }
+        }
+        try? database.deleteEvent(id: eventID)
+
+        // Clips are part of events; remove a clip if no remaining event overlaps it.
+        for clip in linkedClips {
+            let stillUsed = events.contains { clipOverlapsEvent(clip, event: $0) }
+            if !stillUsed {
+                try? FileManager.default.removeItem(at: clip.url)
+            }
+        }
+        refreshRecordings()
+
+        if selectedEventID == eventID {
+            selectedEventID = events.first?.id
+        }
+    }
+
+    private func clipOverlapsEvent(_ clip: CameraRecording, event: DetectionEvent) -> Bool {
+        guard clip.cameraID == event.cameraID else { return false }
+        let clipStart = clip.startedAt
+        let clipEnd = clipStart.addingTimeInterval(60)
+        let eventStart = event.startedAt
+        let eventEnd = eventStart.addingTimeInterval(max(event.duration, 1))
+        return clipStart < eventEnd && clipEnd > eventStart
+    }
+
     func toggleReviewed(_ eventID: String) {
         guard let index = events.firstIndex(where: { $0.id == eventID }) else { return }
         events[index].reviewed.toggle()
