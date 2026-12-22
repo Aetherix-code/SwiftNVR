@@ -66,8 +66,9 @@ cd Packages/SwiftNVRKit && swift test
   also be sent to the Inbox from the camera event modal. History has date range, specific day,
   camera, detection class and review filters.
 - **Zones and masks** — drawn per camera on the live frame (Settings → Zones & Masks, or the
-  "Zones & Masks…" button on a camera). Enabled zones restrict which detections become events;
-  enabled masks ignore detections inside them. Changes apply to the running pipeline.
+  "Zones & Masks…" button on a camera). While drawing, drag a point to move it and double-click
+  a point to delete it. Enabled zones restrict which detections become events; enabled masks
+  ignore detections inside them. Changes apply to the running pipeline.
 - **Recording** — per camera in the camera editor: **Off**, **Continuous** (one-minute MP4
   files, H.264 stream copy via AVAssetWriter, no re-encoding) or **When objects are detected**
   (5 s pre-roll and 5 s post-roll). Video is stream-copied H.264; when the camera has an AAC

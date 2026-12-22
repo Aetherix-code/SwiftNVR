@@ -368,6 +368,13 @@ struct ZonesSettingsPanel: View {
     @State private var draftPoints: [NormalizedPoint] = []
     @State private var selectedRegionID: String?
 
+    // Point editing while drawing.
+    @State private var draggingPointIndex: Int?
+    @State private var hoveredPointIndex: Int?
+    @State private var dragStartLocation: CGPoint?
+    @State private var lastPointClickIndex: Int?
+    @State private var lastPointClickTime = Date.distantPast
+
     private var camera: Camera? {
         if let id = model.zonesCameraID, let camera = model.camera(withID: id) {
             return camera
@@ -388,8 +395,7 @@ struct ZonesSettingsPanel: View {
                 }
             }
             .onChange(of: camera.id) { _, _ in
-                mode = .select
-                draftPoints = []
+                resetDraft()
                 selectedRegionID = nil
             }
         } else {
@@ -471,9 +477,9 @@ struct ZonesSettingsPanel: View {
         case .select:
             return "Select a zone or mask to highlight it, or start drawing a new one."
         case .zone:
-            return "Click the video to add zone points, then choose Finish (at least 3 points)."
+            return "Click to add zone points. Drag a point to move it, double-click a point to delete it, then choose Finish (at least 3 points)."
         case .mask:
-            return "Click the video to add mask points, then choose Finish (at least 3 points)."
+            return "Click to add mask points. Drag a point to move it, double-click a point to delete it, then choose Finish (at least 3 points)."
         }
     }
 
@@ -507,10 +513,21 @@ struct ZonesSettingsPanel: View {
         }
         .frame(width: size.width, height: size.height)
         .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let location):
+                hoveredPointIndex = draftPointIndex(near: location, size: size)
+            case .ended:
+                hoveredPointIndex = nil
+            }
+        }
         .gesture(
-            SpatialTapGesture()
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { value in
+                    handleDragChanged(value, size: size)
+                }
                 .onEnded { value in
-                    handleTap(value.location, size: size, cameraID: camera.id)
+                    handleDragEnded(value, size: size, cameraID: camera.id)
                 }
         )
     }
@@ -532,9 +549,18 @@ struct ZonesSettingsPanel: View {
             let path = polygonPath(draftPoints, in: size, closed: draftPoints.count >= 3)
             context.fill(path, with: .color(base.opacity(0.12)))
             context.stroke(path, with: .color(base), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-            for point in draftPoints {
-                let rect = CGRect(x: point.x * size.width - 3.5, y: point.y * size.height - 3.5, width: 7, height: 7)
-                context.fill(Path(ellipseIn: rect), with: .color(base))
+            for (index, point) in draftPoints.enumerated() {
+                let active = index == draggingPointIndex || index == hoveredPointIndex
+                let radius: CGFloat = active ? 7.5 : 5.5
+                let center = CGPoint(x: point.x * size.width, y: point.y * size.height)
+                let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+                let circle = Path(ellipseIn: rect)
+                context.fill(circle, with: .color(active ? Color.white : base))
+                context.stroke(
+                    circle,
+                    with: .color(active ? base : Color.black.opacity(0.65)),
+                    style: StrokeStyle(lineWidth: active ? 2.5 : 1.5)
+                )
             }
         }
     }
@@ -558,8 +584,7 @@ struct ZonesSettingsPanel: View {
     @ViewBuilder
     private func toolbar(camera: Camera) -> some View {
         Button {
-            mode = .select
-            draftPoints = []
+            resetDraft()
         } label: {
             Label("Select", systemImage: "cursorarrow")
         }
@@ -567,7 +592,7 @@ struct ZonesSettingsPanel: View {
 
         Button {
             mode = .zone
-            draftPoints = []
+            resetDraftPointsOnly()
         } label: {
             Label("Draw zone", systemImage: "pentagon")
         }
@@ -575,7 +600,7 @@ struct ZonesSettingsPanel: View {
 
         Button {
             mode = .mask
-            draftPoints = []
+            resetDraftPointsOnly()
         } label: {
             Label("Draw mask", systemImage: "eye.slash")
         }
@@ -592,8 +617,7 @@ struct ZonesSettingsPanel: View {
             .opacity(draftPoints.count >= 3 ? 1 : 0.5)
 
             Button("Cancel") {
-                draftPoints = []
-                mode = .select
+                resetDraft()
             }
             .buttonStyle(ChromeButtonStyle(kind: .ghost, small: true))
         }
@@ -676,27 +700,113 @@ struct ZonesSettingsPanel: View {
 
     // MARK: Interaction
 
+    private func normalizedPoint(_ location: CGPoint, size: CGSize) -> NormalizedPoint {
+        NormalizedPoint(
+            x: min(max(Double(location.x / max(size.width, 1)), 0), 1),
+            y: min(max(Double(location.y / max(size.height, 1)), 0), 1)
+        )
+    }
+
+    /// Index of a draft point near `location` (within a comfortable grab radius in points).
+    private func draftPointIndex(near location: CGPoint, size: CGSize) -> Int? {
+        guard mode == .zone || mode == .mask,
+              size.width > 0, size.height > 0,
+              !draftPoints.isEmpty else { return nil }
+        var best: (index: Int, distance: CGFloat)?
+        for (index, point) in draftPoints.enumerated() {
+            let candidate = CGPoint(x: point.x * size.width, y: point.y * size.height)
+            let distance = hypot(candidate.x - location.x, candidate.y - location.y)
+            guard distance <= 14 else { continue }
+            if best == nil || distance < best!.distance {
+                best = (index, distance)
+            }
+        }
+        return best?.index
+    }
+
+    private func handleDragChanged(_ value: DragGesture.Value, size: CGSize) {
+        if dragStartLocation == nil {
+            dragStartLocation = value.startLocation
+            if let index = draftPointIndex(near: value.startLocation, size: size) {
+                draggingPointIndex = index
+                lastPointClickIndex = nil
+            }
+        }
+        guard mode == .zone || mode == .mask,
+              let index = draggingPointIndex,
+              draftPoints.indices.contains(index),
+              size.width > 0, size.height > 0 else { return }
+        draftPoints[index] = normalizedPoint(value.location, size: size)
+    }
+
+    private func handleDragEnded(_ value: DragGesture.Value, size: CGSize, cameraID: String) {
+        let start = dragStartLocation ?? value.startLocation
+        dragStartLocation = nil
+        hoveredPointIndex = nil
+        let distance = hypot(value.location.x - start.x, value.location.y - start.y)
+
+        if let index = draggingPointIndex {
+            draggingPointIndex = nil
+            if distance < 4 {
+                // A click (not a drag) on an existing point: second click deletes it.
+                let now = Date()
+                if lastPointClickIndex == index, now.timeIntervalSince(lastPointClickTime) < 0.45 {
+                    if draftPoints.indices.contains(index) {
+                        draftPoints.remove(at: index)
+                    }
+                    lastPointClickIndex = nil
+                    lastPointClickTime = .distantPast
+                } else {
+                    lastPointClickIndex = index
+                    lastPointClickTime = now
+                }
+            } else {
+                lastPointClickIndex = nil
+            }
+            return
+        }
+
+        // Not started on an existing point: treat a short press as a click.
+        if distance < 4 {
+            handleTap(value.location, size: size, cameraID: cameraID)
+        }
+    }
+
     private func handleTap(_ location: CGPoint, size: CGSize, cameraID: String) {
         guard size.width > 0, size.height > 0 else { return }
-        let point = NormalizedPoint(
-            x: min(max(Double(location.x / size.width), 0), 1),
-            y: min(max(Double(location.y / size.height), 0), 1)
-        )
+        let point = normalizedPoint(location, size: size)
         switch mode {
         case .zone, .mask:
             draftPoints.append(point)
+            lastPointClickIndex = nil
+            lastPointClickTime = .distantPast
         case .select:
+            lastPointClickIndex = nil
+            lastPointClickTime = .distantPast
             let hits = model.regions(forCamera: cameraID).filter { $0.contains(point) }
             selectedRegionID = hits.min { $0.points.count < $1.points.count }?.id
         }
+    }
+
+    private func resetDraftPointsOnly() {
+        draftPoints = []
+        draggingPointIndex = nil
+        hoveredPointIndex = nil
+        dragStartLocation = nil
+        lastPointClickIndex = nil
+        lastPointClickTime = .distantPast
+    }
+
+    private func resetDraft() {
+        resetDraftPointsOnly()
+        mode = .select
     }
 
     private func finishDrawing(cameraID: String) {
         guard draftPoints.count >= 3 else { return }
         let kind: RegionKind = mode == .mask ? .mask : .zone
         let region = model.addRegion(cameraID: cameraID, kind: kind, points: draftPoints)
-        draftPoints = []
-        mode = .select
+        resetDraft()
         selectedRegionID = region.id
     }
 
