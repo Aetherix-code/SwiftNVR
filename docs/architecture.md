@@ -69,8 +69,9 @@ detection overrides (objects, minimum object size, detection rate) alongside con
   12 s without RTP packets and the app reconnects after a drop.
 - The app rescans the recordings folder every 4 s, deletes files older than the retention
   period, and shows clips with an AVKit player. On the camera screen, the full-width Timeline
-  card has a multi-day horizontal timeline strip (class-colored event segments) that
-  auto-scrolls horizontally to follow the vertical event list grouped by day. A clip is tied to
+  card has a multi-day horizontal timeline strip (class-colored event segments) with a cursor
+  that moves horizontally to the event row at the top of the scrolled vertical list, panning
+  the strip across days when the cursor crosses a day boundary. A clip is tied to
   every event it overlaps (clips are 60 s long) and is shown only inside those events; clips
   with no overlapping event are not listed. The same overlap rule links recordings in the Inbox
   event detail panel. History filters by date range, specific day, camera, object class and

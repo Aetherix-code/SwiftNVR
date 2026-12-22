@@ -50,8 +50,9 @@ cd Packages/SwiftNVRKit && swift test
 - **Recording** — per camera in the camera editor: **Off**, **Continuous** (one-minute MP4
   files, H.264 stream copy via AVAssetWriter, no re-encoding) or **When objects are detected**
   (5 s pre-roll and 5 s post-roll). Files are written to `recordings/<camera>/`. The camera page
-  has one full-width **Timeline** card: a multi-day colorful horizontal timeline that pans
-  across days as you scroll the day-by-day event list below it. Recordings are never listed on
+  has one full-width **Timeline** card: a multi-day colorful horizontal timeline with a cursor
+  that moves horizontally to follow the event row at the top of the scrolled list (the strip
+  pans across days when the cursor crosses a day boundary). Recordings are never listed on
   their own — clips are tied to the events they overlap and appear only inside those events
   (with an inline player, "Show in Finder" and delete); clips that cover no event stay hidden
   on disk. Clicking an event opens an in-page modal with its snapshot/recording player and

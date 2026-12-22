@@ -87,10 +87,10 @@ private func timelineStripDays(events: [DetectionEvent], calendar: Calendar) -> 
     return days.isEmpty ? [today] : days
 }
 
-private struct TimelineDayOffsetKey: PreferenceKey {
-    static var defaultValue: [Date: CGFloat] { [:] }
+private struct TimelineRowOffsetKey: PreferenceKey {
+    static var defaultValue: [String: CGFloat] { [:] }
 
-    static func reduce(value: inout [Date: CGFloat], nextValue: () -> [Date: CGFloat]) {
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
         value.merge(nextValue()) { _, new in new }
     }
 }
@@ -117,7 +117,7 @@ struct CameraTimelinePanel: View {
     let camera: Camera
 
     @State private var activeSheet: TimelineSheet?
-    @State private var focusedDay = Calendar.current.startOfDay(for: Date())
+    @State private var cursorDate: Date?
 
     var body: some View {
         let calendar = Calendar.current
@@ -125,6 +125,7 @@ struct CameraTimelinePanel: View {
         let clips = model.recordings(forCamera: camera.id)
         let sections = timelineSections(events: events, clips: clips, calendar: calendar)
         let stripDays = timelineStripDays(events: events, calendar: calendar)
+        let cursor = cursorDate ?? events.first?.startedAt
 
         VStack(alignment: .leading, spacing: 10) {
             header(events: events, sections: sections)
@@ -132,7 +133,7 @@ struct CameraTimelinePanel: View {
             ScrollableTimelineStrip(
                 events: events,
                 days: stripDays,
-                focusedDay: focusedDay,
+                cursorDate: cursor,
                 onOpenEvent: { activeSheet = .event($0) }
             )
 
@@ -155,25 +156,25 @@ struct CameraTimelinePanel: View {
                                             model.deleteRecording(clip)
                                         }
                                     )
-                                }
-                            } header: {
-                                TimelineDayHeader(section: section)
                                     .background(
                                         GeometryReader { geo in
                                             Color.clear.preference(
-                                                key: TimelineDayOffsetKey.self,
-                                                value: [section.id: geo.frame(in: .named("timelineList")).minY]
+                                                key: TimelineRowOffsetKey.self,
+                                                value: [node.id: geo.frame(in: .named("timelineList")).minY]
                                             )
                                         }
                                     )
+                                }
+                            } header: {
+                                TimelineDayHeader(section: section)
                             }
                         }
                     }
                     .padding(.top, 2)
                 }
                 .coordinateSpace(name: "timelineList")
-                .onPreferenceChange(TimelineDayOffsetKey.self) { offsets in
-                    updateFocusedDay(offsets: offsets, sections: sections)
+                .onPreferenceChange(TimelineRowOffsetKey.self) { offsets in
+                    updateCursor(offsets: offsets, sections: sections)
                 }
                 .scrollIndicators(.hidden)
             }
@@ -220,23 +221,24 @@ struct CameraTimelinePanel: View {
         return "\(eventText) · \(days) day\(days == 1 ? "" : "s")"
     }
 
-    // MARK: Focused day
+    // MARK: Scroll cursor
 
-    private func updateFocusedDay(offsets: [Date: CGFloat], sections: [TimelineDaySection]) {
-        guard let first = sections.first else { return }
-        let threshold: CGFloat = 28
-        let nearTop = sections.filter {
+    /// Moves the timeline cursor to the event row currently at the top of the scrolled list.
+    private func updateCursor(offsets: [String: CGFloat], sections: [TimelineDaySection]) {
+        let nodes = sections.flatMap(\.nodes)
+        guard !nodes.isEmpty else { return }
+
+        // Rows at or just below the pinned day header (roughly 30 pt tall).
+        let referenceY: CGFloat = 36
+        let atOrAbove = nodes.filter {
             guard let y = offsets[$0.id] else { return false }
-            return y <= threshold
+            return y <= referenceY
         }
-        let active: Date
-        if let best = nearTop.max(by: { (offsets[$0.id] ?? 0) < (offsets[$1.id] ?? 0) }) {
-            active = best.id
-        } else {
-            active = sections.min { (offsets[$0.id] ?? .infinity) < (offsets[$1.id] ?? .infinity) }?.id ?? first.id
-        }
-        if active != focusedDay {
-            focusedDay = active
+        let active = atOrAbove.max { (offsets[$0.id] ?? 0) < (offsets[$1.id] ?? 0) }
+            ?? nodes.min { (offsets[$0.id] ?? .infinity) < (offsets[$1.id] ?? .infinity) }
+        guard let active else { return }
+        if cursorDate != active.event.startedAt {
+            cursorDate = active.event.startedAt
         }
     }
 
@@ -269,12 +271,13 @@ struct CameraTimelinePanel: View {
 private struct ScrollableTimelineStrip: View {
     let events: [DetectionEvent]
     let days: [Date]
-    let focusedDay: Date
+    let cursorDate: Date?
     let onOpenEvent: (DetectionEvent) -> Void
 
     private var calendar: Calendar { Calendar.current }
 
     var body: some View {
+        let focusedDay = calendar.startOfDay(for: cursorDate ?? Date())
         GeometryReader { geo in
             let viewport = max(geo.size.width, 100)
             let dayWidth = days.count <= 1 ? viewport : max(360, viewport * 0.78)
@@ -296,6 +299,7 @@ private struct ScrollableTimelineStrip: View {
                                     day: day,
                                     dayWidth: dayWidth,
                                     events: eventsForDay(day),
+                                    cursorDate: cursorDate,
                                     onOpenEvent: onOpenEvent
                                 )
                                 .frame(width: dayWidth, height: 68, alignment: .topLeading)
@@ -330,6 +334,7 @@ private struct TimelineDayColumn: View {
     let day: Date
     let dayWidth: CGFloat
     let events: [DetectionEvent]
+    let cursorDate: Date?
     let onOpenEvent: (DetectionEvent) -> Void
 
     private var calendar: Calendar { Calendar.current }
@@ -386,15 +391,31 @@ private struct TimelineDayColumn: View {
                 .offset(x: min(x, max(0, dayWidth - width)), y: 10)
             }
 
-            // Playhead for today
+            // Faint "now" marker for today
             if calendar.isDateInToday(day) {
                 let nowX = min(max(Date().timeIntervalSince(start) / span, 0), 1) * dayWidth
                 Rectangle()
-                    .fill(Color.white.opacity(0.75))
-                    .frame(width: 1.5, height: 46)
+                    .fill(Color.white.opacity(0.28))
+                    .frame(width: 1, height: 46)
                     .offset(x: nowX)
             }
+
+            // Scroll cursor: moves horizontally along the timeline as the event list scrolls
+            if let cursorDate, calendar.isDate(cursorDate, inSameDayAs: day) {
+                let cursorX = min(max(cursorDate.timeIntervalSince(start) / span, 0), 1) * dayWidth
+                Rectangle()
+                    .fill(Color.white.opacity(0.95))
+                    .frame(width: 1.5, height: 46)
+                    .offset(x: cursorX)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 8, height: 8)
+                    .overlay(Circle().strokeBorder(Theme.card, lineWidth: 2))
+                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+                    .offset(x: cursorX - 4, y: 2)
+            }
         }
+        .timelineCursorAnimation(cursorDate: cursorDate)
     }
 
     private var dayLabel: String {
@@ -403,6 +424,12 @@ private struct TimelineDayColumn: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "EEE d MMM"
         return formatter.string(from: day)
+    }
+}
+
+private extension View {
+    func timelineCursorAnimation(cursorDate: Date?) -> some View {
+        animation(.easeOut(duration: 0.16), value: cursorDate)
     }
 }
 
