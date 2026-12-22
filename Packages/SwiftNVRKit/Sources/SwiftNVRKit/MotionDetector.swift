@@ -17,7 +17,10 @@ public struct MotionDetector: Sendable {
     /// Minimum number of changed cells across the frame before any motion is reported.
     public var minimumTotalCells: Int
 
-    private var background: [UInt8]?
+    /// Floating-point background model. Using UInt8 previously caused a rounding dead zone:
+    /// small learning steps rounded back to the old value, so a static illumination change
+    /// (light, IR mode, shadow) stayed "active" forever and kept emitting Motion forever.
+    private var background: [Double]?
 
     public init(
         gridWidth: Int = 64,
@@ -85,7 +88,7 @@ public struct MotionDetector: Sendable {
         }
 
         guard var bg = background else {
-            background = luma.map { UInt8(clamping: $0) }
+            background = luma.map(Double.init)
             return []
         }
 
@@ -95,19 +98,18 @@ public struct MotionDetector: Sendable {
         var changedCells = 0
 
         for i in 0..<count {
-            let current = luma[i]
-            let old = Int(bg[i])
+            let current = Double(luma[i])
+            let old = bg[i]
             let diff = abs(current - old)
-            differences[i] = diff
-            if diff > pixelThreshold {
+            differences[i] = Int(diff.rounded())
+            if diff > Double(pixelThreshold) {
                 active[i] = true
                 changedCells += 1
-                // Adapt very slowly where motion is detected so a person/vehicle persists as
-                // motion instead of immediately becoming part of the background.
-                bg[i] = UInt8(clamping: Int((Double(old) * 0.995 + Double(current) * 0.005).rounded()))
-            } else {
-                bg[i] = UInt8(clamping: Int((Double(old) * (1 - learningRate) + Double(current) * learningRate).rounded()))
             }
+            // Adapt every cell smoothly toward the current frame. Real movement moves on to new
+            // cells, while static changes (lighting, IR switch, shadows) become background within
+            // a few seconds instead of sticking as permanent motion.
+            bg[i] = old + (current - old) * learningRate
         }
         background = bg
 

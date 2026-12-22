@@ -71,6 +71,28 @@ struct MotionDetectorTests {
         #expect(areaDetector.detect(in: moved, minimumAreaPercent: 100).isEmpty)
     }
 
+    @Test("static illumination changes settle instead of sticking as motion")
+    func staticChangeSettles() throws {
+        var detector = MotionDetector(
+            gridWidth: 32, gridHeight: 24,
+            pixelThreshold: 32, learningRate: 0.04,
+            minimumCells: 14, minimumTotalCells: 22
+        )
+        let dark = try makeBuffer(background: 20)
+        _ = detector.detect(in: dark)
+
+        // A uniform +70 brightness shift (e.g. a light turning on or IR switching) starts as motion.
+        let brighter = try makeBuffer(background: 90)
+        #expect(!detector.detect(in: brighter).isEmpty)
+
+        // Once the change is static the background model catches up and motion clears.
+        var cleared = false
+        for _ in 0..<80 where !cleared {
+            cleared = detector.detect(in: brighter).isEmpty
+        }
+        #expect(cleared)
+    }
+
     @Test("tiny changes are filtered out")
     func ignoresTinyChanges() throws {
         var detector = MotionDetector(gridWidth: 16, gridHeight: 12)

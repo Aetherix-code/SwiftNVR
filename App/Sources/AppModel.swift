@@ -749,9 +749,6 @@ final class AppModel {
             }
         }
         let separateDetection = camera(withID: cameraID).map(hasSeparateDetection) ?? false
-        if !separateDetection, liveTracks[cameraID] != update.activeTracks {
-            liveTracks[cameraID] = update.activeTracks
-        }
 
         // Track how long a pipeline actually delivered video, so dropped streams can reconnect.
         if update.status.isStreaming, update.frameIndex > 0, streamingSince[cameraID] == nil {
@@ -774,15 +771,11 @@ final class AppModel {
         }
 
         if !separateDetection {
-            for event in update.trackerEvents {
-                switch event.kind {
-                case .started:
-                    createLiveEvent(from: event.track, cameraID: cameraID, at: event.timestamp)
-                case .ended:
-                    finishLiveEvent(trackID: event.track.id, cameraID: cameraID, at: event.timestamp)
-                case .updated:
-                    break
-                }
+            applyTrackerEvents(update.trackerEvents, cameraID: cameraID)
+            // Preview updates repeat the tracker's last snapshot; only detection runs may advance
+            // event state, otherwise a late preview frame could resurrect a just-ended track.
+            if update.detectionLatencyMs != nil {
+                reconcileTracks(update.activeTracks, cameraID: cameraID)
             }
         }
 
@@ -799,16 +792,26 @@ final class AppModel {
 
     private func handleDetectionUpdate(_ update: PipelineUpdate, cameraID: String) {
         guard camera(withID: cameraID) != nil else { return }
-        if liveTracks[cameraID] != update.activeTracks {
-            liveTracks[cameraID] = update.activeTracks
-        }
-        // Forward detection activity to the main pipeline's event-mode recorder so recordings
-        // still happen when detection runs on the separate substream.
-        pipelines[cameraID]?.pipeline.setExternalObjectsActive(!update.activeTracks.isEmpty)
         if let latency = update.detectionLatencyMs {
             detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
         }
-        for event in update.trackerEvents {
+        applyTrackerEvents(update.trackerEvents, cameraID: cameraID)
+        reconcileTracks(update.activeTracks, cameraID: cameraID)
+        // Forward detection activity to the main pipeline's event-mode recorder so recordings
+        // still happen when detection runs on the separate substream.
+        pipelines[cameraID]?.pipeline.setExternalObjectsActive(!update.activeTracks.isEmpty)
+        switch update.status {
+        case .idle, .failed:
+            pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
+            finalizeOpenEvents(for: cameraID)
+            liveTracks[cameraID] = []
+        default:
+            break
+        }
+    }
+
+    private func applyTrackerEvents(_ trackerEvents: [TrackerEvent], cameraID: String) {
+        for event in trackerEvents {
             switch event.kind {
             case .started:
                 createLiveEvent(from: event.track, cameraID: cameraID, at: event.timestamp)
@@ -818,13 +821,54 @@ final class AppModel {
                 break
             }
         }
-        switch update.status {
-        case .idle, .failed:
-            pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
-            finalizeOpenEvents(for: cameraID)
-            liveTracks[cameraID] = []
-        default:
-            break
+    }
+
+    /// Keeps event state and the live overlay in sync with the tracker's active tracks.
+    ///
+    /// A track that was suppressed (e.g. Motion while a Person event is open) or whose event was
+    /// ended by a higher-priority object used to leave its box on screen with no event behind it.
+    /// Reconciling from the active list guarantees every visible box has an open event and that
+    /// Motion starts a fresh event once a higher-priority object leaves if movement continues.
+    private func reconcileTracks(_ active: [TrackedDetection], cameraID: String) {
+        let now = Date()
+        let activeIDs = Set(active.map(\.id))
+
+        // Close events for tracks that are no longer active (fallback if an .ended event was missed).
+        if let open = openEvents[cameraID] {
+            for trackID in open.keys where !activeIDs.contains(trackID) {
+                finishLiveEvent(trackID: trackID, cameraID: cameraID, at: now)
+            }
+        }
+        if var suppressed = suppressedMotionTracks[cameraID] {
+            suppressed.formIntersection(activeIDs)
+            suppressedMotionTracks[cameraID] = suppressed.isEmpty ? nil : suppressed
+        }
+
+        // Process real objects first so Motion always yields to Person/Animal/Vehicle.
+        let objects = active.filter { $0.objectClass != .motion }
+        let motions = active.filter { $0.objectClass == .motion }
+        for track in objects {
+            if openEvents[cameraID]?[track.id] == nil {
+                createLiveEvent(from: track, cameraID: cameraID, at: now)
+            }
+        }
+        for track in motions {
+            if hasOpenObjectEvent(cameraID: cameraID) {
+                suppressedMotionTracks[cameraID, default: []].insert(track.id)
+                continue
+            }
+            suppressedMotionTracks[cameraID]?.remove(track.id)
+            if openEvents[cameraID]?[track.id] == nil {
+                createLiveEvent(from: track, cameraID: cameraID, at: now)
+            }
+        }
+
+        // Only show boxes that belong to an open, non-suppressed event.
+        let open = openEvents[cameraID] ?? [:]
+        let suppressed = suppressedMotionTracks[cameraID] ?? []
+        let visible = active.filter { open[$0.id] != nil && !suppressed.contains($0.id) }
+        if liveTracks[cameraID] != visible {
+            liveTracks[cameraID] = visible
         }
     }
 
@@ -932,8 +976,11 @@ final class AppModel {
 
     private func finishLiveEvent(trackID: Int, cameraID: String, at date: Date) {
         if suppressedMotionTracks[cameraID]?.remove(trackID) != nil { return }
-        guard let handle = openEvents[cameraID]?[trackID] else { return }
-        openEvents[cameraID]?[trackID] = nil
+        guard let handle = openEvents[cameraID]?.removeValue(forKey: trackID) else { return }
+        // If another track was folded into this same event, keep it open until the last one ends.
+        if let open = openEvents[cameraID], open.values.contains(where: { $0.eventID == handle.eventID }) {
+            return
+        }
         guard let index = events.firstIndex(where: { $0.id == handle.eventID }) else { return }
         events[index].duration = max(0, date.timeIntervalSince(handle.startedAt))
         do {
