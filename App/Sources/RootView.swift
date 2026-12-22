@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SwiftNVRKit
 
@@ -32,6 +33,9 @@ struct RootView: View {
         }
         .onAppear {
             DebugSnapshot.runIfRequested()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            model.shutdown()
         }
     }
 }

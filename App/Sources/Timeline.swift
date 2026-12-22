@@ -92,6 +92,15 @@ extension ObjectClass {
         case .text: Theme.blue
         }
     }
+
+    var thumbnailSymbol: String {
+        switch self {
+        case .person: "person.fill"
+        case .animal: "pawprint.fill"
+        case .face: "face.smiling"
+        case .text: "text.viewfinder"
+        }
+    }
 }
 
 struct TimelineTrackView: View {

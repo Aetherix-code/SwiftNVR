@@ -43,6 +43,7 @@ public final class StreamRecorder: @unchecked Sendable {
     private struct BufferedAccessUnit {
         let nals: [Data]
         let timestamp: CMTime
+        let isKeyframe: Bool
     }
 
     public init(
@@ -119,6 +120,9 @@ public final class StreamRecorder: @unchecked Sendable {
             endWriter()
         }
 
+        guard !videoNals.isEmpty else { return }
+        let isKeyframe = videoNals.contains { ($0[$0.startIndex] & 0x1F) == 5 }
+
         switch mode {
         case .off:
             return
@@ -133,18 +137,16 @@ public final class StreamRecorder: @unchecked Sendable {
                     if CMTimeCompare(timestamp, postRollEnd) > 0 {
                         endWriter()
                         self.lastActiveTime = nil
-                        buffer(nals: videoNals, timestamp: timestamp)
+                        buffer(nals: videoNals, timestamp: timestamp, isKeyframe: isKeyframe)
                         return
                     }
                     // Still within the post-roll tail: keep writing.
                 } else {
-                    buffer(nals: videoNals, timestamp: timestamp)
+                    buffer(nals: videoNals, timestamp: timestamp, isKeyframe: isKeyframe)
                     return
                 }
             }
         }
-
-        guard !videoNals.isEmpty else { return }
 
         if let writer {
             let elapsed = CMTimeSubtract(timestamp, writer.startTime)
@@ -155,11 +157,13 @@ public final class StreamRecorder: @unchecked Sendable {
         }
 
         if writer == nil {
+            // A playable MP4 must start on an IDR keyframe; skip leading inter frames.
+            guard isKeyframe else { return }
             guard let (format, key) = ensureFormatDescription() else { return }
             guard startWriter(at: timestamp, format: format, formatKey: key) else { return }
         }
 
-        appendToWriter(nals: videoNals, timestamp: timestamp)
+        appendToWriter(nals: videoNals, timestamp: timestamp, isSync: isKeyframe)
     }
 
     private func handleSetObjectsActive(_ active: Bool, at timestamp: CMTime) {
@@ -181,9 +185,9 @@ public final class StreamRecorder: @unchecked Sendable {
 
     // MARK: - Events pre-roll
 
-    private func buffer(nals: [Data], timestamp: CMTime) {
+    private func buffer(nals: [Data], timestamp: CMTime, isKeyframe: Bool) {
         guard !nals.isEmpty else { return }
-        ring.append(BufferedAccessUnit(nals: nals, timestamp: timestamp))
+        ring.append(BufferedAccessUnit(nals: nals, timestamp: timestamp, isKeyframe: isKeyframe))
         let cutoff = CMTimeSubtract(timestamp, CMTime(seconds: preRoll, preferredTimescale: 600))
         while let first = ring.first, CMTimeCompare(first.timestamp, cutoff) < 0 {
             ring.removeFirst()
@@ -200,11 +204,15 @@ public final class StreamRecorder: @unchecked Sendable {
             CMTimeCompare($0.timestamp, activationTime) <= 0
         }
         ring.removeAll()
-        guard !candidates.isEmpty else { return }
+        // The clip must begin on an IDR keyframe to be decodable; if the pre-roll contains
+        // one, start there and drop the undecodable leading inter frames.
+        guard let keyframeIndex = candidates.firstIndex(where: \.isKeyframe) else { return }
+        let usable = candidates[keyframeIndex...]
+        guard let first = usable.first else { return }
 
-        guard startWriter(at: candidates[0].timestamp, format: format, formatKey: key) else { return }
-        for entry in candidates {
-            appendToWriter(nals: entry.nals, timestamp: entry.timestamp)
+        guard startWriter(at: first.timestamp, format: format, formatKey: key) else { return }
+        for entry in usable {
+            appendToWriter(nals: entry.nals, timestamp: entry.timestamp, isSync: entry.isKeyframe)
             if disabled { break }
         }
     }
@@ -243,14 +251,15 @@ public final class StreamRecorder: @unchecked Sendable {
         return true
     }
 
-    private func appendToWriter(nals: [Data], timestamp: CMTime) {
+    private func appendToWriter(nals: [Data], timestamp: CMTime, isSync: Bool) {
         guard !disabled, let writer else { return }
         let duration = writer.duration(for: timestamp)
         guard let sampleBuffer = Self.makeSampleBuffer(
             nals: nals,
             formatDescription: writer.formatDescription,
             presentationTimeStamp: timestamp,
-            duration: duration
+            duration: duration,
+            isSync: isSync
         ) else {
             return
         }
@@ -322,7 +331,8 @@ public final class StreamRecorder: @unchecked Sendable {
         nals: [Data],
         formatDescription: CMVideoFormatDescription,
         presentationTimeStamp: CMTime,
-        duration: CMTime
+        duration: CMTime,
+        isSync: Bool
     ) -> CMSampleBuffer? {
         var avcc = Data()
         avcc.reserveCapacity(nals.reduce(0) { $0 + $1.count + 4 })
@@ -377,6 +387,16 @@ public final class StreamRecorder: @unchecked Sendable {
             sampleBufferOut: &sampleBuffer
         )
         guard sampleStatus == noErr, let sampleBuffer else { return nil }
+        // Mark inter frames as non-sync so AVAssetWriter writes an `stss` table and players
+        // seek to keyframes instead of trying to decode from the middle of a GOP.
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_NotSync).toOpaque(),
+                Unmanaged.passUnretained(isSync ? kCFBooleanFalse : kCFBooleanTrue).toOpaque()
+            )
+        }
         return sampleBuffer
     }
 }

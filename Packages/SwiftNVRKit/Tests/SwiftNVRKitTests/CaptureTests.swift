@@ -44,6 +44,8 @@ final class H264TestEncoder: @unchecked Sendable {
             throw NSError(domain: "H264TestEncoder", code: Int(createStatus), userInfo: [NSLocalizedDescriptionKey: "VTCompressionSessionCreate failed"])
         }
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        // Periodic IDR keyframes, like a real camera stream, so recordings can rotate cleanly.
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: 5))
         VTCompressionSessionPrepareToEncodeFrames(session)
 
         for frameIndex in 0..<frameCount {

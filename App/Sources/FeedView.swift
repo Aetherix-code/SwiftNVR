@@ -200,10 +200,14 @@ struct EventThumbnail: View {
                 .clipped()
         } else {
             ZStack {
-                Color(hex: 0x0F141C)
-                Image(systemName: "video")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.text3)
+                LinearGradient(
+                    colors: [event.objectClass.timelineColor.opacity(0.32), Color(hex: 0x12161E)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Image(systemName: event.objectClass.thumbnailSymbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(event.objectClass.timelineColor)
             }
         }
     }

@@ -109,6 +109,18 @@ private func timelineDayTitle(_ day: Date, calendar: Calendar) -> String {
 
 // MARK: - Panel
 
+private enum TimelineSheet: Identifiable {
+    case event(DetectionEvent)
+    case recording(CameraRecording)
+
+    var id: String {
+        switch self {
+        case .event(let event): "event-\(event.id)"
+        case .recording(let recording): "recording-\(recording.id)"
+        }
+    }
+}
+
 /// Full-width timeline card on the camera screen. The top strip is the 24-hour Today track
 /// (events and recording spans); below it, a scrollable vertical timeline groups events and
 /// recordings by day, with clips tied to the event they belong to.
@@ -116,7 +128,7 @@ struct CameraTimelinePanel: View {
     @Environment(AppModel.self) private var model
     let camera: Camera
 
-    @State private var playing: CameraRecording?
+    @State private var activeSheet: TimelineSheet?
 
     private var events: [DetectionEvent] { model.events(forCamera: camera.id) }
     private var clips: [CameraRecording] { model.recordings(forCamera: camera.id) }
@@ -156,13 +168,12 @@ struct CameraTimelinePanel: View {
                                 ForEach(section.nodes) { node in
                                     TimelineNodeRow(
                                         node: node,
-                                        onOpenEvent: { event in
-                                            model.selectedEventID = event.id
-                                            model.route = .inbox
-                                        },
-                                        onPlay: { playing = $0 },
+                                        onOpenEvent: { activeSheet = .event($0) },
+                                        onPlay: { activeSheet = .recording($0) },
                                         onDelete: { clip in
-                                            if playing?.id == clip.id { playing = nil }
+                                            if case .recording(let current) = activeSheet, current.id == clip.id {
+                                                activeSheet = nil
+                                            }
                                             model.deleteRecording(clip)
                                         }
                                     )
@@ -189,8 +200,13 @@ struct CameraTimelinePanel: View {
                 model.refreshRecordings()
             }
         }
-        .sheet(item: $playing) { recording in
-            RecordingPlayerView(recording: recording)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .event(let event):
+                CameraEventModal(event: event)
+            case .recording(let recording):
+                RecordingPlayerView(recording: recording)
+            }
         }
     }
 
@@ -556,6 +572,209 @@ private struct TimelineClipRow: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hovering ? 0.055 : 0.03)))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
         .onHover { hovering = $0 }
+    }
+}
+
+// MARK: - Event modal
+
+/// In-page modal for an event on the camera timeline: shows the event's recording inline when
+/// one covers it (otherwise its snapshot) plus the event details, without leaving the camera.
+struct CameraEventModal: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let event: DetectionEvent
+
+    @State private var selectedClipID: String?
+
+    private var linkedRecordings: [CameraRecording] {
+        model.recordings(forEvent: event)
+    }
+
+    private var selectedClip: CameraRecording? {
+        if let selectedClipID, let clip = linkedRecordings.first(where: { $0.id == selectedClipID }) {
+            return clip
+        }
+        return linkedRecordings.first
+    }
+
+    var body: some View {
+        ZStack {
+            Theme.window.ignoresSafeArea()
+            VStack(spacing: 0) {
+                header
+                Rectangle().fill(Theme.line).frame(height: 1)
+                HStack(alignment: .top, spacing: 16) {
+                    media
+                    details
+                        .frame(width: 232)
+                }
+                .padding(16)
+            }
+        }
+        .frame(width: 880, height: 560)
+        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Event").font(.system(size: 15, weight: .semibold)).tracking(-0.2)
+                Text(model.metaText(for: event))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text3)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 12)
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(ChromeButtonStyle(kind: .ghost, small: true, iconOnly: true))
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+    }
+
+    @ViewBuilder
+    private var media: some View {
+        if let clip = selectedClip {
+            VStack(alignment: .leading, spacing: 8) {
+                PlayerView(url: clip.url)
+                    .frame(width: 580, height: 360)
+                    .background(Color.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
+
+                if linkedRecordings.count > 1 {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            ForEach(linkedRecordings) { recording in
+                                let isSelected = recording.id == clip.id
+                                Button {
+                                    selectedClipID = recording.id
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Circle().fill(Theme.red).frame(width: 5, height: 5)
+                                        Text(RecordingTime.clock(for: recording.startedAt))
+                                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                        Text(recording.sizeText)
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(Theme.text3)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 26)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .fill(isSelected ? Theme.red.opacity(0.18) : Color.white.opacity(0.05))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .strokeBorder(isSelected ? Theme.red.opacity(0.5) : Theme.line, lineWidth: 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .scrollIndicators(.hidden)
+                }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "record.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.red)
+                    Text("Recording \(RecordingTime.clock(for: clip.startedAt)) · \(clip.sizeText)")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text2)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([clip.url])
+                    } label: {
+                        Label("Show in Finder", systemImage: "folder")
+                    }
+                    .buttonStyle(ChromeButtonStyle(kind: .ghost, small: true))
+                }
+            }
+            .frame(width: 580, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                if let image = model.snapshotImage(for: event) {
+                    FeedView(image: image, boxes: event.boxes) { EmptyView() }
+                        .frame(width: 580, height: 360)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
+                } else {
+                    ZStack {
+                        LinearGradient(
+                            colors: [event.objectClass.timelineColor.opacity(0.28), Color(hex: 0x12161E)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        Image(systemName: event.objectClass.thumbnailSymbol)
+                            .font(.system(size: 38, weight: .semibold))
+                            .foregroundStyle(event.objectClass.timelineColor)
+                    }
+                    .frame(width: 580, height: 360)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
+                }
+                Text("No recording covers this event.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text3)
+            }
+            .frame(width: 580, alignment: .leading)
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(event.title)
+                .font(.system(size: 14, weight: .semibold))
+                .tracking(-0.1)
+            Text(event.summary)
+                .font(.system(size: 12))
+                .lineSpacing(2)
+                .foregroundStyle(Theme.text2)
+
+            HStack(spacing: 7) {
+                DetCell(title: "Detected", value: event.detectionText)
+                DetCell(title: "Zone", value: event.zone)
+            }
+            HStack(spacing: 7) {
+                DetCell(title: "Started", value: model.timeText(for: event.startedAt))
+                DetCell(title: "Duration", value: model.durationText(for: event))
+            }
+
+            if !linkedRecordings.isEmpty {
+                Text("\(linkedRecordings.count) recording\(linkedRecordings.count == 1 ? "" : "s") cover this event")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+            }
+
+            Spacer(minLength: 0)
+
+            Button {
+                model.selectedEventID = event.id
+                model.route = .inbox
+                dismiss()
+            } label: {
+                Label("Open in Inbox", systemImage: "tray.full")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(ChromeButtonStyle())
+
+            Button {
+                dismiss()
+            } label: {
+                Text("Close")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(ChromeButtonStyle(kind: .ghost))
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 

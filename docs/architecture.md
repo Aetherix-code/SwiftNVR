@@ -56,7 +56,13 @@ detection overrides (objects, minimum object size, detection rate) alongside con
   `CameraPipeline` and muxes them with AVAssetWriter in pass-through mode (fragmented MP4,
   one-minute files) into `recordings/<cameraID>/`. Modes: off, continuous, or events-only with a
   5 s in-memory pre-roll ring buffer and 5 s post-roll. Parameter sets (SPS/PPS) are tracked
-  from SDP or in-band NALs.
+  from SDP or in-band NALs. Every file starts on an IDR keyframe and non-key samples carry the
+  not-sync attachment so AVFoundation writes keyframe metadata (`stss`) and can decode/seek;
+  `AppModel.shutdown()` finalizes the open clip on app quit.
+- Missing event snapshots are repaired on startup by extracting a frame from an overlapping
+  recording; events without any snapshot show a class-colored placeholder instead of black.
+  Clicking a timeline event opens `CameraEventModal` (inline player, snapshot, details, link to
+  Inbox) instead of navigating away from the camera.
 - `CameraPipeline` runs detection in a separate task fed by the latest decoded frame, so slow
   classes (e.g. text on a 5 MP stream) can't stall the RTSP reader. Keep-alive requests
   (`GET_PARAMETER`, 15 s) maintain the camera session; a watchdog stops the connection after

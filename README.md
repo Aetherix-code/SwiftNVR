@@ -53,8 +53,10 @@ cd Packages/SwiftNVRKit && swift test
   has one full-width **Timeline** card: a 24-hour Today track overlaying recording spans on
   detection segments, and a scrollable day-by-day vertical timeline of past events. Clips are
   tied to the events they overlap (with an inline player, "Show in Finder" and delete); clips
-  that cover no event appear as standalone recordings. **Settings → Recording** shows disk
-  usage and lets you set the retention period (default 30 days) or delete all recordings.
+  that cover no event appear as standalone recordings. Clicking an event opens an in-page modal
+  with its snapshot/recording player and details, without leaving the camera. **Settings →
+  Recording** shows disk usage and lets you set the retention period (default 30 days) or
+  delete all recordings.
 - **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
   reconnects automatically after a drop. Detection runs in its own task so slow object classes

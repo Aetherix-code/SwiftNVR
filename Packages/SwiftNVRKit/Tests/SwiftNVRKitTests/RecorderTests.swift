@@ -41,6 +41,20 @@ struct RecorderTests {
         return (tracks.contains { $0.mediaType == .video }, duration.seconds)
     }
 
+    /// Opens the file with AVFoundation and decodes a frame, which fails if the clip does not
+    /// start on a keyframe or its sample attachments are wrong (e.g. black/unplayable clips).
+    private func decodesFrame(from url: URL) async throws -> Bool {
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration).seconds
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let time = CMTime(seconds: min(0.2, max(0, duration / 2)), preferredTimescale: 600)
+        let image = try await generator.image(at: time).image
+        return image.width > 0 && image.height > 0
+    }
+
     @Test("off mode ignores access units and creates no files")
     func offModeWritesNothing() throws {
         let directory = makeTempDirectory()
@@ -80,9 +94,37 @@ struct RecorderTests {
             let asset = try await loadAsset(from: file)
             if asset.hasVideoTrack && asset.duration > 0.5 {
                 sawValidFile = true
+                #expect(try await decodesFrame(from: file))
             }
         }
         #expect(sawValidFile)
+    }
+
+    @Test("continuous mode skips leading inter frames until a keyframe")
+    func continuousModeStartsOnKeyframe() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try makeStream()
+        let keyframeUnit = stream.accessUnits[0]
+        let nonKeyframeUnit = stream.accessUnits[1]
+        let recorder = StreamRecorder(cameraID: "key-cam", mode: .continuous, directory: directory, segmentDuration: 60)
+
+        // Feed inter frames (not starting with a keyframe) before the first keyframe.
+        for index in 0..<4 {
+            recorder.append(accessUnit: nonKeyframeUnit, timestamp: frameTime(index))
+        }
+        recorder.append(accessUnit: [stream.sps, stream.pps] + keyframeUnit, timestamp: frameTime(4))
+        for index in 5..<min(12, stream.accessUnits.count) {
+            recorder.append(accessUnit: stream.accessUnits[index], timestamp: frameTime(index))
+        }
+        recorder.finish()
+
+        let files = mp4Files(in: directory, cameraID: "key-cam")
+        #expect(files.count == 1)
+        if let file = files.first {
+            #expect(try await decodesFrame(from: file))
+        }
     }
 
     @Test("continuous mode rotates files at the segment duration")

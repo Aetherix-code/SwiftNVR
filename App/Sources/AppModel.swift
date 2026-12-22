@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Observation
 import SwiftUI
@@ -105,6 +106,7 @@ final class AppModel {
     @ObservationIgnored private var recordingsTask: Task<Void, Never>?
     @ObservationIgnored private var streamingSince: [String: Date] = [:]
     @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
+    @ObservationIgnored private var snapshotRepairTask: Task<Void, Never>?
 
     init() {
         var loaded: AppDatabase
@@ -154,8 +156,22 @@ final class AppModel {
 
         refreshRecordings()
         enforceRetention()
+        repairMissingSnapshots()
         startLivePipelines()
         startRecordingsLoop()
+    }
+
+    /// Stops all pipelines and finalizes open recordings. Called when the app is about to quit
+    /// so the last clip is written cleanly instead of being left unfinalized.
+    func shutdown() {
+        recordingsTask?.cancel()
+        snapshotRepairTask?.cancel()
+        let handles = pipelines
+        pipelines.removeAll()
+        for handle in handles.values {
+            handle.pipeline.recorder?.finish()
+            handle.task.cancel()
+        }
     }
 
     // MARK: - Loading
@@ -186,6 +202,56 @@ final class AppModel {
         for file in files where !referenced.contains(file.path) {
             try? FileManager.default.removeItem(at: file)
         }
+    }
+
+    /// Events whose snapshot file is missing (for example deleted outside the app) get a fresh
+    /// thumbnail extracted from the recording that covers them, when one exists.
+    private func repairMissingSnapshots() {
+        let missing = events.filter { event in
+            guard let path = event.snapshotPath, !path.isEmpty else { return true }
+            return !FileManager.default.fileExists(atPath: path)
+        }
+        guard !missing.isEmpty else { return }
+        let clips = recordings
+        snapshotRepairTask?.cancel()
+        snapshotRepairTask = Task { [weak self] in
+            for event in missing {
+                guard let self, !Task.isCancelled else { break }
+                guard let clip = self.coveringClip(for: event, in: clips) else { continue }
+                let offset = max(0, min(event.startedAt.timeIntervalSince(clip.startedAt), 55))
+                guard let image = await Self.frame(from: clip.url, at: offset) else { continue }
+                guard let savedPath = SnapshotStore.save(image, eventID: event.id) else { continue }
+                guard let index = self.events.firstIndex(where: { $0.id == event.id }) else { continue }
+                self.events[index].snapshotPath = savedPath
+                self.snapshotCache[event.id] = image
+                try? self.database.saveEvent(self.events[index])
+            }
+        }
+    }
+
+    private func coveringClip(for event: DetectionEvent, in clips: [CameraRecording]) -> CameraRecording? {
+        let eventStart = event.startedAt
+        let eventEnd = eventStart.addingTimeInterval(max(event.duration, 1))
+        return clips
+            .filter { clip in
+                guard clip.cameraID == event.cameraID else { return false }
+                let clipStart = clip.startedAt
+                let clipEnd = clipStart.addingTimeInterval(60)
+                return clipStart < eventEnd && clipEnd > eventStart
+            }
+            .min { a, b in
+                abs(a.startedAt.timeIntervalSince(eventStart)) < abs(b.startedAt.timeIntervalSince(eventStart))
+            }
+    }
+
+    private static func frame(from url: URL, at seconds: TimeInterval) async -> CGImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        return try? await generator.image(at: time).image
     }
 
     // MARK: - Derived state
@@ -757,6 +823,7 @@ final class AppModel {
                     let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
                     let startedAt = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
                     let size = Int64(values?.fileSize ?? 0)
+                    guard size > 0 else { continue }
                     found.append(CameraRecording(id: file.path, url: file, cameraID: cameraID, startedAt: startedAt, sizeBytes: size))
                 }
             }
