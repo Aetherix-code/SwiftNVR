@@ -120,9 +120,10 @@ final class AppModel {
 
     var filteredEvents: [DetectionEvent] {
         switch inboxFilter {
-        case "People": events.filter { !$0.isVehicle }
-        case "Vehicles": events.filter { $0.isVehicle }
-        case "Animals", "Packages": []
+        case "People": events.filter { $0.objectClass == .person }
+        case "Animals": events.filter { $0.objectClass == .animal }
+        case "Faces": events.filter { $0.objectClass == .face }
+        case "Text": events.filter { $0.objectClass == .text }
         default: events
         }
     }

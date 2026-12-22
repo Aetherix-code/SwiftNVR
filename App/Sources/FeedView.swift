@@ -134,15 +134,28 @@ struct FeedTimestamp: View {
     }
 }
 
-/// "Person · 0.94" badge in amber, or blue for vehicles.
+extension ObjectClass {
+    /// Pill colours per class: amber for people, green for animals, purple for faces, blue for text.
+    var badgeColors: (foreground: Color, background: Color) {
+        switch self {
+        case .person: (Color(hex: 0x1C1000), Theme.amber.opacity(0.9))
+        case .animal: (Color(hex: 0x06170A), Theme.green.opacity(0.85))
+        case .face: (.white, Theme.purple.opacity(0.9))
+        case .text: (.white, Theme.blue.opacity(0.9))
+        }
+    }
+}
+
+/// "Person · 0.94" badge, tinted by object class.
 struct EventClassPill: View {
     let event: DetectionEvent
 
     var body: some View {
-        FeedPill(
+        let colors = event.objectClass.badgeColors
+        return FeedPill(
             text: "\(event.objectLabel) · \(event.confidenceText)",
-            foreground: event.isVehicle ? .white : Color(hex: 0x1C1000),
-            background: event.isVehicle ? Theme.blue.opacity(0.9) : Theme.amber.opacity(0.9)
+            foreground: colors.foreground,
+            background: colors.background
         )
     }
 }
@@ -151,10 +164,11 @@ struct EventClassBadge: View {
     let event: DetectionEvent
 
     var body: some View {
-        FeedPill(
+        let colors = event.objectClass.badgeColors
+        return FeedPill(
             text: event.objectLabel,
-            foreground: event.isVehicle ? .white : Color(hex: 0x1C1000),
-            background: event.isVehicle ? Theme.blue.opacity(0.9) : Theme.amber.opacity(0.9)
+            foreground: colors.foreground,
+            background: colors.background
         )
     }
 }

@@ -14,9 +14,11 @@ Neural Engine, and there is not a single configuration file.
 2. **No configuration files.** All settings live in SQLite and are edited in the UI. No YAML,
    TOML, JSON, or env-var application config. Backup/restore export is a UI feature, not a
    file the app reads at startup.
-3. **Apple frameworks first.** Own the pipeline with Swift, SwiftUI/AppKit, VideoToolbox, Metal,
-   Core AI/Core ML, Vision, Foundation Models. Bundle a helper only where Apple has no answer
-   (camera protocol zoo, containerized recording).
+3. **Apple-native only — zero third-party dependencies.** Swift, SwiftUI/AppKit, Network,
+   VideoToolbox/AVFoundation, Vision, SoundAnalysis, Foundation Models and the system SQLite
+   library (`libsqlite3`). No YOLO or third-party weights, no ffmpeg/go2rtc helpers, no
+   third-party Swift packages. If a custom detector is ever needed it is trained with Apple's
+   Create ML and run through Core ML / Core AI.
 4. **On-device by default.** No cloud, no accounts, no per-token costs. Network is loopback
    plus opt-in LAN pairing for clients.
 5. **One app.** Main window + menu bar extra; closing the window never stops recording.
@@ -30,11 +32,11 @@ Neural Engine, and there is not a single configuration file.
 |---|---|
 | Language | Swift 6 (strict concurrency), macOS 27+ |
 | UI | SwiftUI + AppKit — `WindowGroup`, `MenuBarExtra`, multi-window live wall, Picture-in-Picture, WidgetKit, App Intents / Shortcuts, UserNotifications, LocalAuthentication |
-| State | SQLite via GRDB (WAL, embedded migrations); Keychain for camera passwords and pairing tokens |
-| Ingest | RTSP/RTP client in Swift over Network.framework (H.264/H.265), ONVIF discovery + PTZ; bundled go2rtc (MIT) as fallback for exotic camera protocols |
+| State | System SQLite (`libsqlite3`, no wrapper library; WAL, in-code migrations); Keychain for camera passwords and pairing tokens |
+| Ingest | RTSP/RTP client in Swift over Network.framework (H.264/H.265), ONVIF discovery + PTZ — no ffmpeg or go2rtc |
 | Decode / display | VideoToolbox hardware decode → `CVPixelBuffer` → Metal/MetalKit layers; AVKit for playback where convenient |
-| Recording | Stream copy to fMP4 segments (ffmpeg helper, no transcode), SQLite segment index, retention by days/GB |
-| Detection | Core AI (`.aimodel`, ANE/GPU/CPU; Core ML fallback where needed) — YOLO26n-class detector, ByteTrack-style tracker in Swift |
+| Recording | Stream copy to fMP4 segments using Apple media APIs (no transcode), SQLite segment index, retention by days/GB |
+| Detection | Apple Vision built-in models, on-device: `DetectHumanRectanglesRequest` (person), `RecognizeAnimalsRequest` (animal), `DetectFaceRectanglesRequest` (face), `RecognizeTextRequest` (text) — no third-party weights; tracker in Swift |
 | Enrichment | Vision (faces, OCR/LPR, person segmentation, feature prints), SoundAnalysis, SpeechAnalyzer, Foundation Models for event summaries and natural-language queries |
 | API / clients | HTTP + WebSocket (SwiftNIO/Hummingbird or Network.framework), Bonjour `_swiftnvr._tcp`, pairing-code auth; Home Assistant custom component later |
 | Distribution | Developer ID, notarized DMG + Homebrew Cask, Sparkle updates (not Mac App Store first — sandbox fights local servers and recording folders) |
@@ -80,7 +82,6 @@ SQLite in `~/Library/Application Support/SwiftNVR` is the single store.
 ```
 App/                    SwiftUI app target (SwiftNVR)
 Packages/SwiftNVRKit/   core: Store, Ingest, Detect, Record, Events, API
-Helpers/                bundled go2rtc (MIT) and ffmpeg (LGPL build) helpers, with licenses
 clients/ha/             Home Assistant integration (later)
 docs/
 ```
@@ -89,8 +90,8 @@ docs/
 
 - **M0 — Shell & contract.** Xcode project + `SwiftNVRKit` package, GRDB store, SwiftUI app shell
   with onboarding, live wall, inbox, and settings screens against fixtures.
-- **M1 — Real pipeline.** RTSP ingest → VideoToolbox decode → Core AI detector on ANE → tracker
-  → events. Add-camera wizard and live wall work end-to-end on a Mac.
+- **M1 — Real pipeline.** Swift RTSP ingest → VideoToolbox decode → Vision detection (person,
+  animal, face, text) → tracker → events. Add-camera wizard and live wall work end-to-end.
 - **M2 — Recording & review.** fMP4 recording, retention, playback timeline, zones editor,
   complete settings, backup/restore.
 - **M3 — Apple extras & client.** Menu bar, notifications, widgets, Shortcuts/App Intents,
@@ -100,3 +101,4 @@ docs/
 
 - Windows, Linux, web UI, mobile (for now). The API keeps that door open.
 - No application config files, no manual database edits, no cloud dependency.
+- No third-party frameworks, models or command-line helpers (for now).

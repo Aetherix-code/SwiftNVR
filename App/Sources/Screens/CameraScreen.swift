@@ -147,9 +147,11 @@ struct CameraTimelinePanel: View {
                     Button {} label: { Image(systemName: "chevron.right") }
                         .buttonStyle(ChromeButtonStyle(small: true, iconOnly: true))
                 }
-                HStack(spacing: 11) {
+                HStack(spacing: 10) {
                     MiniLegend(color: Theme.amber, title: "People")
-                    MiniLegend(color: Theme.blue, title: "Vehicles")
+                    MiniLegend(color: Theme.green, title: "Animals")
+                    MiniLegend(color: Theme.purple, title: "Faces")
+                    MiniLegend(color: Theme.blue, title: "Text")
                     MiniLegend(color: Color(hex: 0xA0B4D2).opacity(0.6), title: "Motion")
                 }
                 .padding(.leading, 4)

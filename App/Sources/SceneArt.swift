@@ -72,6 +72,38 @@ private func line(_ ctx: inout GraphicsContext, _ x1: CGFloat, _ y1: CGFloat, _ 
     ctx.stroke(path, with: .color(color), lineWidth: width)
 }
 
+/// A cat silhouette seen by a night-vision camera (body, head with ears, legs, tail).
+private func catPath(in rect: CGRect) -> Path {
+    var path = Path()
+    let w = rect.width
+    let h = rect.height
+    // Body and head.
+    path.addEllipse(in: CGRect(x: rect.minX + 0.24 * w, y: rect.minY + 0.44 * h, width: 0.60 * w, height: 0.38 * h))
+    path.addEllipse(in: CGRect(x: rect.minX + 0.02 * w, y: rect.minY + 0.22 * h, width: 0.34 * w, height: 0.38 * h))
+    // Ears.
+    path.move(to: CGPoint(x: rect.minX + 0.06 * w, y: rect.minY + 0.30 * h))
+    path.addLine(to: CGPoint(x: rect.minX + 0.08 * w, y: rect.minY + 0.04 * h))
+    path.addLine(to: CGPoint(x: rect.minX + 0.22 * w, y: rect.minY + 0.22 * h))
+    path.closeSubpath()
+    path.move(to: CGPoint(x: rect.minX + 0.22 * w, y: rect.minY + 0.22 * h))
+    path.addLine(to: CGPoint(x: rect.minX + 0.34 * w, y: rect.minY + 0.05 * h))
+    path.addLine(to: CGPoint(x: rect.minX + 0.38 * w, y: rect.minY + 0.26 * h))
+    path.closeSubpath()
+    // Legs.
+    for x in [0.28, 0.44, 0.60, 0.72] {
+        path.addRoundedRect(
+            in: CGRect(x: rect.minX + x * w, y: rect.minY + 0.72 * h, width: 0.085 * w, height: 0.28 * h),
+            cornerSize: CGSize(width: 0.03 * w, height: 0.03 * w)
+        )
+    }
+    // Tail.
+    path.addRoundedRect(
+        in: CGRect(x: rect.minX + 0.80 * w, y: rect.minY + 0.24 * h, width: 0.09 * w, height: 0.42 * h),
+        cornerSize: CGSize(width: 0.045 * w, height: 0.045 * w)
+    )
+    return path
+}
+
 private func personPath(in rect: CGRect) -> Path {
     var path = Path()
     let w = rect.width
@@ -185,7 +217,7 @@ private extension SceneArt {
         for (x, y, w, h) in canopy {
             fill(&ctx, ellipse(x, y, w, h), Color(hex: 0x0A120E))
         }
-        fill(&ctx, personPath(in: CGRect(x: 296, y: 184, width: 58, height: 112)), Color(hex: 0xA8BBAC))
+        fill(&ctx, catPath(in: CGRect(x: 316, y: 204, width: 128, height: 78)), Color(hex: 0xA8BBAC))
         fill(&ctx, box(0, 0, 640, 360), Color(hex: 0x7FB08E).opacity(0.07))
         radial(&ctx, center: CGPoint(x: 160, y: 36), radius: 300, [(0, 0xCFE6D6, 0.22), (1, 0xCFE6D6, 0)])
     }
@@ -198,6 +230,13 @@ private extension SceneArt {
         line(&ctx, 0, 280, 330, 262, Color.black.opacity(0.2))
         linear(&ctx, poly([(0, 330), (330, 290), (640, 250), (640, 360), (0, 360)]), [(0, 0x231D27), (1, 0x0C0B11)], from: CGPoint(x: 0, y: 250), to: CGPoint(x: 0, y: 360))
         fill(&ctx, box(236, 140, 16, 130), Color(hex: 0x1A1418))
+        fill(&ctx, box(226, 108, 96, 26, radius: 2), Color(hex: 0x17121A))
+        ctx.stroke(box(226, 108, 96, 26, radius: 2), with: .color(Color(hex: 0x6A5A66).opacity(0.7)), lineWidth: 1.5)
+        ctx.draw(
+            Text("PRIVATE").font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundStyle(Color(hex: 0xC9BDB2)),
+            at: CGPoint(x: 274, y: 121),
+            anchor: .center
+        )
         fill(&ctx, box(330, 126, 90, 150), Color(hex: 0x0D0C14))
         fill(&ctx, poly([(346, 276), (346, 250), (430, 232), (430, 256)]), Color(hex: 0x211C29))
         radial(&ctx, center: CGPoint(x: 396, y: 196), radius: 46, [(0, 0xFFBF80, 0.2), (1, 0xFFBF80, 0)])

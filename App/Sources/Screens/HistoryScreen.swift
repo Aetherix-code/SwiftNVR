@@ -10,7 +10,8 @@ struct HistoryScreen: View {
                 HStack(spacing: 11) {
                     MiniLegend(color: Color(hex: 0x6E91BE).opacity(0.6), title: "Recording")
                     MiniLegend(color: Theme.amber, title: "People")
-                    MiniLegend(color: Theme.blue, title: "Vehicles")
+                    MiniLegend(color: Theme.green, title: "Animals")
+                    MiniLegend(color: Theme.purple, title: "Faces")
                 }
                 .padding(.trailing, 6)
 

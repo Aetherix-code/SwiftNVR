@@ -1,5 +1,4 @@
 import Foundation
-import GRDB
 
 // MARK: - Enums
 
@@ -19,24 +18,30 @@ public enum RecordMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// Object classes SwiftNVR can detect using Apple's built-in Vision models.
+/// No third-party models or frameworks are involved.
 public enum ObjectClass: String, Codable, Sendable, CaseIterable {
-    case person, vehicle, animal, package, licensePlate, face
+    case person, animal, face, text
 
     public var title: String {
         switch self {
         case .person: "Person"
-        case .vehicle: "Vehicle"
         case .animal: "Animal"
-        case .package: "Package"
-        case .licensePlate: "License plate"
         case .face: "Face"
+        case .text: "Text"
         }
+    }
+
+    /// Lower-case identifier used in detection labels and event pills.
+    public var identifier: String {
+        rawValue
     }
 }
 
 // MARK: - Geometry
 
-/// A detection box in normalized coordinates (0...1) relative to the frame.
+/// A detection box in normalized coordinates (0...1) relative to the frame, with a
+/// top-left origin (the coordinate space views draw in).
 public struct BoundingBox: Codable, Sendable, Hashable {
     public var x: Double
     public var y: Double
@@ -55,16 +60,28 @@ public struct BoundingBox: Codable, Sendable, Hashable {
         self.alignRight = alignRight
     }
 
-    public var confidenceText: String {
-        label.split(separator: " ").last.map(String.init) ?? ""
+    public var maxX: Double { x + width }
+    public var maxY: Double { y + height }
+    public var center: (x: Double, y: Double) { (x + width / 2, y + height / 2) }
+    public var area: Double { max(0, width) * max(0, height) }
+
+    public func intersectionArea(with other: BoundingBox) -> Double {
+        let overlapWidth = max(0, min(maxX, other.maxX) - max(x, other.x))
+        let overlapHeight = max(0, min(maxY, other.maxY) - max(y, other.y))
+        return overlapWidth * overlapHeight
+    }
+
+    /// Intersection over union, used to match detections between frames.
+    public func iou(with other: BoundingBox) -> Double {
+        let intersection = intersectionArea(with: other)
+        let union = area + other.area - intersection
+        return union > 0 ? intersection / union : 0
     }
 }
 
 // MARK: - Camera
 
-public struct Camera: Identifiable, Codable, Sendable, Hashable, FetchableRecord, PersistableRecord {
-    public static let databaseTableName = "camera"
-
+public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var id: String
     public var name: String
     public var model: String
@@ -125,21 +142,17 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable, FetchableRecord
 
 // MARK: - Event
 
-public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable, FetchableRecord, PersistableRecord {
-    public static let databaseTableName = "event"
-
+public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
     public var id: String
     public var title: String
-    /// "Person" or "Vehicle" — drives the badge colour.
-    public var objectLabel: String
-    public var isVehicle: Bool
+    public var objectClass: ObjectClass
+    public var confidence: Double
     public var cameraName: String
     public var scene: SceneKind
     public var boxes: [BoundingBox]
     public var timeLabel: String
     public var metaText: String
     public var durationLabel: String
-    public var confidenceText: String
     public var zone: String
     public var reviewed: Bool
     public var summary: String
@@ -148,15 +161,14 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable, Fetchab
     public init(
         id: String,
         title: String,
-        objectLabel: String,
-        isVehicle: Bool = false,
+        objectClass: ObjectClass,
+        confidence: Double,
         cameraName: String,
         scene: SceneKind,
         boxes: [BoundingBox],
         timeLabel: String,
         metaText: String,
         durationLabel: String,
-        confidenceText: String,
         zone: String,
         reviewed: Bool = false,
         summary: String,
@@ -164,42 +176,41 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable, Fetchab
     ) {
         self.id = id
         self.title = title
-        self.objectLabel = objectLabel
-        self.isVehicle = isVehicle
+        self.objectClass = objectClass
+        self.confidence = confidence
         self.cameraName = cameraName
         self.scene = scene
         self.boxes = boxes
         self.timeLabel = timeLabel
         self.metaText = metaText
         self.durationLabel = durationLabel
-        self.confidenceText = confidenceText
         self.zone = zone
         self.reviewed = reviewed
         self.summary = summary
         self.sortOrder = sortOrder
     }
 
-    public var detectionText: String {
-        "\(objectLabel.lowercased()) \(confidenceText)"
-    }
+    public var objectLabel: String { objectClass.title }
+
+    public var confidenceText: String { String(format: "%.2f", confidence) }
+
+    public var detectionText: String { "\(objectClass.identifier) \(confidenceText)" }
 }
 
 // MARK: - Settings
 
 /// Single-row application settings, stored in SQLite. There are no configuration files.
-public struct AppSettings: Codable, Sendable, Hashable, FetchableRecord, PersistableRecord {
-    public static let databaseTableName = "app_settings"
-
+public struct AppSettings: Codable, Sendable, Hashable {
     public var id: Int = 1
 
-    // Detection
+    // Detection (Apple Vision)
     public var confidence: Double = 0.55
     public var minObjectSize: Double = 0.3
     public var detectOnMotionOnly: Bool = true
     public var detectionFPS: Int = 5
-    public var enabledObjects: [ObjectClass] = [.person, .vehicle, .animal, .package, .licensePlate]
-    public var detectorModel: String = "YOLO26n"
-    public var detectorRuntime: String = "Core AI"
+    public var enabledObjects: [ObjectClass] = [.person, .animal]
+    public var detectorModel: String = "Vision"
+    public var detectorRuntime: String = "Vision · Neural Engine"
 
     // Recording & storage
     public var recordingDirectory: String = ""

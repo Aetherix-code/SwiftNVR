@@ -237,14 +237,16 @@ struct DetectionSettingsPanel: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Apple Neural Engine").font(.system(size: 14, weight: .semibold))
-                    Text("Apple M2 · Core AI · 16-core ANE · GPU idle").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
+                    Text("Apple M2 · Apple Vision frameworks · on-device")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text3)
                 }
 
                 Spacer(minLength: 12)
 
                 HStack(spacing: 22) {
-                    StatView(label: "Inference", value: "1.8 ms")
-                    StatView(label: "Throughput", value: "12 / s")
+                    StatView(label: "Classes", value: "\(model.settings.enabledObjects.count) / \(ObjectClass.allCases.count)")
+                    StatView(label: "Rate", value: "\(model.settings.detectionFPS) fps")
                     StatView(label: "Detector", value: model.settings.detectorModel)
                 }
                 .padding(.trailing, 4)
@@ -254,37 +256,27 @@ struct DetectionSettingsPanel: View {
         HStack(alignment: .top, spacing: 12) {
             Card {
                 VStack(alignment: .leading, spacing: 0) {
-                    CardHeader(title: "Model", subtitle: "Runs on the Neural Engine, stays in memory") {
-                        Button {} label: { Text("Change…") }.buttonStyle(ChromeButtonStyle(small: true))
+                    CardHeader(title: "Model", subtitle: "Apple's built-in Vision models — no downloads, no third-party weights") {
+                        Button {} label: { Text("Details…") }.buttonStyle(ChromeButtonStyle(small: true))
                     }
-                    KeyValueRow(key: "Detector", value: "YOLO26n · NMS-free")
-                    KeyValueRow(key: "Precision", value: "FP16 · 640 px")
+                    KeyValueRow(key: "Detector", value: "Person · Animal · Face · Text")
+                    KeyValueRow(key: "Framework", value: "Vision (Apple SDK)")
                     KeyValueRow(key: "Runtime", value: model.settings.detectorRuntime)
 
-                    HStack(alignment: .top, spacing: 10) {
+                    HStack(alignment: .center, spacing: 10) {
                         Text("Objects")
                             .font(.system(size: 12.5))
                             .foregroundStyle(Theme.text2)
-                            .padding(.top, 6)
                         Spacer(minLength: 4)
-                        VStack(alignment: .trailing, spacing: 6) {
-                            HStack(spacing: 6) {
-                                ForEach([ObjectClass.person, .vehicle, .animal, .package], id: \.self) { object in
-                                    ChipButton(title: object.title, isOn: model.settings.isObjectEnabled(object)) {
-                                        model.toggleObject(object)
-                                    }
-                                }
-                            }
-                            HStack(spacing: 6) {
-                                ForEach([ObjectClass.licensePlate, .face], id: \.self) { object in
-                                    ChipButton(title: object.title, isOn: model.settings.isObjectEnabled(object)) {
-                                        model.toggleObject(object)
-                                    }
+                        HStack(spacing: 6) {
+                            ForEach(ObjectClass.allCases, id: \.self) { object in
+                                ChipButton(title: object.title, isOn: model.settings.isObjectEnabled(object)) {
+                                    model.toggleObject(object)
                                 }
                             }
                         }
                     }
-                    .padding(.top, 8)
+                    .padding(.top, 10)
                 }
             }
 

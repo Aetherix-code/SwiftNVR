@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TimelineSegment: Identifiable {
-    enum Kind { case person, vehicle, motion }
+    enum Kind { case person, animal, face, text, motion }
     let id = UUID()
     let start: Double  // minutes from midnight
     let end: Double
@@ -14,25 +14,28 @@ struct TimelineData {
     var playheadLabel: String?
 }
 
+/// Placeholder timeline content for M0/M1; real segment index comes with the recorder.
 enum TimelineFixtures {
     static func m(_ hour: Double, _ minute: Double) -> Double { hour * 60 + minute }
 
     static func main() -> TimelineData {
-        var segments: [TimelineSegment] = []
-        let people: [(Double, Double)] = [
-            (m(7, 15), m(7, 17)), (m(12, 20), m(12, 21)), (m(15, 44), m(15, 46)), (m(17, 20), m(17, 22)),
-            (m(18, 38), m(18, 43)), (m(18, 42), m(18, 49)), (m(19, 10), m(19, 12)), (m(21, 30), m(21, 33)),
-        ]
-        let vehicles: [(Double, Double)] = [(m(9, 5), m(9, 7)), (m(13, 10), m(13, 12)), (m(17, 20), m(17, 23))]
-        let motion: [(Double, Double)] = [
-            (m(2, 10), m(2, 14)), (m(6, 40), m(6, 42)), (m(7, 15), m(7, 17)), (m(9, 5), m(9, 7)),
-            (m(12, 20), m(12, 21)), (m(13, 10), m(13, 12)), (m(15, 44), m(15, 46)), (m(17, 20), m(17, 23)),
-            (m(18, 5), m(18, 7)), (m(18, 38), m(18, 49)), (m(19, 10), m(19, 12)), (m(21, 30), m(21, 33)),
-        ]
-        for (start, end) in people { segments.append(TimelineSegment(start: start, end: end, kind: .person)) }
-        for (start, end) in vehicles { segments.append(TimelineSegment(start: start, end: end, kind: .vehicle)) }
-        for (start, end) in motion { segments.append(TimelineSegment(start: start, end: end, kind: .motion)) }
-        return TimelineData(segments: segments, playhead: m(18, 42.1), playheadLabel: "18:42")
+        make(
+            people: [
+                (m(7, 15), m(7, 17)), (m(12, 20), m(12, 21)), (m(15, 44), m(15, 46)), (m(17, 20), m(17, 22)),
+                (m(18, 38), m(18, 43)), (m(18, 42), m(18, 49)), (m(19, 10), m(19, 12)), (m(21, 30), m(21, 33)),
+            ],
+            animals: [(m(11, 40), m(11, 42)), (m(17, 52), m(17, 54))],
+            faces: [(m(9, 5), m(9, 7)), (m(13, 10), m(13, 12)), (m(17, 20), m(17, 23))],
+            text: [(m(16, 5), m(16, 6))],
+            motion: [
+                (m(2, 10), m(2, 14)), (m(6, 40), m(6, 42)), (m(7, 15), m(7, 17)), (m(9, 5), m(9, 7)),
+                (m(11, 40), m(11, 42)), (m(12, 20), m(12, 21)), (m(13, 10), m(13, 12)), (m(15, 44), m(15, 46)),
+                (m(16, 5), m(16, 6)), (m(17, 20), m(17, 23)), (m(17, 52), m(17, 54)), (m(18, 5), m(18, 7)),
+                (m(18, 38), m(18, 49)), (m(19, 10), m(19, 12)), (m(21, 30), m(21, 33)),
+            ],
+            playhead: m(18, 42.1),
+            playheadLabel: "18:42"
+        )
     }
 
     static func history(for cameraIndex: Int) -> TimelineData {
@@ -46,35 +49,45 @@ enum TimelineFixtures {
         case 1:
             return make(
                 people: [(m(7, 50), m(7, 52)), (m(12, 5), m(12, 7)), (m(17, 20), m(17, 22)), (m(18, 38), m(18, 43))],
-                vehicles: [(m(9, 5), m(9, 7)), (m(13, 10), m(13, 12)), (m(17, 20), m(17, 23))],
-                motion: [(m(7, 50), m(7, 52)), (m(9, 5), m(9, 7)), (m(12, 5), m(12, 7)), (m(13, 10), m(13, 12)), (m(17, 20), m(17, 23)), (m(18, 38), m(18, 43))],
+                animals: [],
+                faces: [(m(9, 5), m(9, 7)), (m(13, 10), m(13, 12))],
+                text: [],
+                motion: [(m(7, 50), m(7, 52)), (m(9, 5), m(9, 7)), (m(12, 5), m(12, 7)), (m(13, 10), m(13, 12)), (m(17, 20), m(17, 22)), (m(18, 38), m(18, 43))],
                 playhead: playhead
             )
         case 2:
             return make(
-                people: [(m(17, 52), m(17, 54))],
-                vehicles: [],
+                people: [],
+                animals: [(m(17, 52), m(17, 54))],
+                faces: [],
+                text: [],
                 motion: [(m(3, 20), m(3, 23)), (m(11, 12), m(11, 14)), (m(17, 52), m(17, 54))],
                 playhead: playhead
             )
         case 3:
             return make(
-                people: [(m(16, 5), m(16, 6))],
-                vehicles: [],
+                people: [],
+                animals: [],
+                faces: [],
+                text: [(m(16, 5), m(16, 6))],
                 motion: [(m(8, 30), m(8, 32)), (m(16, 5), m(16, 6))],
                 playhead: playhead
             )
         case 4:
             return make(
-                people: [],
-                vehicles: [(m(15, 44), m(15, 46))],
+                people: [(m(15, 44), m(15, 46))],
+                animals: [],
+                faces: [],
+                text: [],
                 motion: [(m(15, 44), m(15, 46))],
                 playhead: playhead
             )
         default:
             return make(
                 people: [],
-                vehicles: [],
+                animals: [],
+                faces: [],
+                text: [],
                 motion: [(m(7, 5), m(7, 8)), (m(18, 0), m(18, 3)), (m(18, 41), m(18, 42))],
                 playhead: playhead
             )
@@ -83,15 +96,20 @@ enum TimelineFixtures {
 
     private static func make(
         people: [(Double, Double)],
-        vehicles: [(Double, Double)],
+        animals: [(Double, Double)],
+        faces: [(Double, Double)],
+        text: [(Double, Double)],
         motion: [(Double, Double)],
-        playhead: Double?
+        playhead: Double?,
+        playheadLabel: String? = nil
     ) -> TimelineData {
         var segments: [TimelineSegment] = []
         for (start, end) in people { segments.append(TimelineSegment(start: start, end: end, kind: .person)) }
-        for (start, end) in vehicles { segments.append(TimelineSegment(start: start, end: end, kind: .vehicle)) }
+        for (start, end) in animals { segments.append(TimelineSegment(start: start, end: end, kind: .animal)) }
+        for (start, end) in faces { segments.append(TimelineSegment(start: start, end: end, kind: .face)) }
+        for (start, end) in text { segments.append(TimelineSegment(start: start, end: end, kind: .text)) }
         for (start, end) in motion { segments.append(TimelineSegment(start: start, end: end, kind: .motion)) }
-        return TimelineData(segments: segments, playhead: playhead, playheadLabel: nil)
+        return TimelineData(segments: segments, playhead: playhead, playheadLabel: playheadLabel)
     }
 }
 
@@ -143,7 +161,9 @@ struct TimelineTrackView: View {
         let color: Color
         switch segment.kind {
         case .person: color = Theme.amber
-        case .vehicle: color = Theme.blue
+        case .animal: color = Theme.green
+        case .face: color = Theme.purple
+        case .text: color = Theme.blue
         case .motion: color = Color(hex: 0xA0B4D2).opacity(0.42)
         }
         return RoundedRectangle(cornerRadius: segment.kind == .motion ? 2 : 3).fill(color)

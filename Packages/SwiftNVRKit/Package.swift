@@ -1,19 +1,20 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
+// SwiftNVRKit has no third-party dependencies: only Apple frameworks and the
+// system SQLite library that ships with macOS.
 let package = Package(
     name: "SwiftNVRKit",
     platforms: [.macOS("27.0")],
     products: [
         .library(name: "SwiftNVRKit", targets: ["SwiftNVRKit"]),
     ],
-    dependencies: [
-        .package(url: "https://github.com/groue/GRDB.swift.git", from: "7.12.1"),
-    ],
     targets: [
         .target(
             name: "SwiftNVRKit",
-            dependencies: [.product(name: "GRDB", package: "GRDB.swift")]
+            linkerSettings: [
+                .linkedLibrary("sqlite3"),
+            ]
         ),
         .testTarget(
             name: "SwiftNVRKitTests",

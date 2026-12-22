@@ -12,13 +12,17 @@ struct AppDatabaseTests {
         #expect(cameras.count == 6)
         #expect(cameras.first?.name == "Front Porch")
         #expect(cameras.last?.name == "Living Room")
-        #expect(cameras[1].boxes.count == 2)
+        #expect(cameras[1].boxes.map(\.label) == ["person 0.88"])
+        #expect(cameras[2].boxes.map(\.label) == ["animal 0.91"])
 
         let events = try db.fetchEvents()
         #expect(events.count == 7)
         #expect(events.first?.title == "Person at Front Porch")
-        #expect(events.first?.boxes.first?.confidenceText == "0.94")
+        #expect(events.first?.objectClass == .person)
+        #expect(events.first?.confidenceText == "0.94")
+        #expect(events.first?.boxes.first?.label == "person 0.94")
         #expect(events.filter { !$0.reviewed }.count == 4)
+        #expect(Set(events.map(\.objectClass)) == Set(ObjectClass.allCases))
 
         let settings = try db.settings()
         #expect(settings.detectionFPS == 5)
@@ -73,12 +77,26 @@ struct AppDatabaseTests {
     func settingsRoundTrip() throws {
         let db = try AppDatabase(inMemory: true)
         var settings = try db.settings()
+        #expect(!settings.isObjectEnabled(.face))
         settings.toggleObject(.face)
         settings.confidence = 0.7
         try db.saveSettings(settings)
 
         let reloaded = try db.settings()
         #expect(reloaded.isObjectEnabled(.face))
+        #expect(reloaded.isObjectEnabled(.person))
+        #expect(!reloaded.isObjectEnabled(.text))
         #expect(reloaded.confidence == 0.7)
+    }
+
+    @Test("bounding boxes compute IoU for tracking")
+    func boundingBoxIoU() {
+        let first = BoundingBox(x: 0.1, y: 0.1, width: 0.2, height: 0.2, label: "person 0.9")
+        let shifted = BoundingBox(x: 0.12, y: 0.1, width: 0.2, height: 0.2, label: "person 0.8")
+        let far = BoundingBox(x: 0.6, y: 0.6, width: 0.2, height: 0.2, label: "person 0.7")
+
+        #expect(abs(first.iou(with: first) - 1.0) < 0.0001)
+        #expect(first.iou(with: shifted) > 0.8)
+        #expect(first.iou(with: far) == 0)
     }
 }

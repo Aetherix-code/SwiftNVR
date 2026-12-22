@@ -1,0 +1,182 @@
+import CoreGraphics
+import CoreVideo
+import Foundation
+import Vision
+
+/// One object found in a frame, normalized to the frame with a top-left origin.
+public struct Detection: Sendable, Hashable, Codable {
+    public let objectClass: ObjectClass
+    public let confidence: Double
+    public let boundingBox: CGRect
+    /// Recognized text for `.text` detections; `nil` otherwise.
+    public let text: String?
+
+    public init(objectClass: ObjectClass, confidence: Double, boundingBox: CGRect, text: String? = nil) {
+        self.objectClass = objectClass
+        self.confidence = confidence
+        self.boundingBox = boundingBox
+        self.text = text
+    }
+
+    public var confidenceText: String { String(format: "%.2f", confidence) }
+
+    public var label: String { "\(objectClass.identifier) \(confidenceText)" }
+
+    public func asBoundingBox() -> BoundingBox {
+        BoundingBox(
+            x: Double(boundingBox.minX),
+            y: Double(boundingBox.minY),
+            width: Double(boundingBox.width),
+            height: Double(boundingBox.height),
+            label: label
+        )
+    }
+}
+
+/// Apple-native object detection built entirely on the Vision framework's on-device models:
+///
+/// - Person  → `DetectHumanRectanglesRequest`
+/// - Animal  → `RecognizeAnimalsRequest` (cats, dogs)
+/// - Face    → `DetectFaceRectanglesRequest`
+/// - Text    → `RecognizeTextRequest`
+///
+/// Only the enabled classes run. Results are converted to top-left normalized coordinates,
+/// filtered by confidence and minimum area, and sorted by confidence.
+public struct VisionDetector: Sendable {
+    public var enabledClasses: Set<ObjectClass>
+    public var minimumConfidence: Float
+    /// Minimum box area as a percentage of the frame (e.g. `0.3` = 0.3%).
+    public var minimumAreaPercent: Double
+
+    public init(
+        enabledClasses: Set<ObjectClass> = Set(ObjectClass.allCases),
+        minimumConfidence: Float = 0.5,
+        minimumAreaPercent: Double = 0
+    ) {
+        self.enabledClasses = enabledClasses
+        self.minimumConfidence = minimumConfidence
+        self.minimumAreaPercent = minimumAreaPercent
+    }
+
+    public init(settings: AppSettings) {
+        self.init(
+            enabledClasses: Set(settings.enabledObjects),
+            minimumConfidence: Float(settings.confidence),
+            minimumAreaPercent: settings.minObjectSize
+        )
+    }
+
+    // MARK: - Detection
+
+    public func detect(in image: CGImage, orientation: CGImagePropertyOrientation = .up) async throws -> [Detection] {
+        var detections: [Detection] = []
+
+        if enabledClasses.contains(.person) {
+            let observations = try await DetectHumanRectanglesRequest().perform(on: image, orientation: orientation)
+            detections += observations.map {
+                makeDetection(.person, confidence: Double($0.confidence), from: $0.boundingBox)
+            }
+        }
+
+        if enabledClasses.contains(.animal) {
+            let observations = try await RecognizeAnimalsRequest().perform(on: image, orientation: orientation)
+            detections += observations.compactMap { observation in
+                guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
+                // Vision documents the observation confidence and the label distribution
+                // as independent signals; multiply them for a single score.
+                let confidence = Double(observation.confidence) * Double(label.confidence)
+                return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
+            }
+        }
+
+        if enabledClasses.contains(.face) {
+            let observations = try await DetectFaceRectanglesRequest().perform(on: image, orientation: orientation)
+            detections += observations.map {
+                makeDetection(.face, confidence: Double($0.confidence), from: $0.boundingBox)
+            }
+        }
+
+        if enabledClasses.contains(.text) {
+            let observations = try await RecognizeTextRequest().perform(on: image, orientation: orientation)
+            detections += observations.compactMap { observation in
+                let transcript = observation.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !transcript.isEmpty else { return nil }
+                return makeDetection(.text, confidence: Double(observation.confidence), from: observation.boundingBox, text: transcript)
+            }
+        }
+
+        return postprocess(detections)
+    }
+
+    public func detect(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation = .up) async throws -> [Detection] {
+        var detections: [Detection] = []
+
+        if enabledClasses.contains(.person) {
+            let observations = try await DetectHumanRectanglesRequest().perform(on: pixelBuffer, orientation: orientation)
+            detections += observations.map {
+                makeDetection(.person, confidence: Double($0.confidence), from: $0.boundingBox)
+            }
+        }
+
+        if enabledClasses.contains(.animal) {
+            let observations = try await RecognizeAnimalsRequest().perform(on: pixelBuffer, orientation: orientation)
+            detections += observations.compactMap { observation in
+                guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
+                let confidence = Double(observation.confidence) * Double(label.confidence)
+                return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
+            }
+        }
+
+        if enabledClasses.contains(.face) {
+            let observations = try await DetectFaceRectanglesRequest().perform(on: pixelBuffer, orientation: orientation)
+            detections += observations.map {
+                makeDetection(.face, confidence: Double($0.confidence), from: $0.boundingBox)
+            }
+        }
+
+        if enabledClasses.contains(.text) {
+            let observations = try await RecognizeTextRequest().perform(on: pixelBuffer, orientation: orientation)
+            detections += observations.compactMap { observation in
+                let transcript = observation.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !transcript.isEmpty else { return nil }
+                return makeDetection(.text, confidence: Double(observation.confidence), from: observation.boundingBox, text: transcript)
+            }
+        }
+
+        return postprocess(detections)
+    }
+
+    // MARK: - Geometry & filtering
+
+    private func makeDetection(
+        _ objectClass: ObjectClass,
+        confidence: Double,
+        from normalized: NormalizedRect,
+        text: String? = nil
+    ) -> Detection {
+        Detection(
+            objectClass: objectClass,
+            confidence: confidence,
+            boundingBox: Self.topLeftNormalizedRect(from: normalized),
+            text: text
+        )
+    }
+
+    /// Vision uses a bottom-left normalized origin; views and `BoundingBox` use top-left.
+    static func topLeftNormalizedRect(from normalized: NormalizedRect) -> CGRect {
+        let rect = normalized.cgRect
+        let x = min(max(rect.minX, 0), 1)
+        let y = min(max(1 - rect.maxY, 0), 1)
+        let width = min(max(rect.width, 0), 1 - x)
+        let height = min(max(rect.height, 0), 1 - y)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    private func postprocess(_ detections: [Detection]) -> [Detection] {
+        detections
+            .filter { $0.confidence >= Double(minimumConfidence) }
+            .filter { $0.boundingBox.width > 0 && $0.boundingBox.height > 0 }
+            .filter { Double($0.boundingBox.width * $0.boundingBox.height) * 100 >= minimumAreaPercent }
+            .sorted { $0.confidence > $1.confidence }
+    }
+}

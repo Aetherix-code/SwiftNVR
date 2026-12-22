@@ -4,7 +4,7 @@ import SwiftNVRKit
 struct InboxScreen: View {
     @Environment(AppModel.self) private var model
 
-    private let filters = ["All", "People", "Vehicles", "Animals", "Packages"]
+    private let filters = ["All", "People", "Animals", "Faces", "Text"]
 
     var body: some View {
         VStack(spacing: 0) {
