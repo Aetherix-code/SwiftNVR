@@ -1,0 +1,230 @@
+import CoreMedia
+import CoreVideo
+import Foundation
+import VideoToolbox
+
+/// Decodes H.264 access units to `CVPixelBuffer`s using VideoToolbox (hardware decode when available).
+///
+/// Parameter sets (SPS/PPS) are picked up automatically from the SDP or from in-band NAL units.
+/// Input access units contain NAL units without length prefixes; the decoder adds AVCC length
+/// prefixes and wraps them in a `CMSampleBuffer`.
+public final class H264Decoder: @unchecked Sendable {
+    private let lock = NSLock()
+
+    private var sps: Data?
+    private var pps: Data?
+    private var formatDescription: CMVideoFormatDescription?
+    private var session: VTDecompressionSession?
+    private var lastParameterSetsKey = ""
+
+    public init() {}
+
+    deinit {
+        if let session {
+            VTDecompressionSessionInvalidate(session)
+        }
+    }
+
+    /// Width and height of the configured stream, if known.
+    public var dimensions: (width: Int32, height: Int32)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let formatDescription else { return nil }
+        let size = CMVideoFormatDescriptionGetDimensions(formatDescription)
+        return (size.width, size.height)
+    }
+
+    /// Feeds one access unit. Returns any frames produced by this unit.
+    /// Access units that only carry SPS/PPS configure the decoder and return no frames.
+    public func decode(accessUnit: [Data]) throws -> [CVPixelBuffer] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        var videoNals: [Data] = []
+        var parameterSetsChanged = false
+
+        for nal in accessUnit where !nal.isEmpty {
+            let type = nal[nal.startIndex] & 0x1F
+            switch type {
+            case 7: // SPS
+                if sps != nal { sps = nal; parameterSetsChanged = true }
+            case 8: // PPS
+                if pps != nal { pps = nal; parameterSetsChanged = true }
+            case 9: // Access unit delimiter
+                continue
+            default:
+                videoNals.append(nal)
+            }
+        }
+
+        if parameterSetsChanged {
+            try rebuildSessionIfPossible()
+        }
+
+        guard !videoNals.isEmpty else { return [] }
+        guard let formatDescription, let session else { return [] }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 30),
+            presentationTimeStamp: CMTime(value: 1, timescale: 30),
+            decodeTimeStamp: .invalid
+        )
+        let sampleBuffer = try Self.makeSampleBuffer(
+            nalUnits: videoNals,
+            formatDescription: formatDescription,
+            timing: &timing
+        )
+
+        let box = OutputBox()
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sampleBuffer, flags: [], infoFlagsOut: nil) { status, _, imageBuffer, _, _ in
+            if status == noErr, let imageBuffer {
+                box.append(imageBuffer)
+            }
+        }
+        guard status == noErr else {
+            throw CaptureError.decoder("VTDecompressionSessionDecodeFrame failed (\(status))")
+        }
+        return box.frames
+    }
+
+    /// Resets decoder state (e.g. after a stream discontinuity).
+    public func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let session { VTDecompressionSessionInvalidate(session) }
+        session = nil
+        formatDescription = nil
+        lastParameterSetsKey = ""
+    }
+
+    // MARK: - Setup
+
+    private func rebuildSessionIfPossible() throws {
+        guard let sps, let pps else { return }
+        let key = sps.base64EncodedString() + "|" + pps.base64EncodedString()
+        guard key != lastParameterSetsKey else { return }
+
+        var format: CMVideoFormatDescription?
+        let status: OSStatus = sps.withUnsafeBytes { spsRaw in
+            pps.withUnsafeBytes { ppsRaw in
+                guard let spsBase = spsRaw.bindMemory(to: UInt8.self).baseAddress,
+                      let ppsBase = ppsRaw.bindMemory(to: UInt8.self).baseAddress else {
+                    return -1
+                }
+                let pointers: [UnsafePointer<UInt8>] = [spsBase, ppsBase]
+                let sizes: [Int] = [sps.count, pps.count]
+                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    allocator: kCFAllocatorDefault,
+                    parameterSetCount: 2,
+                    parameterSetPointers: pointers,
+                    parameterSetSizes: sizes,
+                    nalUnitHeaderLength: 4,
+                    formatDescriptionOut: &format
+                )
+            }
+        }
+        guard status == noErr, let format else {
+            throw CaptureError.decoder("Could not create a format description from SPS/PPS (\(status))")
+        }
+
+        let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey: Int(dimensions.width),
+            kCVPixelBufferHeightKey: Int(dimensions.height),
+        ]
+
+        var newSession: VTDecompressionSession?
+        let sessionStatus = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: format,
+            decoderSpecification: nil,
+            imageBufferAttributes: attributes as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &newSession
+        )
+        guard sessionStatus == noErr, let newSession else {
+            throw CaptureError.decoder("VTDecompressionSessionCreate failed (\(sessionStatus))")
+        }
+
+        if let oldSession = session {
+            VTDecompressionSessionInvalidate(oldSession)
+        }
+        formatDescription = format
+        session = newSession
+        lastParameterSetsKey = key
+    }
+
+    private static func makeSampleBuffer(
+        nalUnits: [Data],
+        formatDescription: CMVideoFormatDescription,
+        timing: inout CMSampleTimingInfo
+    ) throws -> CMSampleBuffer {
+        var avcc = Data()
+        for nal in nalUnits {
+            var length = UInt32(nal.count).bigEndian
+            withUnsafeBytes(of: &length) { avcc.append(contentsOf: $0) }
+            avcc.append(nal)
+        }
+
+        var blockBuffer: CMBlockBuffer?
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: avcc.count,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: avcc.count,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &blockBuffer
+        )
+        guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else {
+            throw CaptureError.decoder("CMBlockBufferCreateWithMemoryBlock failed (\(blockStatus))")
+        }
+
+        let copyStatus: OSStatus = avcc.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: avcc.count)
+        }
+        guard copyStatus == kCMBlockBufferNoErr else {
+            throw CaptureError.decoder("CMBlockBufferReplaceDataBytes failed (\(copyStatus))")
+        }
+
+        var sampleSize = avcc.count
+        var sampleBuffer: CMSampleBuffer?
+        let sampleStatus = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
+            formatDescription: formatDescription,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard sampleStatus == noErr, let sampleBuffer else {
+            throw CaptureError.decoder("CMSampleBufferCreateReady failed (\(sampleStatus))")
+        }
+        return sampleBuffer
+    }
+}
+
+/// Thread-safe collector for frames handed back by the VideoToolbox output handler.
+private final class OutputBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [CVPixelBuffer] = []
+
+    func append(_ buffer: CVPixelBuffer) {
+        lock.lock()
+        storage.append(buffer)
+        lock.unlock()
+    }
+
+    var frames: [CVPixelBuffer] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}

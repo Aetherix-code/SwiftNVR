@@ -1,0 +1,251 @@
+import Foundation
+import Network
+
+/// Minimal RTSP client for H.264 cameras over TCP-interleaved RTP.
+/// Uses Network.framework directly — no ffmpeg, go2rtc or other helpers.
+///
+/// Typical use:
+/// ```swift
+/// let client = RTSPClient(url: try RTSPURL("rtsp://user:pass@192.168.1.42/stream"))
+/// let info = try await client.start()
+/// while let packet = try await client.nextPacket() { ... }
+/// ```
+public final class RTSPClient: @unchecked Sendable {
+    public let url: RTSPURL
+
+    private let connection: NWConnection
+    private let queue = DispatchQueue(label: "app.swiftnvr.rtsp")
+    private var buffer = Data()
+    private var queuedRTP: [Data] = []
+    private var cseq = 0
+    private var sessionID: String?
+    private var isConnected = false
+
+    public init(url: RTSPURL) {
+        self.url = url
+        let host = NWEndpoint.Host(url.host)
+        let port = NWEndpoint.Port(rawValue: UInt16(url.port)) ?? 554
+        self.connection = NWConnection(host: host, port: port, using: .tcp)
+    }
+
+    deinit {
+        connection.cancel()
+    }
+
+    public func stop() {
+        connection.cancel()
+        isConnected = false
+    }
+
+    // MARK: - Handshake
+
+    /// Connects and performs OPTIONS → DESCRIBE → SETUP → PLAY. Returns the video track details.
+    public func start() async throws -> RTSPStreamInfo {
+        try await connect()
+
+        let options = try await request("OPTIONS")
+        guard options.statusCode == 200 else { throw CaptureError.rtspError(method: "OPTIONS", status: options.statusCode) }
+
+        let describe = try await request("DESCRIBE", headers: ["Accept": "application/sdp"])
+        guard describe.statusCode == 200 else { throw CaptureError.rtspError(method: "DESCRIBE", status: describe.statusCode) }
+        guard let info = SDPParser.parse(String(decoding: describe.body, as: UTF8.self)) else {
+            throw CaptureError.unsupportedStream("The camera's SDP has no H.264 video track.")
+        }
+
+        let setup = try await request("SETUP", url: setupURL(for: info), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"])
+        guard setup.statusCode == 200 else { throw CaptureError.rtspError(method: "SETUP", status: setup.statusCode) }
+        if let header = setup.headers["session"] {
+            sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+
+        let play = try await request("PLAY", headers: ["Range": "npt=0.000-"])
+        guard play.statusCode == 200 else { throw CaptureError.rtspError(method: "PLAY", status: play.statusCode) }
+        return info
+    }
+
+    private func setupURL(for info: RTSPStreamInfo) -> String {
+        let base = url.baseURL
+        guard let control = info.control, !control.isEmpty else { return base }
+        if control.lowercased().hasPrefix("rtsp://") || control.lowercased().hasPrefix("rtsps://") { return control }
+        return base.hasSuffix("/") ? base + control : base + "/" + control
+    }
+
+    // MARK: - Streaming
+
+    /// Returns the next RTP packet (interleaved channel 0), or `nil` when the connection closes.
+    public func nextPacket() async throws -> Data? {
+        while true {
+            if !queuedRTP.isEmpty {
+                return queuedRTP.removeFirst()
+            }
+            if let frame = parseInterleaved() {
+                if frame.channel == 0 { return frame.payload }
+                continue
+            }
+            if buffer.first == 0x24 {
+                // An interleaved frame header arrived in pieces.
+                guard let chunk = try await receiveOnce() else { return nil }
+                buffer.append(chunk)
+                continue
+            }
+            if buffer.starts(with: Data("RTSP/".utf8)) {
+                // A server message (e.g. keep-alive response) — consume it when complete.
+                if let range = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                    let headText = String(decoding: buffer[buffer.startIndex..<range.lowerBound], as: UTF8.self)
+                    let (_, headers) = RTSPMessage.parseHead(headText)
+                    let contentLength = Int(headers["content-length"] ?? "") ?? 0
+                    let total = (range.upperBound - buffer.startIndex) + contentLength
+                    if buffer.count >= total {
+                        buffer.removeFirst(total)
+                        continue
+                    }
+                }
+                guard let chunk = try await receiveOnce() else { return nil }
+                buffer.append(chunk)
+                continue
+            }
+            guard let chunk = try await receiveOnce() else { return nil }
+            if chunk.isEmpty { continue }
+            buffer.append(chunk)
+        }
+    }
+
+    // MARK: - Connection plumbing
+
+    private func connect() async throws {
+        if isConnected { return }
+        let once = OnceContinuation()
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                once.resume()
+            case .failed(let error):
+                once.resume(throwing: error)
+            case .waiting(let error):
+                once.resume(throwing: error)
+            case .cancelled:
+                once.resume(throwing: CaptureError.connectionClosed)
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+        try await once.wait()
+        isConnected = true
+        // Keep the handler so a later failure is visible through receive errors; no continuation left.
+    }
+
+    private func send(_ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, completion: .contentProcessed { error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else {
+                    continuation.resume()
+                }
+            })
+        }
+    }
+
+    private func receiveOnce() async throws -> Data? {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let data, !data.isEmpty {
+                    continuation.resume(returning: data)
+                } else if isComplete {
+                    continuation.resume(returning: nil)
+                } else {
+                    continuation.resume(returning: Data())
+                }
+            }
+        }
+    }
+
+    private func request(_ method: String, url requestURL: String? = nil, headers: [String: String] = [:]) async throws -> RTSPResponse {
+        cseq += 1
+        var merged = headers
+        if let sessionID {
+            merged["Session"] = sessionID
+        }
+        let message = RTSPMessage.request(
+            method: method,
+            url: requestURL ?? url.baseURL,
+            cseq: cseq,
+            headers: merged,
+            authorization: url.authorization
+        )
+        try await send(message)
+        return try await readResponse()
+    }
+
+    private func readResponse() async throws -> RTSPResponse {
+        while true {
+            if let frame = parseInterleaved() {
+                if frame.channel == 0 { queuedRTP.append(frame.payload) }
+                continue
+            }
+            if let range = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                let headText = String(decoding: buffer[buffer.startIndex..<range.lowerBound], as: UTF8.self)
+                let (statusCode, headers) = RTSPMessage.parseHead(headText)
+                let contentLength = Int(headers["content-length"] ?? "") ?? 0
+                let total = (range.upperBound - buffer.startIndex) + contentLength
+                if buffer.count < total {
+                    guard let chunk = try await receiveOnce() else { throw CaptureError.connectionClosed }
+                    buffer.append(chunk)
+                    continue
+                }
+                let bodyStart = range.upperBound - buffer.startIndex
+                let body = Data(buffer[(buffer.startIndex + bodyStart)..<(buffer.startIndex + total)])
+                buffer.removeFirst(total)
+                return RTSPResponse(statusCode: statusCode, headers: headers, body: body)
+            }
+            guard let chunk = try await receiveOnce() else { throw CaptureError.connectionClosed }
+            buffer.append(chunk)
+        }
+    }
+
+    /// Removes and returns one complete `$<channel><length><payload>` frame, if buffered.
+    private func parseInterleaved() -> (channel: Int, payload: Data)? {
+        guard buffer.count >= 4 else { return nil }
+        let start = buffer.startIndex
+        guard buffer[start] == 0x24 else { return nil }
+        let channel = Int(buffer[start + 1])
+        let length = Int(buffer[start + 2]) << 8 | Int(buffer[start + 3])
+        guard buffer.count >= 4 + length else { return nil }
+        let payload = Data(buffer[(start + 4)..<(start + 4 + length)])
+        buffer.removeFirst(4 + length)
+        return (channel, payload)
+    }
+}
+
+/// Resumes a continuation at most once, ignoring later connection state changes.
+private final class OnceContinuation: @unchecked Sendable {
+    private var continuation: CheckedContinuation<Void, Error>?
+    private let lock = NSLock()
+
+    func resume() {
+        lock.lock()
+        let current = continuation
+        continuation = nil
+        lock.unlock()
+        current?.resume()
+    }
+
+    func resume(throwing error: Error) {
+        lock.lock()
+        let current = continuation
+        continuation = nil
+        lock.unlock()
+        current?.resume(throwing: error)
+    }
+
+    func wait() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            lock.lock()
+            self.continuation = continuation
+            lock.unlock()
+        }
+    }
+}

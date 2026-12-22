@@ -6,9 +6,10 @@ SwiftNVR turns an Apple-silicon Mac into an always-on home recording appliance: 
 is the whole product, all AI runs on-device through Apple's own frameworks, and there are no
 configuration files.
 
-> Status: **M1 in progress** — Apple-native foundation in place. The app shell, store and screens
-> run against fixtures; real detection through Apple Vision is implemented and tested. The Swift
-> RTSP → VideoToolbox capture path is next.
+> Status: **M1 in progress** — the Apple-native core is in place. The app shell, store and screens
+> run against fixtures; the Swift RTSP → VideoToolbox capture stack and Apple Vision detection are
+> implemented and tested. Wiring a live camera pipeline, tracker and real events into the app is
+> next.
 
 ## Design
 
@@ -29,12 +30,17 @@ configuration files.
 - **Native app** — SwiftUI + AppKit, Swift 6 strict concurrency, macOS 27+, no webview.
 - **`SwiftNVRKit`** — SQLite store (system libsqlite3, WAL, in-code migrations), models for
   cameras, events and settings, zero-config bootstrap and fixture seeding.
+- **Capture stack (Swift, no helpers)** — `RTSPClient` (RTSP over TCP with interleaved RTP,
+  Basic auth, SDP parsing), `H264Depacketizer` (RFC 6184 single NAL / STAP-A / FU-A) and
+  `H264Decoder` (VideoToolbox → BGRA `CVPixelBuffer`, parameter sets from SDP or in-band).
+  Verified end-to-end in tests against an in-process mock RTSP camera streaming a real H.264
+  bitstream produced by VideoToolbox.
 - **Detection** — `VisionDetector` runs Apple's built-in Vision models on images or
   `CVPixelBuffer`s: `DetectHumanRectanglesRequest` (person), `RecognizeAnimalsRequest` (animal),
   `DetectFaceRectanglesRequest` (face) and `RecognizeTextRequest` (text). Enabled classes,
   confidence and minimum object size come from settings; results are normalized to top-left
   coordinates and ranked by confidence. Covered by tests (text OCR on rendered images and pixel
-  buffers).
+  buffers). 16 tests in 3 suites (`swift test`).
 - **Screens** — Live wall, Camera (live view, 24 h timeline, event rail, live-applied toggles),
   Inbox (filters by class, review state, AI summary panel), History, Ask, Settings (Detection,
   Cameras, Recording & Storage, Zones & Masks, Access & Pairing) and the first-run onboarding
