@@ -181,6 +181,7 @@ struct SidebarView: View {
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.text2)
             }
+            .help("Share of total CPU capacity across \(ProcessInfo.processInfo.activeProcessorCount) cores")
             HStack {
                 Text("RAM").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
                 Spacer()
@@ -202,10 +203,16 @@ struct SidebarView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
     }
 
+    /// Process CPU usage normalized to total CPU capacity (100% = all cores busy).
+    private var totalCpuPercent: Double {
+        let cores = Double(max(ProcessInfo.processInfo.activeProcessorCount, 1))
+        return min(cpuPercent / cores, 100)
+    }
+
     private var cpuText: String {
-        cpuPercent < 10
-            ? String(format: "%.1f%%", cpuPercent)
-            : String(format: "%.0f%%", cpuPercent)
+        totalCpuPercent < 10
+            ? String(format: "%.1f%%", totalCpuPercent)
+            : String(format: "%.0f%%", totalCpuPercent)
     }
 
     private var memoryText: String {
