@@ -255,9 +255,10 @@ struct OnboardingScreen: View {
                 } else {
                     ScrollView {
                         VStack(spacing: 4) {
-                            ForEach(discovered) { camera in
+                            ForEach(sortedDiscovered) { camera in
+                                let added = isAlreadyPresent(camera)
                                 HStack(spacing: 8) {
-                                    StatusDot(color: Theme.green)
+                                    StatusDot(color: added ? Theme.text3 : Theme.green)
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(camera.name)
                                             .font(.system(size: 12.5, weight: .semibold))
@@ -268,18 +269,23 @@ struct OnboardingScreen: View {
                                             .lineLimit(1)
                                     }
                                     Spacer(minLength: 8)
-                                    if let brand = camera.suggestedBrandID.flatMap(CameraBrandPreset.preset(id:)) {
+                                    if added {
+                                        Tag(text: "Already added", kind: .calm)
+                                    } else if let brand = camera.suggestedBrandID.flatMap(CameraBrandPreset.preset(id:)) {
                                         Tag(text: brand.name, kind: .blue)
                                     }
-                                    Button("Use") {
+                                    Button(added ? "Added" : "Use") {
                                         applyDiscovered(camera)
                                     }
                                     .buttonStyle(ChromeButtonStyle(small: true))
+                                    .disabled(added)
+                                    .opacity(added ? 0.45 : 1)
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 6)
                                 .background(Theme.fill(0.03), in: RoundedRectangle(cornerRadius: 8))
                                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+                                .opacity(added ? 0.6 : 1)
                             }
                         }
                     }
@@ -291,6 +297,18 @@ struct OnboardingScreen: View {
         .padding(12)
         .background(Theme.fill(0.025), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    /// Cameras already configured in SwiftNVR (matched by host) are listed last and disabled.
+    private var sortedDiscovered: [DiscoveredCamera] {
+        let available = discovered.filter { !isAlreadyPresent($0) }
+        let existing = discovered.filter { isAlreadyPresent($0) }
+        return available + existing
+    }
+
+    private func isAlreadyPresent(_ camera: DiscoveredCamera) -> Bool {
+        let host = camera.host.lowercased()
+        return model.cameras.contains { $0.host.lowercased() == host }
     }
 
     private func discover() {
@@ -307,6 +325,7 @@ struct OnboardingScreen: View {
     }
 
     private func applyDiscovered(_ camera: DiscoveredCamera) {
+        guard !isAlreadyPresent(camera) else { return }
         host = camera.host
         if let suggested = camera.suggestedBrandID, CameraBrandPreset.preset(id: suggested) != nil {
             brandID = suggested
