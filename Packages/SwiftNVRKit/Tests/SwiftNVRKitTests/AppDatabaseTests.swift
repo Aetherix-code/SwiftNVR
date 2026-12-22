@@ -73,7 +73,10 @@ struct AppDatabaseTests {
         camera.name = "Driveway"
         camera.isDetecting = false
         camera.resolution = "640×480"
+        camera.detectionObjectsOverride = [.person, .text]
         camera.detectionConfidenceOverride = 0.45
+        camera.detectionMinObjectSizeOverride = 0.12
+        camera.detectionFPSOverride = 10
         camera.recordingMode = .events
         try db.saveCamera(camera)
 
@@ -81,9 +84,30 @@ struct AppDatabaseTests {
         #expect(reloaded.name == "Driveway")
         #expect(!reloaded.isDetecting)
         #expect(reloaded.resolution == "640×480")
+        #expect(reloaded.detectionObjectsOverride == [.person, .text])
         #expect(reloaded.detectionConfidenceOverride == 0.45)
+        #expect(reloaded.detectionMinObjectSizeOverride == 0.12)
+        #expect(reloaded.detectionFPSOverride == 10)
+        #expect(reloaded.hasCustomDetection)
         #expect(reloaded.recordingMode == .events)
         #expect(reloaded.isLive)
+
+        var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())
+        #expect(resolved.enabledObjects == [.person, .text])
+        #expect(resolved.confidence == 0.45)
+        #expect(resolved.detectionFPS == 10)
+
+        // Clearing overrides returns the camera to the global defaults.
+        camera.detectionObjectsOverride = nil
+        camera.detectionConfidenceOverride = nil
+        camera.detectionMinObjectSizeOverride = nil
+        camera.detectionFPSOverride = nil
+        try db.saveCamera(camera)
+        let cleared = try #require(try db.fetchCameras().first)
+        #expect(!cleared.hasCustomDetection)
+        resolved = cleared.resolvedDetectionOverride(global: AppSettings())
+        #expect(resolved.enabledObjects == [.person, .animal])
+        #expect(resolved.confidence == 0.55)
 
         try db.deleteCamera(id: camera.id)
         #expect(try db.fetchCameras().isEmpty)

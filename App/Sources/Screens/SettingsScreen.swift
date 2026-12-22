@@ -270,8 +270,9 @@ struct DetectionSettingsPanel: View {
                         Spacer(minLength: 8)
                         if !camera.isDetecting {
                             Tag(text: "Detection off", kind: .calm)
-                        } else if let value = camera.detectionConfidenceOverride {
-                            Text("Custom confidence · \(String(format: "%.2f", value))")
+                        } else if camera.hasCustomDetection {
+                            let resolved = camera.resolvedDetectionOverride(global: model.settings)
+                            Text("Custom · \(resolved.enabledObjects.count) classes, \(String(format: "%.2f", resolved.confidence)), \(resolved.detectionFPS) fps")
                                 .font(.system(size: 12, weight: .medium))
                         } else {
                             Tag(text: "Default · \(String(format: "%.2f", model.settings.confidence))", kind: .calm)
@@ -333,8 +334,8 @@ struct CamerasSettingsPanel: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
-                        if camera.detectionConfidenceOverride != nil {
-                            Tag(text: "Custom confidence", kind: .blue)
+                        if camera.hasCustomDetection {
+                            Tag(text: "Custom detection", kind: .blue)
                         }
                         if !camera.isDetecting {
                             Tag(text: "Detection off", kind: .calm)

@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -73,7 +73,10 @@ public final class AppDatabase: @unchecked Sendable {
                         resolution TEXT NOT NULL,
                         isDetecting INTEGER NOT NULL,
                         sortOrder INTEGER NOT NULL,
+                        detectionObjectsOverride TEXT,
                         detectionConfidenceOverride REAL,
+                        detectionMinObjectSizeOverride REAL,
+                        detectionFPSOverride INTEGER,
                         rtspURL TEXT NOT NULL,
                         recordingMode TEXT NOT NULL DEFAULT 'off'
                     );
@@ -149,6 +152,26 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v5") {
+                try connection.transaction {
+                    // Per-camera detection overrides: objects, minimum object size and rate.
+                    let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                    if !cameraColumns.contains("detectionObjectsOverride") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN detectionObjectsOverride TEXT")
+                    }
+                    if !cameraColumns.contains("detectionMinObjectSizeOverride") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN detectionMinObjectSizeOverride REAL")
+                    }
+                    if !cameraColumns.contains("detectionFPSOverride") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN detectionFPSOverride INTEGER")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v5"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -194,10 +217,15 @@ public final class AppDatabase: @unchecked Sendable {
     public func fetchCameras() throws -> [Camera] {
         try withLock {
             try connection.query("""
-                SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder, detectionConfidenceOverride, rtspURL, recordingMode
+                SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
+                       detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
+                       detectionFPSOverride, rtspURL, recordingMode
                 FROM camera ORDER BY sortOrder
                 """) { row in
-                Camera(
+                let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
+                    try decode([ObjectClass].self, from: $0)
+                }
+                return Camera(
                     id: row.string(0),
                     name: row.string(1),
                     model: row.string(2),
@@ -206,9 +234,12 @@ public final class AppDatabase: @unchecked Sendable {
                     resolution: row.string(5),
                     isDetecting: row.bool(6),
                     sortOrder: row.int(7),
-                    detectionConfidenceOverride: row.optionalDouble(8),
-                    rtspURL: row.string(9),
-                    recordingMode: RecordingMode(rawValue: row.string(10)) ?? .off
+                    detectionObjectsOverride: objectsOverride,
+                    detectionConfidenceOverride: row.optionalDouble(9),
+                    detectionMinObjectSizeOverride: row.optionalDouble(10),
+                    detectionFPSOverride: row.optionalInt(11),
+                    rtspURL: row.string(12),
+                    recordingMode: RecordingMode(rawValue: row.string(13)) ?? .off
                 )
             }
         }
@@ -216,13 +247,18 @@ public final class AppDatabase: @unchecked Sendable {
 
     private func insertCamera(_ camera: Camera) throws {
         try connection.run("""
-            INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder, detectionConfidenceOverride, rtspURL, recordingMode)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
+                               detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
+                               detectionFPSOverride, rtspURL, recordingMode)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
-                detectionConfidenceOverride = excluded.detectionConfidenceOverride, rtspURL = excluded.rtspURL,
-                recordingMode = excluded.recordingMode
+                detectionObjectsOverride = excluded.detectionObjectsOverride,
+                detectionConfidenceOverride = excluded.detectionConfidenceOverride,
+                detectionMinObjectSizeOverride = excluded.detectionMinObjectSizeOverride,
+                detectionFPSOverride = excluded.detectionFPSOverride,
+                rtspURL = excluded.rtspURL, recordingMode = excluded.recordingMode
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -232,7 +268,10 @@ public final class AppDatabase: @unchecked Sendable {
                 .text(camera.resolution),
                 .int(camera.isDetecting ? 1 : 0),
                 .int(camera.sortOrder),
+                camera.detectionObjectsOverride.map { .text((try? encode($0)) ?? "[]") } ?? .null,
                 camera.detectionConfidenceOverride.map { .double($0) } ?? .null,
+                camera.detectionMinObjectSizeOverride.map { .double($0) } ?? .null,
+                camera.detectionFPSOverride.map { .int($0) } ?? .null,
                 .text(camera.rtspURL),
                 .text(camera.recordingMode.rawValue),
             ])

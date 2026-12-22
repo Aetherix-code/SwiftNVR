@@ -140,4 +140,12 @@ struct SQLiteRow {
     func optionalDouble(_ index: Int32) -> Double? {
         sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : double(index)
     }
+
+    func optionalInt(_ index: Int32) -> Int? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : int(index)
+    }
+
+    func optionalString(_ index: Int32) -> String? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : string(index)
+    }
 }

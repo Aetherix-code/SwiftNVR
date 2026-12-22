@@ -4,46 +4,108 @@ import AppKit
 import AVKit
 import AVFoundation
 
-/// Card on the camera screen listing saved clips for one camera, with an inline player sheet.
-struct CameraRecordingsSection: View {
+/// One entry in the camera's combined activity timeline: a detection event or a recorded clip.
+private enum CameraTimelineEntry: Identifiable {
+    case event(DetectionEvent)
+    case recording(CameraRecording)
+
+    var id: String {
+        switch self {
+        case .event(let event): "event-\(event.id)"
+        case .recording(let recording): "recording-\(recording.id)"
+        }
+    }
+
+    var date: Date {
+        switch self {
+        case .event(let event): event.startedAt
+        case .recording(let recording): recording.startedAt
+        }
+    }
+}
+
+private struct TimelineDayGroup: Identifiable {
+    let id: Date
+    let title: String
+    let entries: [CameraTimelineEntry]
+}
+
+/// Card on the camera screen combining events and recordings into one chronological timeline,
+/// grouped by day, newest first. Events open in the Inbox; clips play in a sheet.
+struct CameraTimelineSection: View {
     @Environment(AppModel.self) private var model
     let cameraID: String
 
     @State private var playing: CameraRecording?
 
     private var camera: Camera? { model.camera(withID: cameraID) }
-    private var recordings: [CameraRecording] { model.recordings(forCamera: cameraID) }
+    private var clips: [CameraRecording] { model.recordings(forCamera: cameraID) }
+    private var events: [DetectionEvent] { model.events(forCamera: cameraID) }
     private var directory: URL {
         AppPaths.recordingsDirectory().appendingPathComponent(cameraID, isDirectory: true)
     }
 
-    var body: some View {
-        let clips = recordings
-        Card {
-            VStack(alignment: .leading, spacing: 0) {
-                CardHeader(title: "Recordings", subtitle: subtitle(for: clips)) {
-                    Button {
-                        revealInFinder()
-                    } label: {
-                        Label("Show in Finder", systemImage: "folder")
-                    }
-                    .buttonStyle(ChromeButtonStyle(small: true))
-                    .disabled(clips.isEmpty)
-                    .opacity(clips.isEmpty ? 0.45 : 1)
-                }
+    private var groups: [TimelineDayGroup] {
+        let entries = events.map(CameraTimelineEntry.event) + clips.map(CameraTimelineEntry.recording)
+        let calendar = Calendar.current
+        let grouped = Dictionary(grouping: entries) { calendar.startOfDay(for: $0.date) }
+        return grouped.keys.sorted(by: >).map { day in
+            TimelineDayGroup(
+                id: day,
+                title: dayTitle(day, calendar: calendar),
+                entries: grouped[day, default: []].sorted { $0.date > $1.date }
+            )
+        }
+    }
 
-                if clips.isEmpty {
-                    emptyState
-                } else if clips.count > 10 {
-                    ScrollView {
-                        rows(clips)
-                    }
-                    .frame(height: 220)
-                } else {
-                    rows(clips)
+    private var subtitle: String {
+        let clipBytes = clips.reduce(Int64(0)) { $0 + $1.sizeBytes }
+        let clipText = "\(clips.count) \(clips.count == 1 ? "clip" : "clips")"
+        let eventText = "\(events.count) \(events.count == 1 ? "event" : "events")"
+        if clips.isEmpty { return eventText }
+        return "\(eventText) · \(clipText) · \(formatBytes(clipBytes))"
+    }
+
+    var body: some View {
+        let groups = groups
+        VStack(alignment: .leading, spacing: 6) {
+            CardHeader(title: "Timeline", subtitle: subtitle) {
+                Button {
+                    revealInFinder()
+                } label: {
+                    Image(systemName: "folder")
                 }
+                .buttonStyle(ChromeButtonStyle(small: true, iconOnly: true))
+                .help("Show recordings in Finder")
+                .disabled(clips.isEmpty)
+                .opacity(clips.isEmpty ? 0.45 : 1)
+            }
+
+            if groups.isEmpty {
+                emptyState
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(groups) { group in
+                            Text(group.title)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(Theme.text3)
+                                .padding(.horizontal, 6)
+                                .padding(.top, 4)
+                                .padding(.bottom, 3)
+                            ForEach(group.entries) { entry in
+                                row(entry)
+                            }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
             }
         }
+        .padding(11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
         .task {
             model.refreshRecordings()
             while !Task.isCancelled {
@@ -59,39 +121,49 @@ struct CameraRecordingsSection: View {
 
     // MARK: - Content
 
-    private func subtitle(for clips: [CameraRecording]) -> String {
-        let total = clips.reduce(Int64(0)) { $0 + $1.sizeBytes }
-        return "\(clips.count) \(clips.count == 1 ? "clip" : "clips") · \(formatBytes(total))"
+    @ViewBuilder
+    private func row(_ entry: CameraTimelineEntry) -> some View {
+        switch entry {
+        case .event(let event):
+            CameraEventRow(event: event, isActive: model.selectedEventID == event.id) {
+                model.selectedEventID = event.id
+                model.route = .inbox
+            }
+        case .recording(let recording):
+            RecordingRow(
+                recording: recording,
+                onPlay: { playing = recording },
+                onDelete: {
+                    if playing?.id == recording.id { playing = nil }
+                    model.deleteRecording(recording)
+                }
+            )
+        }
     }
 
     @ViewBuilder
     private var emptyState: some View {
         if camera?.recordingMode == .off {
-            Text("Recording is off for this camera.")
+            Text("No events yet. Recording is off for this camera.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.text3)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 2)
+                .padding(.vertical, 6)
         } else {
-            Text("No recordings yet.")
+            Text("No events or recordings yet.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.text3)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 2)
+                .padding(.vertical, 6)
         }
     }
 
-    private func rows(_ clips: [CameraRecording]) -> some View {
-        VStack(spacing: 0) {
-            ForEach(clips) { recording in
-                RecordingRow(
-                    recording: recording,
-                    onPlay: { playing = recording },
-                    onDelete: {
-                        if playing?.id == recording.id { playing = nil }
-                        model.deleteRecording(recording)
-                    }
-                )
-            }
-        }
+    private func dayTitle(_ day: Date, calendar: Calendar) -> String {
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM yyyy"
+        return formatter.string(from: day)
     }
 
     // MARK: - Finder
@@ -102,7 +174,7 @@ struct CameraRecordingsSection: View {
         if !fm.fileExists(atPath: dir.path) {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        if let newest = recordings.first, fm.fileExists(atPath: newest.url.path) {
+        if let newest = clips.first, fm.fileExists(atPath: newest.url.path) {
             NSWorkspace.shared.activateFileViewerSelecting([newest.url])
         } else {
             NSWorkspace.shared.activateFileViewerSelecting([dir])
@@ -124,17 +196,17 @@ private struct RecordingRow: View {
             Button(action: onPlay) {
                 HStack(spacing: 10) {
                     ZStack {
-                        Circle().fill(Theme.blue.opacity(hovering ? 0.28 : 0.18))
-                        Circle().strokeBorder(Theme.blue.opacity(0.5), lineWidth: 1)
+                        Circle().fill(Theme.red.opacity(hovering ? 0.28 : 0.16))
+                        Circle().strokeBorder(Theme.red.opacity(0.5), lineWidth: 1)
                         Image(systemName: "play.fill")
                             .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(Theme.blue2)
+                            .foregroundStyle(Color(hex: 0xFF9A92))
                             .offset(x: 1)
                     }
                     .frame(width: 26, height: 26)
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(RecordingTime.title(for: recording.startedAt))
+                        Text("Recording · \(RecordingTime.clock(for: recording.startedAt))")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
@@ -163,7 +235,6 @@ private struct RecordingRow: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 9).fill(hovering ? Color.white.opacity(0.055) : Color.clear))
-        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
         .onHover { hovering = $0 }
     }
 }
@@ -257,27 +328,17 @@ struct PlayerView: NSViewRepresentable {
 // MARK: - Helpers
 
 private enum RecordingTime {
-    /// "Today 11:42:07" for clips from today, "22 Dec 11:42:07" otherwise.
-    static func title(for date: Date) -> String {
-        let calendar = Calendar.current
-        let time = clock(date)
-        if calendar.isDateInToday(date) {
-            return "Today \(time)"
-        }
-        let day = calendar.component(.day, from: date)
-        return "\(day) \(monthName(calendar.component(.month, from: date))) \(time)"
-    }
-
     /// "22 Dec 2026, 11:42:07"
     static func full(for date: Date) -> String {
         let calendar = Calendar.current
         let day = calendar.component(.day, from: date)
         let month = monthName(calendar.component(.month, from: date))
         let year = calendar.component(.year, from: date)
-        return "\(day) \(month) \(year), \(clock(date))"
+        return "\(day) \(month) \(year), \(clock(for: date))"
     }
 
-    private static func clock(_ date: Date) -> String {
+    /// "11:42:07"
+    static func clock(for date: Date) -> String {
         let calendar = Calendar.current
         let hour = calendar.component(.hour, from: date)
         let minute = calendar.component(.minute, from: date)

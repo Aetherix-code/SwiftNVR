@@ -363,8 +363,17 @@ final class AppModel {
     /// Global detection settings with per-camera overrides applied.
     private func effectiveSettings(for camera: Camera) -> AppSettings {
         var effective = settings
+        if let objects = camera.detectionObjectsOverride {
+            effective.enabledObjects = objects
+        }
         if let override = camera.detectionConfidenceOverride {
             effective.confidence = override
+        }
+        if let minSize = camera.detectionMinObjectSizeOverride {
+            effective.minObjectSize = minSize
+        }
+        if let fps = camera.detectionFPSOverride {
+            effective.detectionFPS = fps
         }
         if !camera.isDetecting {
             effective.enabledObjects = []
@@ -566,7 +575,6 @@ final class AppModel {
             resolution: "",
             isDetecting: true,
             sortOrder: (cameras.map(\.sortOrder).max() ?? -1) + 1,
-            detectionConfidenceOverride: nil,
             rtspURL: trimmedURL
         )
         try database.saveCamera(camera)
@@ -599,7 +607,7 @@ final class AppModel {
         name: String,
         rtspURL: String,
         isDetecting: Bool,
-        confidenceOverride: Double?,
+        detectionOverride: DetectionOverride?,
         recordingMode: RecordingMode
     ) throws {
         guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
@@ -616,7 +624,10 @@ final class AppModel {
         cameras[index].rtspURL = newURL
         cameras[index].host = newHost
         cameras[index].isDetecting = isDetecting
-        cameras[index].detectionConfidenceOverride = confidenceOverride
+        cameras[index].detectionObjectsOverride = detectionOverride?.enabledObjects
+        cameras[index].detectionConfidenceOverride = detectionOverride?.confidence
+        cameras[index].detectionMinObjectSizeOverride = detectionOverride?.minObjectSize
+        cameras[index].detectionFPSOverride = detectionOverride?.detectionFPS
         cameras[index].recordingMode = recordingMode
 
         let updated = cameras[index]

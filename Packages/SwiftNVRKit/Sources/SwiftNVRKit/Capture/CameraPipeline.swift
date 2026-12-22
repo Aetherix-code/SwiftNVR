@@ -540,14 +540,16 @@ public final class CameraPipeline: @unchecked Sendable {
 
         let mailbox = DetectionMailbox()
         let trackerBox = TrackerBox()
+        let (wakeStream, wakeContinuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
         // Detection runs in its own task so a slow class (e.g. text recognition on a 5 MP
-        // stream) can never block the packet reader and cause TCP back-pressure.
+        // stream) can never block the packet reader and cause TCP back-pressure. New frames
+        // wake it immediately; it drops to the latest frame when it falls behind.
         let detectionTask = Task { [weak self] in
             var lastRun = Date.distantPast
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(20))
-                guard !Task.isCancelled, let self else { break }
+            for await _ in wakeStream {
+                if Task.isCancelled { break }
+                guard let self else { break }
                 let settings = self.settings.snapshot()
                 let interval = 1.0 / Double(max(1, settings.detectionFPS))
                 let now = Date()
@@ -579,6 +581,7 @@ public final class CameraPipeline: @unchecked Sendable {
         defer {
             keepAliveTask.cancel()
             watchdogTask.cancel()
+            wakeContinuation.finish()
             detectionTask.cancel()
         }
 
@@ -631,6 +634,7 @@ public final class CameraPipeline: @unchecked Sendable {
 
             frameIndex += 1
             mailbox.put(DetectionMailbox.Item(pixelBuffer: pixelBuffer, presentationTime: presentationTime, frameIndex: frameIndex))
+            wakeContinuation.yield()
 
             // Preview frame for the UI, throttled to at most 8 fps.
             var preview: VideoFrame?
@@ -654,7 +658,8 @@ public final class CameraPipeline: @unchecked Sendable {
             }
         }
 
-        detectionTask.cancel()
+        wakeContinuation.finish()
+        await detectionTask.value
         let finalEvents = trackerBox.finish(at: Date())
         recorder?.finish()
         emit(continuation, status: .idle, active: [], events: finalEvents, index: frameIndex)

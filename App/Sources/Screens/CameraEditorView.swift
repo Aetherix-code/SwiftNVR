@@ -12,8 +12,11 @@ struct CameraEditorView: View {
     @State private var name = ""
     @State private var rtspURL = ""
     @State private var isDetecting = true
-    @State private var useCustomConfidence = false
+    @State private var useCustomDetection = false
+    @State private var customObjects: [ObjectClass] = []
     @State private var confidenceOverride = 0.55
+    @State private var minObjectSizeOverride = 0.3
+    @State private var fpsIndex = 1
     @State private var recordingMode: RecordingMode = .off
     @State private var errorMessage: String?
     @State private var loaded = false
@@ -57,7 +60,7 @@ struct CameraEditorView: View {
                 footer
             }
         }
-        .frame(width: 580, height: 760)
+        .frame(width: 580, height: 820)
         .preferredColorScheme(.dark)
         .onAppear(perform: load)
         .confirmationDialog(
@@ -159,16 +162,50 @@ struct CameraEditorView: View {
             VStack(alignment: .leading, spacing: 0) {
                 CardHeader(title: "Detection")
                 InlineSwitchRow(label: "Detect objects", isOn: $isDetecting, tint: Theme.blue, showsDivider: false)
-                InlineSwitchRow(label: "Use a custom confidence for this camera", isOn: $useCustomConfidence, tint: Theme.blue)
-                if useCustomConfidence {
-                    SliderRow(
-                        label: "Confidence",
-                        value: $confidenceOverride,
-                        range: 0.1...0.95,
-                        display: String(format: "%.2f", confidenceOverride)
-                    )
+                InlineSwitchRow(label: "Use custom detection settings for this camera", isOn: $useCustomDetection, tint: Theme.blue)
+                if useCustomDetection {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Objects")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.text2)
+                        HStack(spacing: 6) {
+                            ForEach(ObjectClass.allCases, id: \.self) { object in
+                                ChipButton(title: object.title, isOn: customObjects.contains(object)) {
+                                    toggleCustomObject(object)
+                                }
+                            }
+                        }
+                        .padding(.bottom, 4)
+
+                        SliderRow(
+                            label: "Confidence",
+                            value: $confidenceOverride,
+                            range: 0.1...0.95,
+                            display: String(format: "%.2f", confidenceOverride)
+                        )
+                        SliderRow(
+                            label: "Min object size",
+                            value: $minObjectSizeOverride,
+                            range: 0.05...2.0,
+                            display: String(format: "%.1f%%", minObjectSizeOverride)
+                        )
+                        HStack(spacing: 10) {
+                            Text("Detection rate").font(.system(size: 12.5)).foregroundStyle(Theme.text2)
+                            Spacer(minLength: 8)
+                            SegmentedPicker(options: ["2 fps", "5 fps", "10 fps"], selection: $fpsIndex)
+                        }
+                        .padding(.vertical, 7)
+
+                        if customObjects.isEmpty {
+                            Text("No classes enabled — this camera will not detect anything.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.text3)
+                                .padding(.top, 2)
+                        }
+                    }
+                    .padding(.top, 8)
                 } else {
-                    Text("Uses the global confidence (\(String(format: "%.2f", model.settings.confidence))) from Settings → Detection.")
+                    Text(globalDetectionSummary)
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.text3)
                         .lineSpacing(1)
@@ -176,6 +213,21 @@ struct CameraEditorView: View {
                 }
             }
         }
+    }
+
+    private var globalDetectionSummary: String {
+        let objects = model.settings.enabledObjects.map(\.title).joined(separator: ", ")
+        let objectText = objects.isEmpty ? "none" : objects
+        return "Uses the global settings from Settings → Detection: \(objectText), confidence \(String(format: "%.2f", model.settings.confidence)), \(model.settings.detectionFPS) fps."
+    }
+
+    private func toggleCustomObject(_ object: ObjectClass) {
+        if let index = customObjects.firstIndex(of: object) {
+            customObjects.remove(at: index)
+        } else {
+            customObjects.append(object)
+        }
+        customObjects.sort { ObjectClass.allCases.firstIndex(of: $0)! < ObjectClass.allCases.firstIndex(of: $1)! }
     }
 
     private var recordingCard: some View {
@@ -291,24 +343,31 @@ struct CameraEditorView: View {
         rtspURL = camera.rtspURL
         isDetecting = camera.isDetecting
         recordingMode = camera.recordingMode
-        if let override = camera.detectionConfidenceOverride {
-            useCustomConfidence = true
-            confidenceOverride = override
-        } else {
-            useCustomConfidence = false
-            confidenceOverride = model.settings.confidence
-        }
+        let resolved = camera.resolvedDetectionOverride(global: model.settings)
+        useCustomDetection = camera.hasCustomDetection
+        customObjects = resolved.enabledObjects
+        confidenceOverride = resolved.confidence
+        minObjectSizeOverride = resolved.minObjectSize
+        fpsIndex = [2, 5, 10].firstIndex(of: resolved.detectionFPS) ?? 1
     }
 
     private func save() {
         guard camera != nil else { return }
+        let override: DetectionOverride? = useCustomDetection
+            ? DetectionOverride(
+                enabledObjects: customObjects,
+                confidence: confidenceOverride,
+                minObjectSize: minObjectSizeOverride,
+                detectionFPS: [2, 5, 10][fpsIndex]
+            )
+            : nil
         do {
             try model.updateCamera(
                 cameraID,
                 name: name,
                 rtspURL: rtspURL,
                 isDetecting: isDetecting,
-                confidenceOverride: useCustomConfidence ? confidenceOverride : nil,
+                detectionOverride: override,
                 recordingMode: recordingMode
             )
             dismiss()

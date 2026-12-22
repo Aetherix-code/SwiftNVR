@@ -132,21 +132,26 @@ struct CameraScreen: View {
     }
 }
 
-/// Today's detection timeline for one camera, built from real events.
+/// Today's timeline for one camera, built from real events and recordings.
 struct CameraDetectionsPanel: View {
     @Environment(AppModel.self) private var model
     let camera: Camera
 
     var body: some View {
         let events = model.eventsToday(forCamera: camera.id)
-        let data = TimelineData.day(events: events)
+        let calendar = Calendar.current
+        let recordings = model.recordings(forCamera: camera.id).filter { calendar.isDateInToday($0.startedAt) }
+        let data = TimelineData.day(events: events, recordings: recordings)
 
         VStack(spacing: 9) {
             HStack(spacing: 12) {
                 Text("Today").font(.system(size: 12.5, weight: .semibold))
                 ClassLegend()
+                if !recordings.isEmpty {
+                    MiniLegend(color: Theme.red, title: "Recordings")
+                }
                 Spacer(minLength: 8)
-                Text("\(events.count) event\(events.count == 1 ? "" : "s")")
+                Text(todaySummary(events: events.count, clips: recordings.count))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.text3)
             }
@@ -158,6 +163,12 @@ struct CameraDetectionsPanel: View {
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
     }
+
+    private func todaySummary(events: Int, clips: Int) -> String {
+        let eventText = "\(events) event\(events == 1 ? "" : "s")"
+        guard clips > 0 else { return eventText }
+        return "\(eventText) · \(clips) clip\(clips == 1 ? "" : "s")"
+    }
 }
 
 // MARK: - Rail
@@ -166,15 +177,10 @@ struct CameraRail: View {
     @Environment(AppModel.self) private var model
     let camera: Camera
 
-    private var cameraEvents: [DetectionEvent] {
-        model.events(forCamera: camera.id)
-    }
-
     var body: some View {
         VStack(spacing: 12) {
             cameraCard
-            CameraRecordingsSection(cameraID: camera.id)
-            eventsCard
+            CameraTimelineSection(cameraID: camera.id)
         }
     }
 
@@ -207,44 +213,6 @@ struct CameraRail: View {
             .padding(.top, 6)
         }
         .padding(11)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
-    }
-
-    private var eventsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Events").font(.system(size: 12, weight: .semibold))
-                Spacer()
-                Text("\(model.eventsToday(forCamera: camera.id).count) today")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.text3)
-            }
-            .padding(.horizontal, 2)
-            .padding(.bottom, 4)
-
-            if cameraEvents.isEmpty {
-                Text("No events yet.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.text3)
-                    .padding(.horizontal, 2)
-                    .padding(.top, 6)
-            } else {
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(cameraEvents) { event in
-                            CameraEventRow(event: event, isActive: model.selectedEventID == event.id) {
-                                model.selectedEventID = event.id
-                                model.route = .inbox
-                            }
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
-            }
-        }
-        .padding(11)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
     }

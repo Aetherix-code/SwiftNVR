@@ -38,8 +38,8 @@ cd Packages/SwiftNVRKit && swift test
 - **Detection** — Apple Vision built-in models: person (`DetectHumanRectanglesRequest`), animal
   (`RecognizeAnimalsRequest`), face (`DetectFaceRectanglesRequest`) and text
   (`RecognizeTextRequest`). Object classes, confidence, minimum object size and detection rate
-  are configurable globally and confidence can be overridden per camera. Average detection time
-  is measured from the live pipelines.
+  are configurable globally; each camera can override objects, confidence, minimum object size
+  and detection rate in its editor. Average detection time is measured from the live pipelines.
 - **Tracking and events** — IoU tracker (confirmed after 2 matching frames), one event per
   track with a JPEG snapshot from the camera frame, persisted to SQLite. Inbox with class
   filters, review state and detail panel; per-camera event list; History and camera timelines
@@ -50,9 +50,10 @@ cd Packages/SwiftNVRKit && swift test
 - **Recording** — per camera in the camera editor: **Off**, **Continuous** (one-minute MP4
   files, H.264 stream copy via AVAssetWriter, no re-encoding) or **When objects are detected**
   (5 s pre-roll and 5 s post-roll). Files are written to `recordings/<camera>/`. The camera page
-  lists its clips with a built-in player, "Show in Finder" and delete; **Settings → Recording**
-  shows disk usage and lets you set the retention period (default 30 days) or delete all
-  recordings.
+  shows a combined **Timeline** of events and clips (grouped by day, newest first, with a
+  built-in player, "Show in Finder" and delete), and its Today track overlays recording spans
+  on the detection timeline. **Settings → Recording** shows disk usage and lets you set the
+  retention period (default 30 days) or delete all recordings.
 - **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
   reconnects automatically after a drop. Detection runs in its own task so slow object classes

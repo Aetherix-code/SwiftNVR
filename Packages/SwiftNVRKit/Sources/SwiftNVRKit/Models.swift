@@ -100,6 +100,27 @@ public struct NormalizedPoint: Codable, Sendable, Hashable {
 
 // MARK: - Camera
 
+/// Full set of detection settings used by one camera: its overrides where set, otherwise
+/// the global defaults from Settings → Detection.
+public struct DetectionOverride: Sendable, Hashable {
+    public var enabledObjects: [ObjectClass]
+    public var confidence: Double
+    public var minObjectSize: Double
+    public var detectionFPS: Int
+
+    public init(
+        enabledObjects: [ObjectClass],
+        confidence: Double,
+        minObjectSize: Double,
+        detectionFPS: Int
+    ) {
+        self.enabledObjects = enabledObjects
+        self.confidence = confidence
+        self.minObjectSize = minObjectSize
+        self.detectionFPS = detectionFPS
+    }
+}
+
 public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var id: String
     public var name: String
@@ -110,7 +131,10 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var resolution: String
     public var isDetecting: Bool
     public var sortOrder: Int
+    public var detectionObjectsOverride: [ObjectClass]?
     public var detectionConfidenceOverride: Double?
+    public var detectionMinObjectSizeOverride: Double?
+    public var detectionFPSOverride: Int?
     public var rtspURL: String
     public var recordingMode: RecordingMode
 
@@ -123,7 +147,10 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         resolution: String = "",
         isDetecting: Bool = true,
         sortOrder: Int = 0,
+        detectionObjectsOverride: [ObjectClass]? = nil,
         detectionConfidenceOverride: Double? = nil,
+        detectionMinObjectSizeOverride: Double? = nil,
+        detectionFPSOverride: Int? = nil,
         rtspURL: String,
         recordingMode: RecordingMode = .off
     ) {
@@ -135,12 +162,33 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.resolution = resolution
         self.isDetecting = isDetecting
         self.sortOrder = sortOrder
+        self.detectionObjectsOverride = detectionObjectsOverride
         self.detectionConfidenceOverride = detectionConfidenceOverride
+        self.detectionMinObjectSizeOverride = detectionMinObjectSizeOverride
+        self.detectionFPSOverride = detectionFPSOverride
         self.rtspURL = rtspURL
         self.recordingMode = recordingMode
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }
+
+    /// True when any detection setting is overridden for this camera.
+    public var hasCustomDetection: Bool {
+        detectionObjectsOverride != nil
+            || detectionConfidenceOverride != nil
+            || detectionMinObjectSizeOverride != nil
+            || detectionFPSOverride != nil
+    }
+
+    /// Overrides merged on top of the global defaults, with every field filled in.
+    public func resolvedDetectionOverride(global: AppSettings) -> DetectionOverride {
+        DetectionOverride(
+            enabledObjects: detectionObjectsOverride ?? global.enabledObjects,
+            confidence: detectionConfidenceOverride ?? global.confidence,
+            minObjectSize: detectionMinObjectSizeOverride ?? global.minObjectSize,
+            detectionFPS: detectionFPSOverride ?? global.detectionFPS
+        )
+    }
 }
 
 // MARK: - Event

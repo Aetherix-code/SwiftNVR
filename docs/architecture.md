@@ -34,10 +34,11 @@ on-device through Apple frameworks, and state lives in a local database edited i
 | Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
 | Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## Data model (SQLite schema v4)
+## Data model (SQLite schema v5)
 
 - `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
-  sortOrder, detectionConfidenceOverride, rtspURL, recordingMode (off | continuous | events).
+  sortOrder, detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
+  detectionFPSOverride, rtspURL, recordingMode (off | continuous | events).
 - `event` — id, title, objectClass, confidence, cameraID, cameraName, boxes (JSON), startedAt,
   duration, zone, reviewed, summary, snapshotPath.
 - `region` — id, cameraID, name, kind (zone | mask), points (JSON normalized polygon), enabled,
@@ -46,7 +47,8 @@ on-device through Apple frameworks, and state lives in a local database edited i
   recordingRetentionDays.
 
 Migration v3 rebuilt the tables around real data only (RTSP cameras kept, sample data dropped);
-v4 adds per-camera recording mode and the retention setting.
+v4 adds per-camera recording mode and the retention setting; v5 adds the remaining per-camera
+detection overrides (objects, minimum object size, detection rate) alongside confidence.
 
 ## Recording pipeline
 
@@ -60,7 +62,12 @@ v4 adds per-camera recording mode and the retention setting.
   (`GET_PARAMETER`, 15 s) maintain the camera session; a watchdog stops the connection after
   12 s without RTP packets and the app reconnects after a drop.
 - The app rescans the recordings folder every 4 s, deletes files older than the retention
-  period, and shows clips per camera with an AVKit player.
+  period, and shows clips per camera with an AVKit player. On the camera screen, events and
+  clips are merged into one chronological Timeline card (grouped by day) and the Today track
+  overlays recording spans (red) on detection segments (class colors).
+- `DetectionOverride` resolves each camera's detection settings (objects, confidence, minimum
+  object size, rate) over the global defaults; the editor's single "custom detection settings"
+  switch writes all four override columns or clears them.
 
 ## UI map
 

@@ -9,15 +9,29 @@ struct TimelineSegment: Identifiable {
     let objectClass: ObjectClass
 }
 
+/// A span of recorded video on the timeline (minutes from midnight).
+struct TimelineRecordingSegment: Identifiable {
+    let id: String
+    let start: Double
+    let end: Double
+}
+
 struct TimelineData {
     var segments: [TimelineSegment]
+    var recordingSegments: [TimelineRecordingSegment] = []
     var playhead: Double?
     var playheadLabel: String?
 
     static let empty = TimelineData(segments: [], playhead: nil, playheadLabel: nil)
 
-    /// Builds a 24-hour timeline for one day from real detection events.
-    static func day(events: [DetectionEvent], on date: Date = Date(), now: Date = Date(), calendar: Calendar = .current) -> TimelineData {
+    /// Builds a 24-hour timeline for one day from real detection events and recording clips.
+    static func day(
+        events: [DetectionEvent],
+        recordings: [CameraRecording] = [],
+        on date: Date = Date(),
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> TimelineData {
         let startOfDay = calendar.startOfDay(for: date)
         guard let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay) else { return .empty }
 
@@ -42,6 +56,21 @@ struct TimelineData {
             ))
         }
 
+        // Clips are rotated every 60 seconds; draw each clip's minute span.
+        var recordingSegments: [TimelineRecordingSegment] = []
+        for recording in recordings {
+            guard calendar.isDate(recording.startedAt, inSameDayAs: date) else { continue }
+            let start = max(recording.startedAt, startOfDay)
+            let end = min(recording.startedAt.addingTimeInterval(60), endOfDay, max(now, start))
+            let startMinutes = start.timeIntervalSince(startOfDay) / 60
+            let endMinutes = max(end.timeIntervalSince(startOfDay) / 60, startMinutes + 0.3)
+            recordingSegments.append(TimelineRecordingSegment(
+                id: recording.id,
+                start: startMinutes,
+                end: endMinutes
+            ))
+        }
+
         var playhead: Double?
         var label: String?
         if calendar.isDate(date, inSameDayAs: now) {
@@ -50,7 +79,7 @@ struct TimelineData {
             formatter.dateFormat = "HH:mm"
             label = formatter.string(from: now)
         }
-        return TimelineData(segments: segments, playhead: playhead, playheadLabel: label)
+        return TimelineData(segments: segments, recordingSegments: recordingSegments, playhead: playhead, playheadLabel: label)
     }
 }
 
@@ -77,11 +106,22 @@ struct TimelineTrackView: View {
                 RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.028))
                 RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.04), lineWidth: 1)
 
+                let hasRecordings = !data.recordingSegments.isEmpty
                 ForEach(data.segments) { segment in
                     RoundedRectangle(cornerRadius: 3)
                         .fill(segment.objectClass.timelineColor)
-                        .frame(width: max(2, (segment.end - segment.start) / 1440 * width), height: 12)
-                        .offset(x: segment.start / 1440 * width, y: (geo.size.height - 12) / 2)
+                        .frame(width: max(2, (segment.end - segment.start) / 1440 * width), height: hasRecordings ? 10 : 12)
+                        .offset(
+                            x: segment.start / 1440 * width,
+                            y: hasRecordings ? (geo.size.height - 12) / 2 - 4 : (geo.size.height - 12) / 2
+                        )
+                }
+
+                ForEach(data.recordingSegments) { segment in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Theme.red.opacity(0.9))
+                        .frame(width: max(1.5, (segment.end - segment.start) / 1440 * width), height: 4)
+                        .offset(x: segment.start / 1440 * width, y: geo.size.height - 9)
                 }
 
                 if showsPlayhead, let playhead = data.playhead {
