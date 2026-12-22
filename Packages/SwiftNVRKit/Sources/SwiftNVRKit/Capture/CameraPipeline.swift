@@ -43,14 +43,24 @@ public struct TrackedDetection: Sendable, Hashable, Identifiable {
     public let boundingBox: CGRect
     public let text: String?
     public let framesSeen: Int
+    public let tags: [String]
 
-    public init(id: Int, objectClass: ObjectClass, confidence: Double, boundingBox: CGRect, text: String? = nil, framesSeen: Int = 1) {
+    public init(
+        id: Int,
+        objectClass: ObjectClass,
+        confidence: Double,
+        boundingBox: CGRect,
+        text: String? = nil,
+        framesSeen: Int = 1,
+        tags: [String] = []
+    ) {
         self.id = id
         self.objectClass = objectClass
         self.confidence = confidence
         self.boundingBox = boundingBox
         self.text = text
         self.framesSeen = framesSeen
+        self.tags = tags
     }
 
     public var confidenceText: String { String(format: "%.2f", confidence) }
@@ -131,6 +141,7 @@ public struct ObjectTracker: Sendable {
         var box: CGRect
         var confidence: Double
         var text: String?
+        var tags: [String]
         var framesSeen: Int
         var missed: Int
         var confirmed: Bool
@@ -181,6 +192,7 @@ public struct ObjectTracker: Sendable {
             updated[pair.track].box = detection.boundingBox
             updated[pair.track].confidence = detection.confidence
             updated[pair.track].text = detection.text
+            updated[pair.track].tags = detection.tags
             updated[pair.track].framesSeen += 1
             updated[pair.track].missed = 0
 
@@ -216,6 +228,7 @@ public struct ObjectTracker: Sendable {
                 box: detection.boundingBox,
                 confidence: detection.confidence,
                 text: detection.text,
+                tags: detection.tags,
                 framesSeen: 1,
                 missed: 0,
                 confirmed: false
@@ -248,7 +261,8 @@ public struct ObjectTracker: Sendable {
             confidence: track.confidence,
             boundingBox: track.box,
             text: track.text,
-            framesSeen: track.framesSeen
+            framesSeen: track.framesSeen,
+            tags: track.tags
         )
     }
 

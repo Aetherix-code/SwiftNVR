@@ -41,15 +41,17 @@ cd Packages/SwiftNVRKit && swift test
   2-3), SwiftNVR decodes it with AVAudioConverter and plays it through AVAudioEngine with
   mute/volume controls; a full-screen live view (Esc or the button to exit) is available from
   the camera page with the same sound controls.
-- **Detection** — Apple Vision built-in models: person (`DetectHumanRectanglesRequest`), animal
-  (`RecognizeAnimalsRequest`), face (`DetectFaceRectanglesRequest`), text
-  (`RecognizeTextRequest`) and vehicle (objectness saliency boxes classified with
-  `ClassifyImageRequest` for car/vehicle labels — Apple has no dedicated vehicle detector, so
-  this is best-effort for prominent vehicles). Object classes, confidence, minimum object size
-  and detection rate are configurable globally; each camera can override them in its editor and
-  can optionally use a separate lower-resolution **Detection stream URL** (e.g. the camera's
-  substream) so detection runs on its own RTSP pipeline while live view and recording stay on
-  the main stream. Average detection time is measured from the live pipelines.
+- **Detection** — Apple Vision built-in models: **Person** (`DetectHumanRectanglesRequest`),
+  **Animal** (`RecognizeAnimalsRequest`), **Text** (`RecognizeTextRequest`) and **Vehicle**
+  (objectness saliency boxes classified with `ClassifyImageRequest` for car/vehicle labels —
+  Apple has no dedicated vehicle detector, so this is best-effort for prominent vehicles).
+  `DetectFaceRectanglesRequest` runs as part of Person detection: a face inside a person box
+  becomes a `face` tag on that person event instead of a separate event (isolated faces are
+  ignored). Events also carry tags such as the vehicle type. Object classes, confidence,
+  minimum object size and detection rate are configurable globally; each camera can override
+  them in its editor and can optionally use a separate lower-resolution **Detection stream URL**
+  (e.g. the camera's substream) so detection runs on its own RTSP pipeline while live view and
+  recording stay on the main stream. Average detection time is measured from the live pipelines.
 - **Tracking and events** — IoU tracker (confirmed after 2 matching frames), one event per
   track with a JPEG snapshot from the camera frame, persisted to SQLite. Inbox with class
   filters, review state and detail panel (including the event's recording clips); History with
@@ -62,12 +64,13 @@ cd Packages/SwiftNVRKit && swift test
   (5 s pre-roll and 5 s post-roll). Files are written to `recordings/<camera>/`. The camera page
   has one full-width **Timeline** card: a multi-day colorful horizontal timeline with a cursor
   that moves horizontally to follow the event row at the top of the scrolled list (the strip
-  pans across days when the cursor crosses a day boundary). Recordings are never listed on
-  their own — clips are tied to the events they overlap and appear only inside those events
-  (with an inline player, "Show in Finder" and delete); clips that cover no event stay hidden
-  on disk. Clicking an event opens an in-page modal with its snapshot/recording player and
-  details, without leaving the camera. **Settings → Recording** shows disk usage and lets you
-  set the retention period (default 30 days) or delete all recordings.
+  pans across days when the cursor crosses a day boundary). From the user's perspective an
+  event *is* the recording: there are no separate recording rows or entities — events with
+  saved video show a play button and open their video inline in the event modal; clips that
+  cover no event stay hidden on disk. Clicking an event opens an in-page modal with its
+  snapshot/video player, tags and details, without leaving the camera. **Settings → Recording**
+  shows disk usage and lets you set the retention period (default 30 days) or delete all
+  recordings.
 - **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
   reconnects automatically after a drop. Detection runs in its own task so slow object classes

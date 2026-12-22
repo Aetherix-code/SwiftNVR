@@ -133,9 +133,12 @@ struct AppDatabaseTests {
         var reviewed = try #require(events.first)
         reviewed.reviewed = true
         reviewed.duration = 20
+        reviewed.tags = ["face"]
         try db.saveEvent(reviewed)
         #expect(try db.fetchEvents().first?.reviewed == true)
         #expect(try db.fetchEvents().first?.duration == 20)
+        #expect(try db.fetchEvents().first?.tags == ["face"])
+        #expect(try db.fetchEvents().first?.hasFaceTag == true)
 
         try db.deleteEvents(cameraID: "cam-1")
         #expect(try db.fetchEvents().isEmpty)
@@ -271,6 +274,20 @@ struct AppDatabaseTests {
         // Reopening does not repeat the migration or duplicate the camera.
         let reopened = try AppDatabase(path: path)
         #expect(try reopened.fetchCameras().count == 1)
+    }
+
+    @Test("legacy face class maps onto person")
+    func legacyFaceClassNormalization() {
+        #expect(Camera.normalizedObjects([.person, .face]) == [.person])
+        #expect(Camera.normalizedObjects([.face, .text]) == [.person, .text])
+        #expect(Camera.normalizedObjects([.animal]) == [.animal])
+        #expect(!ObjectClass.allCases.contains(.face))
+        #expect(ObjectClass.allCases.contains(.vehicle))
+        var settings = AppSettings()
+        settings.enabledObjects = [.person, .animal, .face]
+        settings.toggleObject(.vehicle)
+        #expect(settings.enabledObjects.contains(.vehicle))
+        #expect(!settings.enabledObjects.contains(.face))
     }
 
     @Test("bounding boxes compute IoU for tracking")

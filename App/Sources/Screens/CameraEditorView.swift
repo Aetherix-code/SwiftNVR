@@ -229,7 +229,8 @@ struct CameraEditorView: View {
         } else {
             customObjects.append(object)
         }
-        customObjects.sort { ObjectClass.allCases.firstIndex(of: $0)! < ObjectClass.allCases.firstIndex(of: $1)! }
+        let order = ObjectClass.allCases
+        customObjects.sort { (order.firstIndex(of: $0) ?? Int.max) < (order.firstIndex(of: $1) ?? Int.max) }
     }
 
     private var recordingCard: some View {
@@ -348,7 +349,7 @@ struct CameraEditorView: View {
         recordingMode = camera.recordingMode
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
         useCustomDetection = camera.hasCustomDetection
-        customObjects = resolved.enabledObjects
+        customObjects = Camera.normalizedObjects(resolved.enabledObjects)
         confidenceOverride = resolved.confidence
         minObjectSizeOverride = resolved.minObjectSize
         fpsIndex = [2, 5, 10].firstIndex(of: resolved.detectionFPS) ?? 1

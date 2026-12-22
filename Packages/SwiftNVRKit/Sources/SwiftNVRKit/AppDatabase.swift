@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -94,7 +94,8 @@ public final class AppDatabase: @unchecked Sendable {
                         zone TEXT NOT NULL,
                         reviewed INTEGER NOT NULL,
                         summary TEXT NOT NULL,
-                        snapshotPath TEXT
+                        snapshotPath TEXT,
+                        tags TEXT NOT NULL DEFAULT '[]'
                     );
                     CREATE TABLE app_settings (
                         id INTEGER PRIMARY KEY,
@@ -184,6 +185,59 @@ public final class AppDatabase: @unchecked Sendable {
                     try connection.run(
                         "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                         [.text("v6"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
+
+            if !applied.contains("v7") {
+                try connection.transaction {
+                    // Face is no longer a separate event class: migrate Face events to Person
+                    // with a "face" tag, add the tags column, and clean legacy .face entries from
+                    // object-class settings.
+                    let eventColumns = try connection.query("PRAGMA table_info(event)") { $0.string(1) }
+                    if !eventColumns.contains("tags") {
+                        try connection.execute("ALTER TABLE event ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")
+                    }
+                    try connection.execute("""
+                        UPDATE event SET
+                            objectClass = 'person',
+                            tags = '[\"face\"]',
+                            title = replace(title, 'Face at ', 'Person at '),
+                            summary = replace(summary, 'Face detected', 'Person detected (face)')
+                        WHERE objectClass = 'face'
+                        """)
+
+                    let enabledRows = try connection.query("SELECT enabledObjects FROM app_settings WHERE id = 1") { $0.string(0) }
+                    if let raw = enabledRows.first,
+                       let data = raw.data(using: .utf8),
+                       let objects = try? JSONDecoder().decode([ObjectClass].self, from: data) {
+                        let normalized = Camera.normalizedObjects(objects)
+                        if normalized != objects {
+                            try connection.run(
+                                "UPDATE app_settings SET enabledObjects = ? WHERE id = 1",
+                                [.text(try encode(normalized))]
+                            )
+                        }
+                    }
+
+                    let cameraRows = try connection.query(
+                        "SELECT id, detectionObjectsOverride FROM camera WHERE detectionObjectsOverride IS NOT NULL"
+                    ) { ($0.string(0), $0.string(1)) }
+                    for (cameraID, raw) in cameraRows {
+                        guard let data = raw.data(using: .utf8),
+                              let objects = try? JSONDecoder().decode([ObjectClass].self, from: data) else { continue }
+                        let normalized = Camera.normalizedObjects(objects)
+                        if normalized != objects {
+                            try connection.run(
+                                "UPDATE camera SET detectionObjectsOverride = ? WHERE id = ?",
+                                [.text(try encode(normalized)), .text(cameraID)]
+                            )
+                        }
+                    }
+
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v7"), .double(Date().timeIntervalSince1970)]
                     )
                 }
             }
@@ -312,10 +366,11 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.query("""
                 SELECT id, title, objectClass, confidence, cameraID, cameraName, boxes, startedAt, duration,
-                       zone, reviewed, summary, snapshotPath
+                       zone, reviewed, summary, snapshotPath, tags
                 FROM event ORDER BY startedAt DESC
                 """) { row in
                 let boxes: [BoundingBox] = try decode([BoundingBox].self, from: row.string(6))
+                let tags: [String] = (try? decode([String].self, from: row.string(13))) ?? []
                 return DetectionEvent(
                     id: row.string(0),
                     title: row.string(1),
@@ -329,7 +384,8 @@ public final class AppDatabase: @unchecked Sendable {
                     zone: row.string(9),
                     reviewed: row.bool(10),
                     summary: row.string(11),
-                    snapshotPath: row.string(12).isEmpty ? nil : row.string(12)
+                    snapshotPath: row.string(12).isEmpty ? nil : row.string(12),
+                    tags: tags
                 )
             }
         }
@@ -339,13 +395,14 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.run("""
                 INSERT INTO event (id, title, objectClass, confidence, cameraID, cameraName, boxes, startedAt,
-                                   duration, zone, reviewed, summary, snapshotPath)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   duration, zone, reviewed, summary, snapshotPath, tags)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title, objectClass = excluded.objectClass, confidence = excluded.confidence,
                     cameraID = excluded.cameraID, cameraName = excluded.cameraName, boxes = excluded.boxes,
                     startedAt = excluded.startedAt, duration = excluded.duration, zone = excluded.zone,
-                    reviewed = excluded.reviewed, summary = excluded.summary, snapshotPath = excluded.snapshotPath
+                    reviewed = excluded.reviewed, summary = excluded.summary, snapshotPath = excluded.snapshotPath,
+                    tags = excluded.tags
                 """, [
                     .text(event.id),
                     .text(event.title),
@@ -360,6 +417,7 @@ public final class AppDatabase: @unchecked Sendable {
                     .int(event.reviewed ? 1 : 0),
                     .text(event.summary),
                     event.snapshotPath.map { .text($0) } ?? .null,
+                    .text(try encode(event.tags)),
                 ])
         }
     }
@@ -449,7 +507,7 @@ public final class AppDatabase: @unchecked Sendable {
                 settings.confidence = row.double(0)
                 settings.minObjectSize = row.double(1)
                 settings.detectionFPS = row.int(2)
-                settings.enabledObjects = try decode([ObjectClass].self, from: row.string(3))
+                settings.enabledObjects = Camera.normalizedObjects(try decode([ObjectClass].self, from: row.string(3)))
                 settings.recordingRetentionDays = row.int(4)
                 return settings
             }.first

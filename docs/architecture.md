@@ -34,14 +34,16 @@ on-device through Apple frameworks, and state lives in a local database edited i
 | Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
 | Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## Data model (SQLite schema v6)
+## Data model (SQLite schema v7)
 
 - `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
   sortOrder, detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
   detectionFPSOverride, rtspURL, detectionURL (optional substream for detection), recordingMode
   (off | continuous | events).
-- `event` — id, title, objectClass, confidence, cameraID, cameraName, boxes (JSON), startedAt,
-  duration, zone, reviewed, summary, snapshotPath.
+- `event` — id, title, objectClass (person | animal | vehicle | text), confidence, cameraID,
+  cameraName, boxes (JSON), startedAt, duration, zone, reviewed, summary, snapshotPath, tags
+  (JSON; e.g. ["face"], vehicle type). The legacy `face` object class is migrated to
+  `person` + `face` tag in v7 and removed from stored class lists.
 - `region` — id, cameraID, name, kind (zone | mask), points (JSON normalized polygon), enabled,
   sortOrder.
 - `app_settings` — single row: confidence, minObjectSize, detectionFPS, enabledObjects,
@@ -50,7 +52,8 @@ on-device through Apple frameworks, and state lives in a local database edited i
 Migration v3 rebuilt the tables around real data only (RTSP cameras kept, sample data dropped);
 v4 adds per-camera recording mode and the retention setting; v5 adds the remaining per-camera
 detection overrides (objects, minimum object size, detection rate) alongside confidence; v6
-adds the optional per-camera detection stream URL.
+adds the optional per-camera detection stream URL; v7 adds event tags, migrates Face events to
+Person with a `face` tag and cleans legacy `.face` entries from object-class settings.
 
 ## Recording pipeline
 
@@ -74,7 +77,9 @@ adds the optional per-camera detection stream URL.
   and the main pipeline sets `enableDetection: false`; both feed the same event tracker and the
   substream's normalized boxes overlay the main video (same aspect ratio). Vehicle detection
   uses `GenerateObjectnessBasedSaliencyImageRequest` boxes + `ClassifyImageRequest` region
-  classification (Apple Vision has no built-in vehicle bounding-box model). Keep-alive requests
+  classification (Apple Vision has no built-in vehicle bounding-box model). Person detection
+  also runs `DetectFaceRectanglesRequest` and adds a `face` tag when a face overlaps a person
+  box; isolated faces are ignored and Face is no longer a top-level class. Keep-alive requests
   (`GET_PARAMETER`, 15 s) maintain the camera session; a watchdog stops the connection after
   12 s without RTP packets and the app reconnects after a drop.
 - **Live audio:** the SDP's optional AAC track (MPEG4-GENERIC / AAC-hbr, fmtp `config=` →

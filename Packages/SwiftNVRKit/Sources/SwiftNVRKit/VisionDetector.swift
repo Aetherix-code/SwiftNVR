@@ -10,12 +10,21 @@ public struct Detection: Sendable, Hashable, Codable {
     public let boundingBox: CGRect
     /// Recognized text for `.text` detections; `nil` otherwise.
     public let text: String?
+    /// Secondary attributes, e.g. "face" on a person or a vehicle type label.
+    public let tags: [String]
 
-    public init(objectClass: ObjectClass, confidence: Double, boundingBox: CGRect, text: String? = nil) {
+    public init(
+        objectClass: ObjectClass,
+        confidence: Double,
+        boundingBox: CGRect,
+        text: String? = nil,
+        tags: [String] = []
+    ) {
         self.objectClass = objectClass
         self.confidence = confidence
         self.boundingBox = boundingBox
         self.text = text
+        self.tags = tags
     }
 
     public var confidenceText: String { String(format: "%.2f", confidence) }
@@ -35,9 +44,9 @@ public struct Detection: Sendable, Hashable, Codable {
 
 /// Apple-native object detection built entirely on the Vision framework's on-device models:
 ///
-/// - Person  → `DetectHumanRectanglesRequest`
+/// - Person  → `DetectHumanRectanglesRequest` (+ `DetectFaceRectanglesRequest` to add a
+///             `face` tag when a face falls inside a person box; isolated faces are ignored)
 /// - Animal  → `RecognizeAnimalsRequest` (cats, dogs)
-/// - Face    → `DetectFaceRectanglesRequest`
 /// - Text    → `RecognizeTextRequest`
 /// - Vehicle → `GenerateObjectnessBasedSaliencyImageRequest` to propose object boxes, then
 ///             `ClassifyImageRequest` on each region to check for car/vehicle labels
@@ -74,10 +83,7 @@ public struct VisionDetector: Sendable {
         var detections: [Detection] = []
 
         if enabledClasses.contains(.person) {
-            let observations = try await DetectHumanRectanglesRequest().perform(on: image, orientation: orientation)
-            detections += observations.map {
-                makeDetection(.person, confidence: Double($0.confidence), from: $0.boundingBox)
-            }
+            detections += try await personDetections(in: image, orientation: orientation)
         }
 
         if enabledClasses.contains(.animal) {
@@ -88,13 +94,6 @@ public struct VisionDetector: Sendable {
                 // as independent signals; multiply them for a single score.
                 let confidence = Double(observation.confidence) * Double(label.confidence)
                 return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
-            }
-        }
-
-        if enabledClasses.contains(.face) {
-            let observations = try await DetectFaceRectanglesRequest().perform(on: image, orientation: orientation)
-            detections += observations.map {
-                makeDetection(.face, confidence: Double($0.confidence), from: $0.boundingBox)
             }
         }
 
@@ -118,10 +117,7 @@ public struct VisionDetector: Sendable {
         var detections: [Detection] = []
 
         if enabledClasses.contains(.person) {
-            let observations = try await DetectHumanRectanglesRequest().perform(on: pixelBuffer, orientation: orientation)
-            detections += observations.map {
-                makeDetection(.person, confidence: Double($0.confidence), from: $0.boundingBox)
-            }
+            detections += try await personDetections(in: pixelBuffer, orientation: orientation)
         }
 
         if enabledClasses.contains(.animal) {
@@ -130,13 +126,6 @@ public struct VisionDetector: Sendable {
                 guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
                 let confidence = Double(observation.confidence) * Double(label.confidence)
                 return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
-            }
-        }
-
-        if enabledClasses.contains(.face) {
-            let observations = try await DetectFaceRectanglesRequest().perform(on: pixelBuffer, orientation: orientation)
-            detections += observations.map {
-                makeDetection(.face, confidence: Double($0.confidence), from: $0.boundingBox)
             }
         }
 
@@ -167,11 +156,11 @@ public struct VisionDetector: Sendable {
         "bicycle", "suv", "coupe", "sedan", "hatchback", "van", "minibus", "fire engine",
     ]
 
-    private func vehicleConfidence(for results: [ClassificationObservation]) -> Double? {
+    private func vehicleLabel(for results: [ClassificationObservation]) -> (confidence: Double, label: String)? {
         results
             .filter { Self.vehicleLabels.contains($0.identifier.lowercased()) }
-            .map { Double($0.confidence) }
-            .max()
+            .max { $0.confidence < $1.confidence }
+            .map { (Double($0.confidence), $0.identifier.lowercased()) }
     }
 
     private func vehicleDetections(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
@@ -182,9 +171,9 @@ public struct VisionDetector: Sendable {
             var classify = ClassifyImageRequest()
             classify.regionOfInterest = object.boundingBox
             let results = try await classify.perform(on: image, orientation: orientation)
-            guard let labelConfidence = vehicleConfidence(for: results) else { continue }
-            let confidence = max(labelConfidence, Double(object.confidence))
-            detections.append(makeDetection(.vehicle, confidence: confidence, from: object.boundingBox))
+            guard let match = vehicleLabel(for: results) else { continue }
+            let confidence = max(match.confidence, Double(object.confidence))
+            detections.append(makeDetection(.vehicle, confidence: confidence, from: object.boundingBox, tags: [match.label]))
         }
         return detections
     }
@@ -197,9 +186,9 @@ public struct VisionDetector: Sendable {
             var classify = ClassifyImageRequest()
             classify.regionOfInterest = object.boundingBox
             let results = try await classify.perform(on: pixelBuffer, orientation: orientation)
-            guard let labelConfidence = vehicleConfidence(for: results) else { continue }
-            let confidence = max(labelConfidence, Double(object.confidence))
-            detections.append(makeDetection(.vehicle, confidence: confidence, from: object.boundingBox))
+            guard let match = vehicleLabel(for: results) else { continue }
+            let confidence = max(match.confidence, Double(object.confidence))
+            detections.append(makeDetection(.vehicle, confidence: confidence, from: object.boundingBox, tags: [match.label]))
         }
         return detections
     }
@@ -210,14 +199,63 @@ public struct VisionDetector: Sendable {
         _ objectClass: ObjectClass,
         confidence: Double,
         from normalized: NormalizedRect,
-        text: String? = nil
+        text: String? = nil,
+        tags: [String] = []
     ) -> Detection {
         Detection(
             objectClass: objectClass,
             confidence: confidence,
             boundingBox: Self.topLeftNormalizedRect(from: normalized),
-            text: text
+            text: text,
+            tags: tags
         )
+    }
+
+    // MARK: - People (+ face attribute)
+
+    private func personDetections(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
+        let humans = try await DetectHumanRectanglesRequest().perform(on: image, orientation: orientation)
+        let faces = try await DetectFaceRectanglesRequest().perform(on: image, orientation: orientation)
+        let faceBoxes = faces.map { Self.topLeftNormalizedRect(from: $0.boundingBox) }
+        return humans.map { observation in
+            let box = Self.topLeftNormalizedRect(from: observation.boundingBox)
+            let hasFace = faceBoxes.contains { Self.face($0, belongsTo: box) }
+            return makeDetection(
+                .person,
+                confidence: Double(observation.confidence),
+                from: observation.boundingBox,
+                tags: hasFace ? ["face"] : []
+            )
+        }
+    }
+
+    private func personDetections(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
+        let humans = try await DetectHumanRectanglesRequest().perform(on: pixelBuffer, orientation: orientation)
+        let faces = try await DetectFaceRectanglesRequest().perform(on: pixelBuffer, orientation: orientation)
+        let faceBoxes = faces.map { Self.topLeftNormalizedRect(from: $0.boundingBox) }
+        return humans.map { observation in
+            let box = Self.topLeftNormalizedRect(from: observation.boundingBox)
+            let hasFace = faceBoxes.contains { Self.face($0, belongsTo: box) }
+            return makeDetection(
+                .person,
+                confidence: Double(observation.confidence),
+                from: observation.boundingBox,
+                tags: hasFace ? ["face"] : []
+            )
+        }
+    }
+
+    /// A face belongs to a person when its center is inside the person box (with a small margin)
+    /// or when a significant part of the face box overlaps the person box.
+    private static func face(_ face: CGRect, belongsTo person: CGRect) -> Bool {
+        let marginX = person.width * 0.08
+        let marginY = person.height * 0.08
+        let expanded = person.insetBy(dx: -marginX, dy: -marginY)
+        let center = CGPoint(x: face.midX, y: face.midY)
+        if expanded.contains(center) { return true }
+        let intersection = face.intersection(person)
+        guard !intersection.isNull else { return false }
+        return intersection.width * intersection.height >= face.width * face.height * 0.3
     }
 
     /// Vision uses a bottom-left normalized origin; views and `BoundingBox` use top-left.

@@ -88,9 +88,9 @@ extension ObjectClass {
         switch self {
         case .person: Theme.amber
         case .animal: Theme.green
-        case .face: Theme.purple
-        case .text: Theme.blue
         case .vehicle: Color(hex: 0x5AC8FA)
+        case .text: Theme.blue
+        case .face: Theme.amber
         }
     }
 
@@ -98,9 +98,9 @@ extension ObjectClass {
         switch self {
         case .person: "person.fill"
         case .animal: "pawprint.fill"
-        case .face: "face.smiling"
-        case .text: "text.viewfinder"
         case .vehicle: "car.fill"
+        case .text: "text.viewfinder"
+        case .face: "person.fill"
         }
     }
 }
@@ -193,9 +193,8 @@ struct ClassLegend: View {
         HStack(spacing: 10) {
             MiniLegend(color: Theme.amber, title: "People")
             MiniLegend(color: Theme.green, title: "Animals")
-            MiniLegend(color: Theme.purple, title: "Faces")
-            MiniLegend(color: Theme.blue, title: "Text")
             MiniLegend(color: Color(hex: 0x5AC8FA), title: "Vehicles")
+            MiniLegend(color: Theme.blue, title: "Text")
         }
     }
 }

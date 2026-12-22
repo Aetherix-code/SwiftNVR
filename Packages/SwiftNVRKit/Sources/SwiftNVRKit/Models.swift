@@ -5,15 +5,21 @@ import Foundation
 
 /// Object classes SwiftNVR can detect using Apple's built-in Vision models.
 public enum ObjectClass: String, Codable, Sendable, CaseIterable {
-    case person, animal, face, text, vehicle
+    case person, animal, vehicle, text
+    /// Legacy class from earlier versions. Faces are now detected as an attribute (`face` tag)
+    /// of Person events; this case is kept only so old stored values still decode.
+    case face
+
+    /// Active primary classes shown in the UI. `.face` is intentionally excluded.
+    public static var allCases: [ObjectClass] { [.person, .animal, .vehicle, .text] }
 
     public var title: String {
         switch self {
         case .person: "Person"
         case .animal: "Animal"
-        case .face: "Face"
-        case .text: "Text"
         case .vehicle: "Vehicle"
+        case .text: "Text"
+        case .face: "Person"
         }
     }
 
@@ -190,10 +196,18 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
             || detectionFPSOverride != nil
     }
 
+    /// Maps the legacy `.face` class onto `.person` (faces are a tag on person events).
+    public static func normalizedObjects(_ objects: [ObjectClass]) -> [ObjectClass] {
+        guard objects.contains(.face) else { return objects }
+        var result = objects.filter { $0 != .face }
+        if !result.contains(.person) { result.insert(.person, at: 0) }
+        return result
+    }
+
     /// Overrides merged on top of the global defaults, with every field filled in.
     public func resolvedDetectionOverride(global: AppSettings) -> DetectionOverride {
         DetectionOverride(
-            enabledObjects: detectionObjectsOverride ?? global.enabledObjects,
+            enabledObjects: Self.normalizedObjects(detectionObjectsOverride ?? global.enabledObjects),
             confidence: detectionConfidenceOverride ?? global.confidence,
             minObjectSize: detectionMinObjectSizeOverride ?? global.minObjectSize,
             detectionFPS: detectionFPSOverride ?? global.detectionFPS
@@ -219,6 +233,8 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
     public var summary: String
     /// Absolute path of the JPEG snapshot captured when the track started, if any.
     public var snapshotPath: String?
+    /// Secondary attributes such as "face" on person events or a vehicle type label.
+    public var tags: [String]
 
     public init(
         id: String,
@@ -233,7 +249,8 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
         zone: String,
         reviewed: Bool = false,
         summary: String,
-        snapshotPath: String? = nil
+        snapshotPath: String? = nil,
+        tags: [String] = []
     ) {
         self.id = id
         self.title = title
@@ -248,9 +265,12 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
         self.reviewed = reviewed
         self.summary = summary
         self.snapshotPath = snapshotPath
+        self.tags = tags
     }
 
     public var objectLabel: String { objectClass.title }
+
+    public var hasFaceTag: Bool { tags.contains("face") }
 
     public var confidenceText: String { String(format: "%.2f", confidence) }
 
@@ -325,12 +345,15 @@ public struct AppSettings: Codable, Sendable, Hashable {
     }
 
     public mutating func toggleObject(_ object: ObjectClass) {
+        guard object != .face else { return }
+        enabledObjects.removeAll { $0 == .face }
         if let index = enabledObjects.firstIndex(of: object) {
             enabledObjects.remove(at: index)
         } else {
             enabledObjects.append(object)
         }
-        enabledObjects.sort { ObjectClass.allCases.firstIndex(of: $0)! < ObjectClass.allCases.firstIndex(of: $1)! }
+        let order = ObjectClass.allCases
+        enabledObjects.sort { (order.firstIndex(of: $0) ?? Int.max) < (order.firstIndex(of: $1) ?? Int.max) }
     }
 }
 

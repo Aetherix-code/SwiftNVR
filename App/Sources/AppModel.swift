@@ -293,7 +293,6 @@ final class AppModel {
         switch inboxFilter {
         case "People": events.filter { $0.objectClass == .person }
         case "Animals": events.filter { $0.objectClass == .animal }
-        case "Faces": events.filter { $0.objectClass == .face }
         case "Text": events.filter { $0.objectClass == .text }
         case "Vehicles": events.filter { $0.objectClass == .vehicle }
         default: events
@@ -458,9 +457,8 @@ final class AppModel {
     /// Global detection settings with per-camera overrides applied.
     private func effectiveSettings(for camera: Camera, detecting: Bool = true) -> AppSettings {
         var effective = settings
-        if let objects = camera.detectionObjectsOverride {
-            effective.enabledObjects = objects
-        }
+        let objects = camera.detectionObjectsOverride ?? settings.enabledObjects
+        effective.enabledObjects = Camera.normalizedObjects(objects)
         if let override = camera.detectionConfidenceOverride {
             effective.confidence = override
         }
@@ -697,6 +695,10 @@ final class AppModel {
         let summary: String
         if track.objectClass == .text, let text = track.text, !text.isEmpty {
             summary = "Text recognized: “\(text)”."
+        } else if track.objectClass == .person, track.tags.contains("face") {
+            summary = "Person detected on \(camera.name) (face visible)."
+        } else if let detail = track.tags.first, track.objectClass == .vehicle {
+            summary = "Vehicle detected on \(camera.name) (\(detail))."
         } else {
             summary = "\(track.objectClass.title) detected on \(camera.name)."
         }
@@ -719,7 +721,8 @@ final class AppModel {
             zone: zone,
             reviewed: false,
             summary: summary,
-            snapshotPath: snapshotPath
+            snapshotPath: snapshotPath,
+            tags: track.tags
         )
         events.insert(event, at: 0)
         openEvents[cameraID, default: [:]][track.id] = OpenEvent(eventID: eventID, startedAt: date)

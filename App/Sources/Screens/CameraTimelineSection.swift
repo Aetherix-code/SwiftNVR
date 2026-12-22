@@ -6,10 +6,11 @@ import AVFoundation
 
 // MARK: - Timeline model
 
-/// A detection event with the recording clips that overlap it.
+/// A detection event and whether a recording covers it (from the user's perspective the event
+/// itself is the recording, so there is no separate recording entity on the timeline).
 private struct TimelineEventNode: Identifiable {
     let event: DetectionEvent
-    let recordings: [CameraRecording]
+    let hasVideo: Bool
 
     var id: String { event.id }
     var date: Date { event.startedAt }
@@ -22,14 +23,14 @@ private struct TimelineDaySection: Identifiable {
     let nodes: [TimelineEventNode]
 }
 
-/// Associates clips with the events they overlap. Clips that overlap no event are not shown
-/// on the timeline: recordings only appear as part of an event.
+/// Determines which events have a recording covering them. Clips that overlap no event stay
+/// hidden; events are the only timeline entities.
 private func timelineSections(
     events: [DetectionEvent],
     clips: [CameraRecording],
     calendar: Calendar
 ) -> [TimelineDaySection] {
-    var clipsByEvent: [String: [CameraRecording]] = [:]
+    var eventsWithVideo: Set<String> = []
 
     for clip in clips {
         let clipStart = clip.startedAt
@@ -38,15 +39,12 @@ private func timelineSections(
             let eventStart = event.startedAt
             let eventEnd = eventStart.addingTimeInterval(max(event.duration, 1))
             guard clipStart < eventEnd, clipEnd > eventStart else { continue }
-            clipsByEvent[event.id, default: []].append(clip)
+            eventsWithVideo.insert(event.id)
         }
     }
 
     let nodes = events.map { event in
-        TimelineEventNode(
-            event: event,
-            recordings: (clipsByEvent[event.id] ?? []).sorted { $0.startedAt < $1.startedAt }
-        )
+        TimelineEventNode(event: event, hasVideo: eventsWithVideo.contains(event.id))
     }
 
     let grouped = Dictionary(grouping: nodes) { calendar.startOfDay(for: $0.date) }
@@ -97,26 +95,14 @@ private struct TimelineRowOffsetKey: PreferenceKey {
 
 // MARK: - Panel
 
-private enum TimelineSheet: Identifiable {
-    case event(DetectionEvent)
-    case recording(CameraRecording)
-
-    var id: String {
-        switch self {
-        case .event(let event): "event-\(event.id)"
-        case .recording(let recording): "recording-\(recording.id)"
-        }
-    }
-}
-
 /// Full-width timeline card on the camera screen: a multi-day colorful timeline that scrolls
-/// horizontally in sync with the event list below it. Only events are listed; recording clips
-/// appear solely inside the event they overlap.
+/// horizontally in sync with the event list below it. Events are the only entities; a recording
+/// is simply the event's video, opened inside the event modal.
 struct CameraTimelinePanel: View {
     @Environment(AppModel.self) private var model
     let camera: Camera
 
-    @State private var activeSheet: TimelineSheet?
+    @State private var activeEvent: DetectionEvent?
     @State private var cursorDate: Date?
 
     var body: some View {
@@ -134,7 +120,7 @@ struct CameraTimelinePanel: View {
                 events: events,
                 days: stripDays,
                 cursorDate: cursor,
-                onOpenEvent: { activeSheet = .event($0) }
+                onOpenEvent: { activeEvent = $0 }
             )
 
             if sections.isEmpty {
@@ -147,14 +133,7 @@ struct CameraTimelinePanel: View {
                                 ForEach(section.nodes) { node in
                                     TimelineNodeRow(
                                         node: node,
-                                        onOpenEvent: { activeSheet = .event($0) },
-                                        onPlay: { activeSheet = .recording($0) },
-                                        onDelete: { clip in
-                                            if case .recording(let current) = activeSheet, current.id == clip.id {
-                                                activeSheet = nil
-                                            }
-                                            model.deleteRecording(clip)
-                                        }
+                                        onOpenEvent: { activeEvent = $0 }
                                     )
                                     .background(
                                         GeometryReader { geo in
@@ -191,13 +170,8 @@ struct CameraTimelinePanel: View {
                 model.refreshRecordings()
             }
         }
-        .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case .event(let event):
-                CameraEventModal(event: event)
-            case .recording(let recording):
-                RecordingPlayerView(recording: recording)
-            }
+        .sheet(item: $activeEvent) { event in
+            CameraEventModal(event: event)
         }
     }
 
@@ -462,8 +436,6 @@ private struct TimelineNodeRow: View {
     @Environment(AppModel.self) private var model
     let node: TimelineEventNode
     let onOpenEvent: (DetectionEvent) -> Void
-    let onPlay: (CameraRecording) -> Void
-    let onDelete: (CameraRecording) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -490,25 +462,11 @@ private struct TimelineNodeRow: View {
             }
             .frame(width: 26)
 
-            VStack(alignment: .leading, spacing: 5) {
-                TimelineEventCard(
-                    event: node.event,
-                    clipCount: node.recordings.count,
-                    onOpen: { onOpenEvent(node.event) }
-                )
-                if !node.recordings.isEmpty {
-                    VStack(spacing: 3) {
-                        ForEach(node.recordings) { clip in
-                            TimelineClipRow(
-                                recording: clip,
-                                onPlay: { onPlay(clip) },
-                                onDelete: { onDelete(clip) }
-                            )
-                        }
-                    }
-                    .padding(.leading, 8)
-                }
-            }
+            TimelineEventCard(
+                event: node.event,
+                hasVideo: node.hasVideo,
+                onOpen: { onOpenEvent(node.event) }
+            )
             .padding(.leading, 2)
             .padding(.bottom, 10)
         }
@@ -524,7 +482,7 @@ private struct TimelineNodeRow: View {
 private struct TimelineEventCard: View {
     @Environment(AppModel.self) private var model
     let event: DetectionEvent
-    let clipCount: Int
+    let hasVideo: Bool
     let onOpen: () -> Void
 
     @State private var hovering = false
@@ -532,26 +490,35 @@ private struct TimelineEventCard: View {
     var body: some View {
         Button(action: onOpen) {
             HStack(spacing: 10) {
-                EventThumbnail(event: event)
-                    .frame(width: 72, height: 45)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.line, lineWidth: 1))
+                ZStack {
+                    EventThumbnail(event: event)
+                        .frame(width: 72, height: 45)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.line, lineWidth: 1))
+                    if hasVideo {
+                        Circle()
+                            .fill(Color.black.opacity(0.55))
+                            .frame(width: 24, height: 24)
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .offset(x: 1)
+                    }
+                }
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(event.title)
                             .font(.system(size: 12.5, weight: .semibold))
                             .lineLimit(1)
-                        if clipCount > 0 {
-                            HStack(spacing: 3) {
-                                Circle().fill(Theme.red).frame(width: 5, height: 5)
-                                Text("\(clipCount) clip\(clipCount == 1 ? "" : "s")")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(Color(hex: 0xFF9A92))
-                            }
-                            .padding(.horizontal, 5)
-                            .frame(height: 17)
-                            .background(Theme.red.opacity(0.14), in: Capsule())
+                        ForEach(event.tags.prefix(2), id: \.self) { tag in
+                            Text(tag.capitalized)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Theme.text2)
+                                .padding(.horizontal, 5)
+                                .frame(height: 16)
+                                .background(Color.white.opacity(0.07), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
                         }
                     }
                     Text(metaText)
@@ -560,9 +527,9 @@ private struct TimelineEventCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.text3)
+                Image(systemName: hasVideo ? "play.circle.fill" : "chevron.right")
+                    .font(.system(size: hasVideo ? 15 : 10, weight: .semibold))
+                    .foregroundStyle(hasVideo ? Color.white.opacity(0.85) : Theme.text3)
             }
             .padding(7)
             .background(
@@ -576,6 +543,7 @@ private struct TimelineEventCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(hasVideo ? "Play event video" : "Open event")
         .onHover { hovering = $0 }
     }
 
@@ -584,60 +552,6 @@ private struct TimelineEventCard: View {
         if event.zone != "—" { parts.insert("Zone: \(event.zone)", at: 1) }
         if event.reviewed { parts.append("Reviewed") }
         return parts.joined(separator: " · ")
-    }
-}
-
-private struct TimelineClipRow: View {
-    let recording: CameraRecording
-    let onPlay: () -> Void
-    let onDelete: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button(action: onPlay) {
-                HStack(spacing: 8) {
-                    ZStack {
-                        Circle().fill(Theme.red.opacity(hovering ? 0.28 : 0.16))
-                        Circle().strokeBorder(Theme.red.opacity(0.45), lineWidth: 1)
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(Color(hex: 0xFF9A92))
-                            .offset(x: 0.8)
-                    }
-                    .frame(width: 22, height: 22)
-
-                    Text("Recording \(RecordingTime.clock(for: recording.startedAt))")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    Text("· \(recording.sizeText)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.text3)
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Play recording")
-
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(hovering ? Theme.red : Theme.text3)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Delete recording")
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hovering ? 0.055 : 0.03)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
-        .onHover { hovering = $0 }
     }
 }
 
@@ -748,10 +662,10 @@ struct CameraEventModal: View {
                 }
 
                 HStack(spacing: 8) {
-                    Image(systemName: "record.circle.fill")
+                    Image(systemName: "play.rectangle.fill")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.red)
-                    Text("Recording \(RecordingTime.clock(for: clip.startedAt)) · \(clip.sizeText)")
+                    Text("Video · \(RecordingTime.clock(for: clip.startedAt)) · \(clip.sizeText)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.text2)
                         .lineLimit(1)
@@ -787,7 +701,7 @@ struct CameraEventModal: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
                 }
-                Text("No recording covers this event.")
+                Text("No video saved for this event.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.text3)
             }
@@ -804,6 +718,20 @@ struct CameraEventModal: View {
                 .font(.system(size: 12))
                 .lineSpacing(2)
                 .foregroundStyle(Theme.text2)
+
+            if !event.tags.isEmpty {
+                HStack(spacing: 5) {
+                    ForEach(event.tags, id: \.self) { tag in
+                        Text(tag.capitalized)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Theme.text2)
+                            .padding(.horizontal, 7)
+                            .frame(height: 20)
+                            .background(Color.white.opacity(0.07), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+                    }
+                }
+            }
 
             HStack(spacing: 7) {
                 DetCell(title: "Detected", value: event.detectionText)
@@ -862,7 +790,7 @@ struct RecordingPlayerView: View {
     private var header: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Recording")
+                Text("Video")
                     .font(.system(size: 15, weight: .semibold))
                     .tracking(-0.2)
                 Text("\(RecordingTime.full(for: recording.startedAt)) · \(recording.sizeText)")

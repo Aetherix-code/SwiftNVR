@@ -4,7 +4,7 @@ import SwiftNVRKit
 struct InboxScreen: View {
     @Environment(AppModel.self) private var model
 
-    private let filters = ["All", "People", "Animals", "Faces", "Text", "Vehicles"]
+    private let filters = ["All", "People", "Animals", "Vehicles", "Text"]
 
     private var subtitle: String {
         let today = model.eventsTodayCount
@@ -170,11 +170,24 @@ struct EventDetailPanel: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.text3)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text(event.summary)
                     .font(.system(size: 12))
                     .lineSpacing(2)
                     .foregroundStyle(Theme.text2)
+                if !event.tags.isEmpty {
+                    HStack(spacing: 5) {
+                        ForEach(event.tags, id: \.self) { tag in
+                            Text(tag.capitalized)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Theme.text2)
+                                .padding(.horizontal, 7)
+                                .frame(height: 20)
+                                .background(Color.white.opacity(0.07), in: Capsule())
+                                .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
+                        }
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -188,34 +201,19 @@ struct EventDetailPanel: View {
             }
 
             if !linkedRecordings.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Recordings")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.text3)
-                    ForEach(linkedRecordings) { clip in
+                VStack(spacing: 6) {
+                    ForEach(Array(linkedRecordings.enumerated()), id: \.element.id) { index, clip in
                         Button {
                             playing = clip
                         } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 13))
-                                    .foregroundStyle(Color(hex: 0xFF9A92))
-                                Text("Recording \(RecordingTime.clock(for: clip.startedAt))")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .lineLimit(1)
-                                Spacer(minLength: 6)
-                                Text(clip.sizeText)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(Theme.text3)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
-                            .contentShape(Rectangle())
+                            Label(
+                                linkedRecordings.count == 1 ? "Play Video" : "Play Part \(index + 1)",
+                                systemImage: "play.fill"
+                            )
+                            .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.plain)
-                        .help("Play recording")
+                        .buttonStyle(ChromeButtonStyle(kind: .standard))
+                        .help("Play event video")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
