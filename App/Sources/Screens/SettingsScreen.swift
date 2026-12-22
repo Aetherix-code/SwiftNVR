@@ -729,7 +729,8 @@ struct ZonesSettingsPanel: View {
             dragStartLocation = value.startLocation
             if let index = draftPointIndex(near: value.startLocation, size: size) {
                 draggingPointIndex = index
-                lastPointClickIndex = nil
+                // Keep lastPointClickIndex so the second click of a double-click can still
+                // see which point was clicked first; it is cleared on a real drag or another click.
             }
         }
         guard mode == .zone || mode == .mask,
@@ -750,7 +751,7 @@ struct ZonesSettingsPanel: View {
             if distance < 4 {
                 // A click (not a drag) on an existing point: second click deletes it.
                 let now = Date()
-                if lastPointClickIndex == index, now.timeIntervalSince(lastPointClickTime) < 0.45 {
+                if lastPointClickIndex == index, now.timeIntervalSince(lastPointClickTime) <= 0.6 {
                     if draftPoints.indices.contains(index) {
                         draftPoints.remove(at: index)
                     }
