@@ -190,25 +190,42 @@ public enum CameraDiscovery {
             return []
         }
 
-        var modelName: String?
+        var scopeNames: [String] = []
         var hardware: String?
         if let scopes {
             for scope in scopes.split(whereSeparator: { $0.isWhitespace }).map(String.init) {
                 let lower = scope.lowercased()
+                guard let last = scope.split(separator: "/").last else { continue }
+                let value = String(last).removingPercentEncoding ?? String(last)
                 if lower.contains("/name/") {
-                    modelName = scope.split(separator: "/").last.map { String($0).removingPercentEncoding ?? String($0) }
+                    scopeNames.append(value)
                 } else if lower.contains("/hardware/") {
-                    hardware = scope.split(separator: "/").last.map { String($0).removingPercentEncoding ?? String($0) }
+                    hardware = value
                 }
             }
         }
-        let name = modelName ?? hardware ?? "ONVIF Camera"
-        let guessText = [name, hardware ?? "", scopes ?? "", firstURL].joined(separator: " ")
+
+        // Prefer a specific model/hardware value over generic ONVIF names like "IPC"/"IPC-BO".
+        let genericNames: Set<String> = ["ipc", "ipc-bo", "camera", "network camera", "onvif", ""]
+        let specificName = scopeNames.first { !genericNames.contains($0.lowercased()) }
+        let model = hardware ?? specificName ?? scopeNames.first ?? "ONVIF Camera"
+        let guessText = ([model, scopeNames.joined(separator: " "), scopes ?? "", firstURL].joined(separator: " "))
         let brand = CameraBrandPreset.guessBrand(from: guessText)
+
+        let displayName: String
+        if let brand {
+            if model.lowercased().contains(brand.name.lowercased()) || model.lowercased().contains("reolink") || model.lowercased().contains("tapo") {
+                displayName = model
+            } else {
+                displayName = "\(brand.name) \(model)"
+            }
+        } else {
+            displayName = model
+        }
 
         return [DiscoveredCamera(
             id: "onvif-\(host)",
-            name: name,
+            name: displayName,
             host: host,
             port: nil,
             source: "ONVIF",

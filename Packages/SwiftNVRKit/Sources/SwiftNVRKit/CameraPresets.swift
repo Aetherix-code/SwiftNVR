@@ -135,15 +135,47 @@ public struct CameraBrandPreset: Identifiable, Sendable, Hashable {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    /// Best-effort brand guess from a discovered camera's name/model.
+    /// Best-effort brand guess from a discovered camera's name, hardware/model, ONVIF scopes
+    /// or endpoint. Many ONVIF cameras only expose a generic name ("IPC") in their scopes, but
+    /// put a recognizable hardware model there (e.g. Reolink CX810/P334/E1Zoom, Tapo C222).
     public static func guessBrand(from text: String) -> CameraBrandPreset? {
         let lower = text.lowercased()
-        if lower.contains("reolink") { return .reolink }
-        if lower.contains("hikvision") || lower.contains("hik") { return .hikvision }
-        if lower.contains("dahua") || lower.contains("amcrest") { return .dahua }
-        if lower.contains("axis") { return .axis }
-        if lower.contains("uniview") || lower.contains("unv") { return .uniview }
-        if lower.contains("tapo") || lower.contains("tp-link") || lower.contains("tplink") { return .tapo }
+        if lower.contains("reolink") || lower.contains("rlc-") || lower.contains("rlk") ||
+            lower.contains("trackmix") || lower.contains("argus") || lower.contains("e1zoom") ||
+            lower.contains("e1 pro") || lower.contains("e1 outdoor") || lower.contains("e1 outdoor") ||
+            lower.contains("videodoorbell") || lower.contains("doorbell") ||
+            lower.contains("cxm1") || lower.contains("cx410") || lower.contains("cx810") ||
+            lower.contains("p334") || lower.contains("p434") || lower.contains("b400") ||
+            lower.contains("b500") || lower.contains("b800") || lower.contains("d400") ||
+            lower.contains("d500") || lower.contains("d800") || lower.contains("duo") {
+            return .reolink
+        }
+        if lower.contains("tapo") || lower.contains("tp-link") || lower.contains("tplink") ||
+            Self.matches(lower, pattern: #"\bc[2-5][0-9]{2}[a-z]*\b"#) {
+            return .tapo
+        }
+        if lower.contains("hikvision") || lower.contains("hik") ||
+            Self.matches(lower, pattern: #"\b(i)?ds-[0-9]"#) || lower.contains("ids-") {
+            return .hikvision
+        }
+        if lower.contains("dahua") || lower.contains("amcrest") ||
+            lower.contains("ipc-h") || lower.contains("dh-ipc") || lower.contains("dh-") ||
+            Self.matches(lower, pattern: #"\bip[2458]m[a-z0-9]*\b"#) {
+            return .dahua
+        }
+        if lower.contains("uniview") || lower.contains("unv") ||
+            Self.matches(lower, pattern: #"\bipc[2368][0-9]{3}"#) {
+            return .uniview
+        }
+        if lower.contains("axis") {
+            return .axis
+        }
         return nil
+    }
+
+    private static func matches(_ text: String, pattern: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return false }
+        let range = NSRange(text.startIndex..., in: text)
+        return regex.firstMatch(in: text, range: range) != nil
     }
 }

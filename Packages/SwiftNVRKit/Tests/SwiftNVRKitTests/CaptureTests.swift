@@ -546,7 +546,13 @@ struct CaptureTests {
 
         #expect(CameraBrandPreset.cleanedHost("rtsp://admin:pw@192.168.1.50:554/stream") == "192.168.1.50")
         #expect(CameraBrandPreset.guessBrand(from: "Reolink RLC-810A")?.id == "reolink")
+        #expect(CameraBrandPreset.guessBrand(from: "CX810")?.id == "reolink")
+        #expect(CameraBrandPreset.guessBrand(from: "P334")?.id == "reolink")
+        #expect(CameraBrandPreset.guessBrand(from: "E1Zoom")?.id == "reolink")
+        #expect(CameraBrandPreset.guessBrand(from: "C222")?.id == "tapo")
+        #expect(CameraBrandPreset.guessBrand(from: "C320WS")?.id == "tapo")
         #expect(CameraBrandPreset.guessBrand(from: "HIKVISION DS-2CD")?.id == "hikvision")
+        #expect(CameraBrandPreset.guessBrand(from: "IPC-HDW2431T")?.id == "dahua")
         #expect(CameraBrandPreset.guessBrand(from: "Some Camera") == nil)
     }
 
