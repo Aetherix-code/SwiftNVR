@@ -67,19 +67,10 @@ struct CameraRecordingsSection: View {
     @ViewBuilder
     private var emptyState: some View {
         if camera?.recordingMode == .off {
-            HStack(spacing: 10) {
-                Text("Recording is off for this camera.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.text3)
-                Spacer(minLength: 8)
-                Button {
-                    model.beginEditingCamera(cameraID)
-                } label: {
-                    Text("Edit Camera…")
-                }
-                .buttonStyle(ChromeButtonStyle(small: true))
-            }
-            .padding(.vertical, 4)
+            Text("Recording is off for this camera.")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.text3)
+                .padding(.vertical, 4)
         } else {
             Text("No recordings yet.")
                 .font(.system(size: 12))

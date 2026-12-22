@@ -197,23 +197,13 @@ struct CameraRail: View {
                 tint: Theme.blue
             )
 
-            HStack(spacing: 6) {
-                Button {
-                    model.beginEditingCamera(camera.id)
-                } label: {
-                    Label("Edit Camera…", systemImage: "slider.horizontal.3")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(ChromeButtonStyle(small: true))
-
-                Button {
-                    model.openSettings(.zones, cameraID: camera.id)
-                } label: {
-                    Label("Zones & Masks…", systemImage: "pentagon")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(ChromeButtonStyle(small: true))
+            Button {
+                model.openSettings(.zones, cameraID: camera.id)
+            } label: {
+                Label("Zones & Masks…", systemImage: "pentagon")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(ChromeButtonStyle(small: true))
             .padding(.top, 6)
         }
         .padding(11)
