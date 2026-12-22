@@ -48,10 +48,13 @@ cd Packages/SwiftNVRKit && swift test
   the camera page with the same sound controls.
 - **Detection** — Apple Vision built-in models: **Person** (`DetectHumanRectanglesRequest`),
   **Animal** (`RecognizeAnimalsRequest`), **Text** (`RecognizeTextRequest`), **Motion** (adaptive
-  background frame-differencing on a downsampled luma grid, grouped into connected components)
+  background frame-differencing on a downsampled luma grid, with a Low/Medium/High sensitivity
+  setting in Settings → Detection; default Low)
   and **Vehicle** (objectness saliency boxes classified with `ClassifyImageRequest` for
   car/vehicle labels — Apple has no dedicated vehicle detector, so this is best-effort for
   prominent vehicles).
+  Person/Animal/Vehicle detections take precedence over Motion: overlapping motion is suppressed
+  and an open Motion event ends when a person/animal/vehicle event starts.
   `DetectFaceRectanglesRequest` runs as part of Person detection: a face inside a person box
   becomes a `face` tag on that person event instead of a separate event (isolated faces are
   ignored). Events also carry tags such as the vehicle type. Object classes, confidence,

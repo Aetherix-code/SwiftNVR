@@ -64,6 +64,7 @@ struct AppDatabaseTests {
         #expect(settings.storageLimitGB == 50)
         #expect(settings.appearance == .system)
         #expect(settings.recordingSegmentMinutes == 5)
+        #expect(settings.motionSensitivity == .low)
     }
 
     @Test("cameras persist and can be removed")
@@ -162,6 +163,7 @@ struct AppDatabaseTests {
         settings.storageLimitGB = 120
         settings.appearance = .light
         settings.recordingSegmentMinutes = 10
+        settings.motionSensitivity = .medium
         try db.saveSettings(settings)
 
         let reloaded = try db.settings()
@@ -172,6 +174,7 @@ struct AppDatabaseTests {
         #expect(reloaded.storageLimitGB == 120)
         #expect(reloaded.appearance == .light)
         #expect(reloaded.recordingSegmentMinutes == 10)
+        #expect(reloaded.motionSensitivity == .medium)
     }
 
     @Test("regions persist per camera and polygons test containment")

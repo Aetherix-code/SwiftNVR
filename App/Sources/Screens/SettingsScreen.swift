@@ -255,6 +255,18 @@ struct DetectionSettingsPanel: View {
                         SegmentedPicker(options: ["2 fps", "5 fps", "10 fps"], selection: fpsIndex)
                     }
                     .padding(.vertical, 7)
+                    HStack(spacing: 10) {
+                        Text("Motion sensitivity").font(.system(size: 12.5)).foregroundStyle(Theme.text2)
+                        Spacer(minLength: 8)
+                        SegmentedPicker(options: MotionSensitivity.allCases.map(\.title), selection: Binding(
+                            get: { MotionSensitivity.allCases.firstIndex(of: model.settings.motionSensitivity) ?? 0 },
+                            set: { index in
+                                model.settings.motionSensitivity = MotionSensitivity.allCases[index]
+                                model.saveSettings()
+                            }
+                        ))
+                    }
+                    .padding(.vertical, 7)
                 }
             }
         }

@@ -143,6 +143,7 @@ final class AppModel {
     @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
     @ObservationIgnored private var snapshotRepairTask: Task<Void, Never>?
     @ObservationIgnored private var audioPlayers: [String: LiveAudioPlayer] = [:]
+    @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
 
     init() {
         var loaded: AppDatabase
@@ -807,6 +808,18 @@ final class AppModel {
     private func createLiveEvent(from track: TrackedDetection, cameraID: String, at date: Date) {
         guard let camera = camera(withID: cameraID), openEvents[cameraID]?[track.id] == nil else { return }
 
+        if track.objectClass == .motion {
+            // Person/Animal/Vehicle take precedence: while an object event is open, ignore
+            // Motion tracks entirely so a passing person is classified as Person only.
+            if hasOpenObjectEvent(cameraID: cameraID) {
+                suppressedMotionTracks[cameraID, default: []].insert(track.id)
+                return
+            }
+        } else {
+            // A real object is now present; end any open Motion event so the two don't overlap.
+            finishOpenMotionEvents(cameraID: cameraID, at: date)
+        }
+
         // If another track of the same class is already open for this camera, fold it into
         // that event instead of creating overlapping events.
         if let existing = openEvents[cameraID]?.values.first(where: { open in
@@ -862,7 +875,25 @@ final class AppModel {
         }
     }
 
+    private func hasOpenObjectEvent(cameraID: String) -> Bool {
+        guard let open = openEvents[cameraID] else { return false }
+        return open.values.contains { handle in
+            guard let event = events.first(where: { $0.id == handle.eventID }) else { return false }
+            return event.objectClass != .motion
+        }
+    }
+
+    private func finishOpenMotionEvents(cameraID: String, at date: Date) {
+        guard let open = openEvents[cameraID] else { return }
+        for (trackID, handle) in open {
+            guard let event = events.first(where: { $0.id == handle.eventID }),
+                  event.objectClass == .motion else { continue }
+            finishLiveEvent(trackID: trackID, cameraID: cameraID, at: date)
+        }
+    }
+
     private func finishLiveEvent(trackID: Int, cameraID: String, at date: Date) {
+        if suppressedMotionTracks[cameraID]?.remove(trackID) != nil { return }
         guard let handle = openEvents[cameraID]?[trackID] else { return }
         openEvents[cameraID]?[trackID] = nil
         guard let index = events.firstIndex(where: { $0.id == handle.eventID }) else { return }
@@ -875,6 +906,7 @@ final class AppModel {
     }
 
     private func finalizeOpenEvents(for cameraID: String) {
+        suppressedMotionTracks[cameraID] = nil
         guard let open = openEvents[cameraID], !open.isEmpty else { return }
         let now = Date()
         for (_, handle) in open {

@@ -644,6 +644,10 @@ public final class CameraPipeline: @unchecked Sendable {
                 let began = Date()
                 var rawDetections: [Detection] = []
                 if settings.enabledObjects.contains(.motion) {
+                    let sensitivity = settings.motionSensitivity
+                    motionDetector.pixelThreshold = sensitivity.pixelThreshold
+                    motionDetector.minimumCells = sensitivity.minimumCells
+                    motionDetector.minimumTotalCells = sensitivity.minimumTotalCells
                     rawDetections += motionDetector.detect(in: item.pixelBuffer, minimumAreaPercent: settings.minObjectSize)
                 }
                 let visionDetections = (try? await detector.detect(in: item.pixelBuffer)) ?? []

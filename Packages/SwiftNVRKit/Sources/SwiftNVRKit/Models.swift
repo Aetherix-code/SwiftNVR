@@ -42,6 +42,42 @@ public enum RegionKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public enum MotionSensitivity: String, Codable, Sendable, CaseIterable {
+    case low, medium, high
+
+    public var title: String {
+        switch self {
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        }
+    }
+
+    public var pixelThreshold: Int {
+        switch self {
+        case .low: 32
+        case .medium: 24
+        case .high: 16
+        }
+    }
+
+    public var minimumCells: Int {
+        switch self {
+        case .low: 14
+        case .medium: 8
+        case .high: 4
+        }
+    }
+
+    public var minimumTotalCells: Int {
+        switch self {
+        case .low: 22
+        case .medium: 12
+        case .high: 6
+        }
+    }
+}
+
 public enum AppAppearance: String, Codable, Sendable, CaseIterable {
     case system, light, dark
 
@@ -364,6 +400,8 @@ public struct AppSettings: Codable, Sendable, Hashable {
     public var appearance: AppAppearance = .system
     /// How many minutes each continuous/events MP4 file records before rotating.
     public var recordingSegmentMinutes: Int = 5
+    /// Generic motion detector sensitivity (low = fewer false triggers, high = more sensitive).
+    public var motionSensitivity: MotionSensitivity = .low
 
     public init() {}
 

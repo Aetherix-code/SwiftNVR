@@ -34,7 +34,7 @@ on-device through Apple frameworks, and state lives in a local database edited i
 | Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
 | Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## Data model (SQLite schema v12)
+## Data model (SQLite schema v13)
 
 - `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
   sortOrder, detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
@@ -48,7 +48,7 @@ on-device through Apple frameworks, and state lives in a local database edited i
   sortOrder.
 - `app_settings` — single row: confidence, minObjectSize, detectionFPS, enabledObjects,
   recordingRetentionDays, storageLimitGB (default 50), appearance (system | light | dark),
-  recordingSegmentMinutes (default 5).
+  recordingSegmentMinutes (default 5), motionSensitivity (low | medium | high, default low).
 
 Migration v3 rebuilt the tables around real data only (RTSP cameras kept, sample data dropped);
 v4 adds per-camera recording mode and the retention setting; v5 adds the remaining per-camera
@@ -58,7 +58,8 @@ Person with a `face` tag and cleans legacy `.face` entries from object-class set
 `camera.sendToInbox` (default off for cameras) and `event.inInbox` (existing events keep 1);
 v9 adds `app_settings.storageLimitGB` for the disk guard; v10 adds `app_settings.appearance`;
 v11 merges legacy overlapping Motion events/exact duplicates; v12 adds
-`recordingSegmentMinutes` (file rotation length passed to `StreamRecorder`, live-updatable).
+`recordingSegmentMinutes` (file rotation length passed to `StreamRecorder`, live-updatable);
+v13 adds `motionSensitivity` (maps to MotionDetector pixel threshold / minimum changed cells).
 `AppModel.applyAppearance()` sets `NSApplication.shared.appearance` (nil/aqua/darkAqua) and
 RootView mirrors it with `.preferredColorScheme`; `Theme` tokens are dynamic `NSColor`
 providers so surfaces, text and borders adapt automatically in light and dark modes.
@@ -85,7 +86,10 @@ events, and the Inbox can mark all currently filtered events reviewed at once.
   frames: it downsamples BGRA pixel buffers to a 64×48 luma grid, compares against an adaptive
   background model, and groups changed cells into connected-component bounding boxes. It is an
   ordinary `.motion` object class, so zones/masks, per-camera overrides, tracking, events and
-  Inbox filters apply unchanged.
+  Inbox filters apply unchanged. Motion sensitivity low/medium/high selects pixel threshold
+  (32/24/16) and minimum changed cells (22/14/6 total). Motion detections overlapping
+  Person/Animal/Vehicle are dropped, and AppModel ends an open Motion event when an object
+  event starts (and ignores Motion tracks while an object event is open).
 - Detection runs in a separate task fed by the latest decoded frame, so slow classes (e.g. text
   on a 5 MP stream) can't stall the RTSP reader. When a camera has a `detectionURL`, the app
   runs a second detection-only `CameraPipeline` (no previews/audio/recording) on that substream

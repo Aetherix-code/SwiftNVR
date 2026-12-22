@@ -14,6 +14,8 @@ public struct MotionDetector: Sendable {
     public var learningRate: Double
     /// Minimum number of changed cells in a connected component.
     public var minimumCells: Int
+    /// Minimum number of changed cells across the frame before any motion is reported.
+    public var minimumTotalCells: Int
 
     private var background: [UInt8]?
 
@@ -22,13 +24,15 @@ public struct MotionDetector: Sendable {
         gridHeight: Int = 48,
         pixelThreshold: Int = 22,
         learningRate: Double = 0.04,
-        minimumCells: Int = 4
+        minimumCells: Int = 4,
+        minimumTotalCells: Int = 8
     ) {
         self.gridWidth = max(8, gridWidth)
         self.gridHeight = max(6, gridHeight)
         self.pixelThreshold = max(4, pixelThreshold)
         self.learningRate = min(max(learningRate, 0.001), 0.5)
         self.minimumCells = max(1, minimumCells)
+        self.minimumTotalCells = max(1, minimumTotalCells)
     }
 
     /// Resets the background model, e.g. after a stream reconnect.
@@ -108,7 +112,7 @@ public struct MotionDetector: Sendable {
         background = bg
 
         // Ignore tiny flicker/noise across the whole frame.
-        guard changedCells >= max(minimumCells, 6) else { return [] }
+        guard changedCells >= max(minimumCells, minimumTotalCells) else { return [] }
 
         var visited = [Bool](repeating: false, count: count)
         // Generic motion is reported as one region per frame so a single movement never spawns
