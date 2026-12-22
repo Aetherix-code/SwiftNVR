@@ -6,9 +6,14 @@ struct InboxScreen: View {
 
     private let filters = ["All", "People", "Animals", "Faces", "Text"]
 
+    private var subtitle: String {
+        let today = model.eventsTodayCount
+        return "\(model.unreviewedCount) unreviewed · \(today) event\(today == 1 ? "" : "s") today"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            ScreenHeader(title: "Inbox", subtitle: "\(model.unreviewedCount) unreviewed · Today, 12 Dec") {
+            ScreenHeader(title: "Inbox", subtitle: subtitle) {
                 HStack(spacing: 6) {
                     ForEach(filters, id: \.self) { filter in
                         ChipButton(title: filter, isOn: model.inboxFilter == filter) {
@@ -18,50 +23,66 @@ struct InboxScreen: View {
                 }
             }
 
-            HStack(alignment: .top, spacing: 14) {
-                ScrollView {
-                    if model.filteredEvents.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "tray")
-                                .font(.system(size: 24, weight: .regular))
-                                .foregroundStyle(Theme.text3)
-                            Text("No events match this filter.")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(Theme.text3)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 80)
-                    } else {
-                        LazyVGrid(
-                            columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                            spacing: 12
-                        ) {
-                            ForEach(model.filteredEvents) { event in
-                                InboxEventCard(event: event, isSelected: model.selectedEventID == event.id) {
-                                    model.selectedEventID = event.id
+            if model.events.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "tray")
+                        .font(.system(size: 24, weight: .regular))
+                        .foregroundStyle(Theme.text3)
+                    Text("No events yet")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("Detections from your cameras appear here.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.text3)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.bottom, 60)
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    ScrollView {
+                        if model.filteredEvents.isEmpty {
+                            VStack(spacing: 8) {
+                                Image(systemName: "tray")
+                                    .font(.system(size: 24, weight: .regular))
+                                    .foregroundStyle(Theme.text3)
+                                Text("No events match this filter.")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(Theme.text3)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 80)
+                        } else {
+                            LazyVGrid(
+                                columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
+                                spacing: 12
+                            ) {
+                                ForEach(model.filteredEvents) { event in
+                                    InboxEventCard(event: event, isSelected: model.selectedEventID == event.id) {
+                                        model.selectedEventID = event.id
+                                    }
                                 }
                             }
+                            .padding(.bottom, 8)
                         }
-                        .padding(.bottom, 8)
+                    }
+                    .scrollIndicators(.hidden)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if let event = model.selectedEvent {
+                        EventDetailPanel(event: event)
+                            .frame(width: 322)
+                            .frame(maxHeight: .infinity, alignment: .top)
                     }
                 }
-                .scrollIndicators(.hidden)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if let event = model.selectedEvent {
-                    EventDetailPanel(event: event)
-                        .frame(width: 322)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 18)
+                .frame(maxHeight: .infinity, alignment: .top)
             }
-            .padding(.horizontal, 22)
-            .padding(.bottom, 18)
-            .frame(maxHeight: .infinity, alignment: .top)
         }
     }
 }
 
 struct InboxEventCard: View {
+    @Environment(AppModel.self) private var model
     let event: DetectionEvent
     let isSelected: Bool
     let action: () -> Void
@@ -69,7 +90,7 @@ struct InboxEventCard: View {
     var body: some View {
         Button(action: action) {
             VStack(spacing: 0) {
-                FeedView(scene: event.scene, boxes: event.boxes) {
+                FeedView(image: model.snapshotImage(for: event), boxes: event.boxes) {
                     VStack(spacing: 0) {
                         HStack {
                             EventClassBadge(event: event)
@@ -78,7 +99,7 @@ struct InboxEventCard: View {
                         }
                         Spacer(minLength: 0)
                         HStack {
-                            FeedTimestamp(text: event.timeLabel)
+                            FeedTimestamp(text: model.timeText(for: event.startedAt))
                             Spacer(minLength: 0)
                         }
                     }
@@ -89,13 +110,13 @@ struct InboxEventCard: View {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(event.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                        Text("\(event.cameraName) · \(event.timeLabel)")
+                        Text("\(event.cameraName) · \(model.timeText(for: event.startedAt))")
                             .font(.system(size: 11))
                             .foregroundStyle(Theme.text3)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    Tag(text: event.durationLabel)
+                    Tag(text: model.durationText(for: event))
                 }
                 .padding(.horizontal, 11)
                 .frame(height: 44)
@@ -134,7 +155,7 @@ struct EventDetailPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            FeedView(scene: event.scene, boxes: event.boxes)
+            FeedView(image: model.snapshotImage(for: event), boxes: event.boxes)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 11))
                 .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Theme.line, lineWidth: 1))
@@ -142,48 +163,36 @@ struct EventDetailPanel: View {
             Text(event.title)
                 .font(.system(size: 14.5, weight: .semibold))
                 .tracking(-0.1)
-            Text(event.metaText)
+            Text(model.metaText(for: event))
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.text3)
 
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.blue2)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(event.summary)
-                        .font(.system(size: 12))
-                        .lineSpacing(2)
-                        .foregroundStyle(Color(hex: 0xDBE8F8))
-                    Text("Generated on-device · Apple Foundation Models")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.text3)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(event.summary)
+                    .font(.system(size: 12))
+                    .lineSpacing(2)
+                    .foregroundStyle(Theme.text2)
             }
-            .padding(10)
-            .background(Theme.blue.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.blue.opacity(0.2), lineWidth: 1))
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 7) {
                 DetCell(title: "Detected", value: event.detectionText)
                 DetCell(title: "Zone", value: event.zone)
             }
-
             HStack(spacing: 7) {
-                Button {
-                    model.toggleReviewed(event.id)
-                } label: {
-                    Label(event.reviewed ? "Reviewed" : "Mark reviewed", systemImage: event.reviewed ? "checkmark.circle.fill" : "checkmark")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(ChromeButtonStyle(kind: .primary))
-
-                Button {} label: { Label("Export", systemImage: "square.and.arrow.up") }
-                    .buttonStyle(ChromeButtonStyle())
-                Button {} label: { Image(systemName: "ellipsis") }
-                    .buttonStyle(ChromeButtonStyle(iconOnly: true))
+                DetCell(title: "Started", value: model.timeText(for: event.startedAt))
+                DetCell(title: "Duration", value: model.durationText(for: event))
             }
+
+            Button {
+                model.toggleReviewed(event.id)
+            } label: {
+                Label(event.reviewed ? "Reviewed" : "Mark reviewed", systemImage: event.reviewed ? "checkmark.circle.fill" : "checkmark")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(ChromeButtonStyle(kind: .primary))
+            .padding(.top, 2)
+
             Spacer(minLength: 0)
         }
         .padding(11)

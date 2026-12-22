@@ -4,101 +4,87 @@ Status: draft · Dec 2026 · macOS-only, Apple-silicon-first
 
 ## Vision
 
-A native, UI-first NVR for the Mac. It turns a Mac mini (M1 or newer) into an always-on
-home recording appliance: one SwiftUI app is the whole product, all AI runs on-device on the
-Neural Engine, and there is not a single configuration file.
+A native, UI-first NVR for the Mac. One SwiftUI app is the whole product, all processing runs
+on-device through Apple frameworks, and state lives in a local database edited in the app.
 
 ## Principles
 
 1. **The UI is the product.** Screens and flows come first; the engine exists to serve them.
-2. **No configuration files.** All settings live in SQLite and are edited in the UI. No YAML,
-   TOML, JSON, or env-var application config. Backup/restore export is a UI feature, not a
-   file the app reads at startup.
+2. **No configuration files.** Cameras, events, regions and settings live in SQLite and are
+   edited in the UI. No YAML, TOML, JSON or env-var application config.
 3. **Apple-native only — zero third-party dependencies.** Swift, SwiftUI/AppKit, Network,
-   VideoToolbox/AVFoundation, Vision, SoundAnalysis, Foundation Models and the system SQLite
-   library (`libsqlite3`). No YOLO or third-party weights, no ffmpeg/go2rtc helpers, no
-   third-party Swift packages. If a custom detector is ever needed it is trained with Apple's
-   Create ML and run through Core ML / Core AI.
-4. **On-device by default.** No cloud, no accounts, no per-token costs. Network is loopback
-   plus opt-in LAN pairing for clients.
-5. **One app.** Main window + menu bar extra; closing the window never stops recording.
-   Login item keeps it running; a power assertion keeps the Mac awake.
-6. **API-first for other clients.** Home Assistant, Shortcuts, and a future iOS companion are
-   peers over one typed REST + WebSocket contract.
+   VideoToolbox, Vision, ImageIO and the system SQLite library (`libsqlite3`). No third-party
+   weights, helpers or packages.
+4. **On-device by default.**
+5. **One app.** Main window + menu bar; the app runs in the background while live pipelines are
+   active.
 
 ## Stack
 
 | Layer | Choice |
 |---|---|
 | Language | Swift 6 (strict concurrency), macOS 27+ |
-| UI | SwiftUI + AppKit — `WindowGroup`, `MenuBarExtra`, multi-window live wall, Picture-in-Picture, WidgetKit, App Intents / Shortcuts, UserNotifications, LocalAuthentication |
-| State | System SQLite (`libsqlite3`, no wrapper library; WAL, in-code migrations); Keychain for camera passwords and pairing tokens |
-| Ingest | RTSP/RTP client in Swift over Network.framework (H.264/H.265), ONVIF discovery + PTZ — no ffmpeg or go2rtc |
-| Decode / display | VideoToolbox hardware decode → `CVPixelBuffer` → Metal/MetalKit layers; AVKit for playback where convenient |
-| Recording | Stream copy to fMP4 segments using Apple media APIs (no transcode), SQLite segment index, retention by days/GB |
-| Detection | Apple Vision built-in models, on-device: `DetectHumanRectanglesRequest` (person), `RecognizeAnimalsRequest` (animal), `DetectFaceRectanglesRequest` (face), `RecognizeTextRequest` (text) — no third-party weights; tracker in Swift |
-| Enrichment | Vision (faces, OCR/LPR, person segmentation, feature prints), SoundAnalysis, SpeechAnalyzer, Foundation Models for event summaries and natural-language queries |
-| API / clients | HTTP + WebSocket (SwiftNIO/Hummingbird or Network.framework), Bonjour `_swiftnvr._tcp`, pairing-code auth; Home Assistant custom component later |
-| Distribution | Developer ID, notarized DMG + Homebrew Cask, Sparkle updates (not Mac App Store first — sandbox fights local servers and recording folders) |
+| UI | SwiftUI + AppKit |
+| State | System SQLite (`libsqlite3`), in-code schema migrations (v3), JPEG snapshots via ImageIO in `~/Library/Application Support/SwiftNVR/snapshots` |
+| Ingest | `RTSPClient` over Network.framework: TCP-interleaved RTP, Basic + Digest auth (MD5/SHA-256, qop, stale nonce), SDP parsing. H.264 only for now |
+| Decode | `H264Depacketizer` (single NAL / STAP-A / FU-A) → `H264Decoder` (VideoToolbox → BGRA `CVPixelBuffer`); preview frames via Core Image |
+| Detection | Apple Vision built-in models: `DetectHumanRectanglesRequest` (person), `RecognizeAnimalsRequest` (animal), `DetectFaceRectanglesRequest` (face), `RecognizeTextRequest` (text). No third-party weights |
+| Tracking | `ObjectTracker`: IoU matching per class, confirmed after 2 frames, ended after 5 missed frames |
+| Regions | `CameraRegion` polygons per camera: zones restrict detections that become events, masks drop detections inside them |
+| Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
+| Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## State & configuration model
+## Data model (SQLite schema v3)
 
-SQLite in `~/Library/Application Support/SwiftNVR` is the single store.
+- `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
+  sortOrder, detectionConfidenceOverride, rtspURL.
+- `event` — id, title, objectClass, confidence, cameraID, cameraName, boxes (JSON), startedAt,
+  duration, zone, reviewed, summary, snapshotPath.
+- `region` — id, cameraID, name, kind (zone | mask), points (JSON normalized polygon), enabled,
+  sortOrder.
+- `app_settings` — single row: confidence, minObjectSize, detectionFPS, enabledObjects.
 
-- **Resources**: cameras, streams, zones, masks, detection, recording, storage, events,
-  tokens, system.
-- **Live apply.** Every commit bumps `config_version` and broadcasts `config.changed`; camera
-  pipelines diff and reconfigure themselves. No restarts from the UI.
-- **Optimistic concurrency.** Stale writes get `409`; two windows never silently clobber.
-- **One validation source.** Swift types → JSON Schema/OpenAPI → generated client types.
-- **Audit trail.** Every change records who/what/when; History panel can revert.
-
-## Zero-config bootstrap
-
-- First launch computes defaults: recordings in `~/Movies/SwiftNVR`, DB in Application Support,
-  loopback API only.
-- **Onboarding wizard:** choose recording folder → discover cameras (ONVIF WS-Discovery,
-  Bonjour, RTSP probe) → test streams, auto-pick main/substream → pick detector (auto-detected
-  hardware) → done.
-- **Recovery lives in the UI:** logs, diagnostics bundle, safe mode, backup/restore, factory reset.
-- No bootstrap flags needed; the app is launched from Finder/Dock/menu bar.
+Migration v3 rebuilds these tables from the earlier prototype schema: RTSP cameras are kept,
+sample/mock data and placeholder events are dropped.
 
 ## UI map
 
-- **Onboarding** — wizard above.
-- **Live wall** — camera grid, drag layout, low-latency live view, detection overlays, per-camera
-  controls, health badges. Pop out any camera to its own window or Picture-in-Picture.
-- **Camera page** — live view + timeline strip + events + scrubber + clip export.
-- **Inbox** — review feed with thumbnails/clips, filters, bulk actions.
-- **History** — multi-camera timeline with motion/object bands.
-- **Ask** — optional natural-language questions about events (Foundation Models, fully local).
-- **Settings** — Cameras; Zones & masks (drawing editor); Detection; Recording & storage;
-  Events & notifications; Access & pairing; System (logs, diagnostics, backup/restore, updates).
-- **Apple extras** — menu bar status and quick toggles, desktop widgets, Shortcuts/Siri actions,
-  actionable notifications with snapshot, Focus-aware alerts, Touch ID lock for settings.
+- **Live** — camera grid (2×2 / 3×3 / 1), real frames with detection boxes, status pills, frame
+  timestamps, recent events strip, empty state when no cameras exist.
+- **Camera page** — live frame with active detection labels, today's detection timeline built
+  from real events, event list, detection toggle, Edit Camera and Zones & Masks shortcuts.
+- **Inbox** — event cards with real snapshots, class filters (People / Animals / Faces / Text),
+  review state, detail panel with detected class, zone, start time, duration and summary.
+- **History** — per-camera 24-hour timelines for today built from events, plus live counts
+  (cameras, events today, measured average detection time).
+- **Add a camera** — name + RTSP URL form with validation and error reporting.
+- **Camera editor sheet** — name, RTSP URL, reconnect, detection toggle, per-camera confidence
+  override, remove camera (with its events, snapshots and regions).
+- **Settings** — Detection (object classes, confidence, minimum object size, detection rate,
+  per-camera overrides), Cameras (list + edit), Zones & Masks (per-camera polygon editor drawn
+  on the live frame, with editable names, enable toggles and delete).
 
 ## Repo layout
 
 ```
-App/                    SwiftUI app target (SwiftNVR)
-Packages/SwiftNVRKit/   core: Store, Ingest, Detect, Record, Events, API
-clients/ha/             Home Assistant integration (later)
+App/Sources/              SwiftUI app (SwiftNVR)
+Packages/SwiftNVRKit/     SwiftNVRKit library: capture, detection, tracker, SQLite store
+  Sources/NVRProbe/       nvr-probe CLI
 docs/
 ```
 
 ## Milestones
 
-- **M0 — Shell & contract.** Xcode project + `SwiftNVRKit` package, GRDB store, SwiftUI app shell
-  with onboarding, live wall, inbox, and settings screens against fixtures.
-- **M1 — Real pipeline.** Swift RTSP ingest → VideoToolbox decode → Vision detection (person,
-  animal, face, text) → tracker → events. Add-camera wizard and live wall work end-to-end.
-- **M2 — Recording & review.** fMP4 recording, retention, playback timeline, zones editor,
-  complete settings, backup/restore.
-- **M3 — Apple extras & client.** Menu bar, notifications, widgets, Shortcuts/App Intents,
-  PiP, Vision/Sound/Foundation Models enrichments, Home Assistant client.
+- **M0 — done.** SwiftUI shell, SQLite store (system libsqlite3), screens.
+- **M1 — done.** Swift RTSP ingest → VideoToolbox decode → Vision detection → region filtering →
+  IoU tracker → snapshot + events; camera editor; per-camera zones & masks; all placeholder data
+  removed.
+- **M2 — Recording & playback.** fMP4 recording (stream copy), retention, timeline playback,
+  clip export.
+- **M3 — More.** H.265 support, notifications, menu bar/widgets/Shortcuts, Home Assistant client.
 
-## Non-goals
+## Non-goals (for now)
 
-- Windows, Linux, web UI, mobile (for now). The API keeps that door open.
-- No application config files, no manual database edits, no cloud dependency.
-- No third-party frameworks, models or command-line helpers (for now).
+- Windows, Linux, web UI, mobile.
+- Application config files, manual database edits.
+- Third-party frameworks, models or command-line helpers.

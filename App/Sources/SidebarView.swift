@@ -22,14 +22,16 @@ struct SidebarView: View {
             SidebarNavButton(title: "Live", systemImage: "square.grid.2x2", isActive: liveActive) {
                 model.route = .live
             }
-            SidebarNavButton(title: "Inbox", systemImage: "tray", badge: model.unreviewedCount > 0 ? "\(model.unreviewedCount)" : nil, isActive: model.route == .inbox) {
+            SidebarNavButton(
+                title: "Inbox",
+                systemImage: "tray",
+                badge: model.unreviewedCount > 0 ? "\(model.unreviewedCount)" : nil,
+                isActive: model.route == .inbox
+            ) {
                 model.route = .inbox
             }
             SidebarNavButton(title: "History", systemImage: "clock.arrow.circlepath", isActive: model.route == .history) {
                 model.route = .history
-            }
-            SidebarNavButton(title: "Ask", systemImage: "sparkles", isActive: model.route == .ask) {
-                model.route = .ask
             }
 
             HStack {
@@ -43,10 +45,18 @@ struct SidebarView: View {
             .padding(.top, 16)
             .padding(.bottom, 6)
 
-            VStack(spacing: 1) {
-                ForEach(model.cameras) { camera in
-                    SidebarCameraRow(camera: camera, isActive: model.route == .camera(camera.id)) {
-                        model.openCamera(camera.id)
+            if model.cameras.isEmpty {
+                Text("No cameras yet")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.text3)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+            } else {
+                VStack(spacing: 1) {
+                    ForEach(model.cameras) { camera in
+                        SidebarCameraRow(camera: camera, isActive: model.route == .camera(camera.id)) {
+                            model.openCamera(camera.id)
+                        }
                     }
                 }
             }
@@ -70,14 +80,11 @@ struct SidebarView: View {
 
             Spacer(minLength: 8)
 
-            systemCard
+            statusCard
                 .padding(.bottom, 8)
 
             SidebarNavButton(title: "Settings", systemImage: "slider.horizontal.3", isActive: model.route == .settings) {
                 model.route = .settings
-            }
-            SidebarNavButton(title: "First-run flow", systemImage: "shield.lefthalf.filled", isActive: false) {
-                model.route = .onboarding
             }
         }
         .padding(.horizontal, 12)
@@ -104,37 +111,36 @@ struct SidebarView: View {
                 }
             Text("SwiftNVR").font(.system(size: 14, weight: .semibold)).tracking(0.1)
             Spacer(minLength: 4)
-            Text("macOS")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Theme.text3)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1.5)
-                .background(Color.white.opacity(0.06), in: Capsule())
         }
         .padding(.horizontal, 4)
     }
 
-    private var systemCard: some View {
+    private var statusCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Neural Engine").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
+                Text("Cameras").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
                 Spacer()
                 HStack(spacing: 5) {
-                    Text("1.8 ms").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Color(hex: 0xB9E8C2))
-                    StatusDot()
+                    Text("\(model.liveCameraCount) live of \(model.cameras.count)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.text2)
+                    StatusDot(color: model.liveCameraCount > 0 ? Theme.green : Theme.text3)
                 }
             }
-            ProgressBar(fraction: 0.34, height: 4)
             HStack {
-                Text("Recordings").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
+                Text("Detection").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
                 Spacer()
-                Text("1.1 TB · 2.4 TB free").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text2)
+                Text(model.detectionLatencyMs.map { String(format: "%.0f ms avg", $0) } ?? "—")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.text2)
             }
-            ProgressBar(
-                fraction: 0.31,
-                height: 4,
-                tint: LinearGradient(colors: [Color(hex: 0xC77B12), Color(hex: 0xFFB340)], startPoint: .leading, endPoint: .trailing)
-            )
+            HStack {
+                Text("Events today").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
+                Spacer()
+                Text("\(model.eventsTodayCount)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Theme.text2)
+            }
         }
         .padding(10)
         .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
@@ -197,9 +203,8 @@ struct SidebarCameraRow: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 FeedView(
-                    scene: camera.scene,
+                    image: model.liveFrame(for: camera.id)?.image,
                     boxes: [],
-                    liveImage: model.liveFrame(for: camera.id)?.image,
                     showBoxLabels: false
                 )
                 .frame(width: 30, height: 20)

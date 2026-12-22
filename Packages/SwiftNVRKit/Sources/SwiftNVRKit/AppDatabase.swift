@@ -1,36 +1,29 @@
 import Foundation
 import SQLite3
 
-/// The single store for SwiftNVR: cameras, events and settings live in a SQLite database
-/// accessed through the system libsqlite3 (no third-party dependencies).
-/// The database is created on first launch with defaults — there are no configuration files.
+/// The single store for SwiftNVR: cameras, events, regions and settings live in a SQLite
+/// database accessed through the system libsqlite3 (no third-party dependencies).
 public final class AppDatabase: @unchecked Sendable {
     private let connection: SQLiteConnection
     private let lock = NSLock()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    /// Opens (or creates) the database at `path`, migrates it, and seeds fixtures on first launch.
-    public init(path: String, seedFixtures: Bool = true) throws {
+    /// Opens (or creates) the database at `path` and migrates it to the current schema.
+    public init(path: String) throws {
         let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let connection = try SQLiteConnection(path: path)
         try connection.execute("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         self.connection = connection
         try migrate()
-        if seedFixtures {
-            try seedIfNeeded()
-        }
     }
 
-    /// In-memory database, used by tests and previews.
-    public init(inMemory: Bool = true, seedFixtures: Bool = true) throws {
+    /// In-memory database, used by tests.
+    public init(inMemory: Bool = true) throws {
         let connection = try SQLiteConnection(path: ":memory:")
         self.connection = connection
         try migrate()
-        if seedFixtures {
-            try seedIfNeeded()
-        }
     }
 
     // MARK: - Locking helper
@@ -43,108 +36,123 @@ public final class AppDatabase: @unchecked Sendable {
 
     // MARK: - Migrations
 
+    private struct LegacyCamera {
+        let id: String
+        let name: String
+        let model: String
+        let host: String
+        let codec: String
+        let resolution: String
+        let isDetecting: Bool
+        let confidenceOverride: Double?
+        let rtspURL: String
+    }
+
     private func migrate() throws {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v1") && applied.contains("v2") { return }
+            if applied.contains("v3") { return }
 
-            if !applied.contains("v1") {
             try connection.transaction {
+                // v3 is the real-data schema. Keep configured RTSP cameras from earlier schemas,
+                // drop the old sample cameras/events/settings and rebuild the tables.
+                let legacyCameras = try legacyLiveCameras()
                 try connection.execute("""
+                    DROP TABLE IF EXISTS camera;
+                    DROP TABLE IF EXISTS event;
+                    DROP TABLE IF EXISTS app_settings;
+                    DROP TABLE IF EXISTS region;
                     CREATE TABLE camera (
                         id TEXT PRIMARY KEY,
                         name TEXT NOT NULL,
                         model TEXT NOT NULL,
                         host TEXT NOT NULL,
-                        scene TEXT NOT NULL,
                         codec TEXT NOT NULL,
                         resolution TEXT NOT NULL,
-                        isRecording INTEGER NOT NULL,
                         isDetecting INTEGER NOT NULL,
-                        notify INTEGER NOT NULL,
-                        recordMode TEXT NOT NULL,
-                        eventsToday INTEGER NOT NULL,
-                        boxes TEXT NOT NULL,
                         sortOrder INTEGER NOT NULL,
-                        detectionConfidenceOverride REAL
+                        detectionConfidenceOverride REAL,
+                        rtspURL TEXT NOT NULL
                     );
                     CREATE TABLE event (
                         id TEXT PRIMARY KEY,
                         title TEXT NOT NULL,
                         objectClass TEXT NOT NULL,
                         confidence REAL NOT NULL,
+                        cameraID TEXT NOT NULL,
                         cameraName TEXT NOT NULL,
-                        scene TEXT NOT NULL,
                         boxes TEXT NOT NULL,
-                        timeLabel TEXT NOT NULL,
-                        metaText TEXT NOT NULL,
-                        durationLabel TEXT NOT NULL,
+                        startedAt REAL NOT NULL,
+                        duration REAL NOT NULL,
                         zone TEXT NOT NULL,
                         reviewed INTEGER NOT NULL,
                         summary TEXT NOT NULL,
-                        sortOrder INTEGER NOT NULL
+                        snapshotPath TEXT
                     );
                     CREATE TABLE app_settings (
                         id INTEGER PRIMARY KEY,
                         confidence REAL NOT NULL,
                         minObjectSize REAL NOT NULL,
-                        detectOnMotionOnly INTEGER NOT NULL,
                         detectionFPS INTEGER NOT NULL,
-                        enabledObjects TEXT NOT NULL,
-                        detectorModel TEXT NOT NULL,
-                        detectorRuntime TEXT NOT NULL,
-                        recordingDirectory TEXT NOT NULL,
-                        retentionDays INTEGER NOT NULL,
-                        eventRetentionDays INTEGER NOT NULL,
-                        overwriteOldest INTEGER NOT NULL,
-                        storageCapacityGB REAL NOT NULL,
-                        storageUsedGB REAL NOT NULL,
-                        requireTouchID INTEGER NOT NULL
+                        enabledObjects TEXT NOT NULL
+                    );
+                    CREATE TABLE region (
+                        id TEXT PRIMARY KEY,
+                        cameraID TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        points TEXT NOT NULL,
+                        enabled INTEGER NOT NULL,
+                        sortOrder INTEGER NOT NULL
                     );
                     """)
-                try connection.run(
-                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                    [.text("v1"), .double(Date().timeIntervalSince1970)]
-                )
-            }
-            }
-
-            if !applied.contains("v2") {
-                try connection.transaction {
-                    try connection.execute("ALTER TABLE camera ADD COLUMN rtspURL TEXT NOT NULL DEFAULT ''")
-                    try connection.run(
-                        "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                        [.text("v2"), .double(Date().timeIntervalSince1970)]
+                for (index, legacy) in legacyCameras.enumerated() {
+                    let camera = Camera(
+                        id: legacy.id,
+                        name: legacy.name,
+                        model: legacy.model,
+                        host: legacy.host,
+                        codec: legacy.codec,
+                        resolution: legacy.resolution,
+                        isDetecting: legacy.isDetecting,
+                        sortOrder: index,
+                        detectionConfidenceOverride: legacy.confidenceOverride,
+                        rtspURL: legacy.rtspURL
                     )
+                    try insertCamera(camera)
                 }
+                try connection.run(
+                    "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    [.text("v3"), .double(Date().timeIntervalSince1970)]
+                )
             }
         }
     }
 
-    // MARK: - Seeding
-
-    /// Inserts the sample cameras/events/settings only when the database is empty.
-    public func seedIfNeeded() throws {
-        try withLock {
-            try connection.transaction {
-                let cameraCount = try connection.query("SELECT COUNT(*) FROM camera") { $0.int(0) }.first ?? 0
-                if cameraCount == 0 {
-                    for camera in Fixtures.cameras {
-                        try insertCamera(camera)
-                    }
-                }
-                let eventCount = try connection.query("SELECT COUNT(*) FROM event") { $0.int(0) }.first ?? 0
-                if eventCount == 0 {
-                    for event in Fixtures.events {
-                        try insertEvent(event)
-                    }
-                }
-                let settingsCount = try connection.query("SELECT COUNT(*) FROM app_settings") { $0.int(0) }.first ?? 0
-                if settingsCount == 0 {
-                    try insertSettings(Fixtures.settings())
-                }
-            }
+    /// Reads RTSP cameras from a pre-v3 database, if one exists.
+    private func legacyLiveCameras() throws -> [LegacyCamera] {
+        let tables = try connection.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'camera'") { $0.string(0) }
+        guard !tables.isEmpty else { return [] }
+        let columns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+        guard columns.contains("rtspURL") else { return [] }
+        return try connection.query("""
+            SELECT id, name, model, host, codec, resolution, isDetecting, detectionConfidenceOverride, rtspURL
+            FROM camera WHERE rtspURL <> '' ORDER BY sortOrder
+            """) { row in
+            var resolution = row.string(5)
+            if resolution == "Live" { resolution = "" }
+            return LegacyCamera(
+                id: row.string(0),
+                name: row.string(1),
+                model: row.string(2),
+                host: row.string(3),
+                codec: row.string(4),
+                resolution: resolution,
+                isDetecting: row.bool(6),
+                confidenceOverride: row.optionalDouble(7),
+                rtspURL: row.string(8)
+            )
         }
     }
 
@@ -164,28 +172,20 @@ public final class AppDatabase: @unchecked Sendable {
     public func fetchCameras() throws -> [Camera] {
         try withLock {
             try connection.query("""
-                SELECT id, name, model, host, scene, codec, resolution, isRecording, isDetecting, notify,
-                       recordMode, eventsToday, boxes, sortOrder, detectionConfidenceOverride, rtspURL
+                SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder, detectionConfidenceOverride, rtspURL
                 FROM camera ORDER BY sortOrder
                 """) { row in
-                let boxes: [BoundingBox] = try decode([BoundingBox].self, from: row.string(12))
-                return Camera(
+                Camera(
                     id: row.string(0),
                     name: row.string(1),
                     model: row.string(2),
                     host: row.string(3),
-                    scene: SceneKind(rawValue: row.string(4)) ?? .porch,
-                    codec: row.string(5),
-                    resolution: row.string(6),
-                    isRecording: row.bool(7),
-                    isDetecting: row.bool(8),
-                    notify: row.bool(9),
-                    recordMode: RecordMode(rawValue: row.string(10)) ?? .continuous,
-                    eventsToday: row.int(11),
-                    boxes: boxes,
-                    sortOrder: row.int(13),
-                    detectionConfidenceOverride: row.optionalDouble(14),
-                    rtspURL: row.string(15)
+                    codec: row.string(4),
+                    resolution: row.string(5),
+                    isDetecting: row.bool(6),
+                    sortOrder: row.int(7),
+                    detectionConfidenceOverride: row.optionalDouble(8),
+                    rtspURL: row.string(9)
                 )
             }
         }
@@ -193,37 +193,24 @@ public final class AppDatabase: @unchecked Sendable {
 
     private func insertCamera(_ camera: Camera) throws {
         try connection.run("""
-            INSERT INTO camera (id, name, model, host, scene, codec, resolution, isRecording, isDetecting, notify,
-                                recordMode, eventsToday, boxes, sortOrder, detectionConfidenceOverride, rtspURL)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder, detectionConfidenceOverride, rtspURL)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
-                name = excluded.name, model = excluded.model, host = excluded.host, scene = excluded.scene,
-                codec = excluded.codec, resolution = excluded.resolution, isRecording = excluded.isRecording,
-                isDetecting = excluded.isDetecting, notify = excluded.notify, recordMode = excluded.recordMode,
-                eventsToday = excluded.eventsToday, boxes = excluded.boxes, sortOrder = excluded.sortOrder,
+                name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
+                resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
                 detectionConfidenceOverride = excluded.detectionConfidenceOverride, rtspURL = excluded.rtspURL
-            """, cameraValues(camera))
-    }
-
-    private func cameraValues(_ camera: Camera) throws -> [SQLiteValue] {
-        [
-            .text(camera.id),
-            .text(camera.name),
-            .text(camera.model),
-            .text(camera.host),
-            .text(camera.scene.rawValue),
-            .text(camera.codec),
-            .text(camera.resolution),
-            .int(camera.isRecording ? 1 : 0),
-            .int(camera.isDetecting ? 1 : 0),
-            .int(camera.notify ? 1 : 0),
-            .text(camera.recordMode.rawValue),
-            .int(camera.eventsToday),
-            .text(try encode(camera.boxes)),
-            .int(camera.sortOrder),
-            camera.detectionConfidenceOverride.map { .double($0) } ?? .null,
-            .text(camera.rtspURL),
-        ]
+            """, [
+                .text(camera.id),
+                .text(camera.name),
+                .text(camera.model),
+                .text(camera.host),
+                .text(camera.codec),
+                .text(camera.resolution),
+                .int(camera.isDetecting ? 1 : 0),
+                .int(camera.sortOrder),
+                camera.detectionConfidenceOverride.map { .double($0) } ?? .null,
+                .text(camera.rtspURL),
+            ])
     }
 
     public func saveCamera(_ camera: Camera) throws {
@@ -243,9 +230,9 @@ public final class AppDatabase: @unchecked Sendable {
     public func fetchEvents() throws -> [DetectionEvent] {
         try withLock {
             try connection.query("""
-                SELECT id, title, objectClass, confidence, cameraName, scene, boxes, timeLabel, metaText,
-                       durationLabel, zone, reviewed, summary, sortOrder
-                FROM event ORDER BY sortOrder
+                SELECT id, title, objectClass, confidence, cameraID, cameraName, boxes, startedAt, duration,
+                       zone, reviewed, summary, snapshotPath
+                FROM event ORDER BY startedAt DESC
                 """) { row in
                 let boxes: [BoundingBox] = try decode([BoundingBox].self, from: row.string(6))
                 return DetectionEvent(
@@ -253,64 +240,119 @@ public final class AppDatabase: @unchecked Sendable {
                     title: row.string(1),
                     objectClass: ObjectClass(rawValue: row.string(2)) ?? .person,
                     confidence: row.double(3),
-                    cameraName: row.string(4),
-                    scene: SceneKind(rawValue: row.string(5)) ?? .porch,
+                    cameraID: row.string(4),
+                    cameraName: row.string(5),
                     boxes: boxes,
-                    timeLabel: row.string(7),
-                    metaText: row.string(8),
-                    durationLabel: row.string(9),
-                    zone: row.string(10),
-                    reviewed: row.bool(11),
-                    summary: row.string(12),
-                    sortOrder: row.int(13)
+                    startedAt: Date(timeIntervalSince1970: row.double(7)),
+                    duration: row.double(8),
+                    zone: row.string(9),
+                    reviewed: row.bool(10),
+                    summary: row.string(11),
+                    snapshotPath: row.string(12).isEmpty ? nil : row.string(12)
                 )
             }
         }
     }
 
-    private func eventValues(_ event: DetectionEvent) throws -> [SQLiteValue] {
-        [
-            .text(event.id),
-            .text(event.title),
-            .text(event.objectClass.rawValue),
-            .double(event.confidence),
-            .text(event.cameraName),
-            .text(event.scene.rawValue),
-            .text(try encode(event.boxes)),
-            .text(event.timeLabel),
-            .text(event.metaText),
-            .text(event.durationLabel),
-            .text(event.zone),
-            .int(event.reviewed ? 1 : 0),
-            .text(event.summary),
-            .int(event.sortOrder),
-        ]
-    }
-
-    private func insertEvent(_ event: DetectionEvent) throws {
-        try connection.run("""
-            INSERT INTO event (id, title, objectClass, confidence, cameraName, scene, boxes, timeLabel, metaText,
-                               durationLabel, zone, reviewed, summary, sortOrder)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                title = excluded.title, objectClass = excluded.objectClass, confidence = excluded.confidence,
-                cameraName = excluded.cameraName, scene = excluded.scene, boxes = excluded.boxes,
-                timeLabel = excluded.timeLabel, metaText = excluded.metaText, durationLabel = excluded.durationLabel,
-                zone = excluded.zone, reviewed = excluded.reviewed, summary = excluded.summary,
-                sortOrder = excluded.sortOrder
-            """, try eventValues(event))
-    }
-
     public func saveEvent(_ event: DetectionEvent) throws {
         try withLock {
-            try insertEvent(event)
+            try connection.run("""
+                INSERT INTO event (id, title, objectClass, confidence, cameraID, cameraName, boxes, startedAt,
+                                   duration, zone, reviewed, summary, snapshotPath)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title, objectClass = excluded.objectClass, confidence = excluded.confidence,
+                    cameraID = excluded.cameraID, cameraName = excluded.cameraName, boxes = excluded.boxes,
+                    startedAt = excluded.startedAt, duration = excluded.duration, zone = excluded.zone,
+                    reviewed = excluded.reviewed, summary = excluded.summary, snapshotPath = excluded.snapshotPath
+                """, [
+                    .text(event.id),
+                    .text(event.title),
+                    .text(event.objectClass.rawValue),
+                    .double(event.confidence),
+                    .text(event.cameraID),
+                    .text(event.cameraName),
+                    .text(try encode(event.boxes)),
+                    .double(event.startedAt.timeIntervalSince1970),
+                    .double(event.duration),
+                    .text(event.zone),
+                    .int(event.reviewed ? 1 : 0),
+                    .text(event.summary),
+                    event.snapshotPath.map { .text($0) } ?? .null,
+                ])
         }
     }
 
-    /// Deletes every event recorded for a camera name (used when a camera is removed).
-    public func deleteEvents(cameraName: String) throws {
+    public func deleteEvent(id: String) throws {
         try withLock {
-            try connection.run("DELETE FROM event WHERE cameraName = ?", [.text(cameraName)])
+            try connection.run("DELETE FROM event WHERE id = ?", [.text(id)])
+        }
+    }
+
+    /// Deletes every event recorded for a camera (used when a camera is removed).
+    public func deleteEvents(cameraID: String) throws {
+        try withLock {
+            try connection.run("DELETE FROM event WHERE cameraID = ?", [.text(cameraID)])
+        }
+    }
+
+    // MARK: - Regions (zones & masks)
+
+    public func fetchRegions(cameraID: String? = nil) throws -> [CameraRegion] {
+        try withLock {
+            let sql: String
+            let values: [SQLiteValue]
+            if let cameraID {
+                sql = "SELECT id, cameraID, name, kind, points, enabled, sortOrder FROM region WHERE cameraID = ? ORDER BY sortOrder"
+                values = [.text(cameraID)]
+            } else {
+                sql = "SELECT id, cameraID, name, kind, points, enabled, sortOrder FROM region ORDER BY sortOrder"
+                values = []
+            }
+            return try connection.query(sql, values) { row in
+                let points: [NormalizedPoint] = try decode([NormalizedPoint].self, from: row.string(4))
+                return CameraRegion(
+                    id: row.string(0),
+                    cameraID: row.string(1),
+                    name: row.string(2),
+                    kind: RegionKind(rawValue: row.string(3)) ?? .zone,
+                    points: points,
+                    enabled: row.bool(5),
+                    sortOrder: row.int(6)
+                )
+            }
+        }
+    }
+
+    public func saveRegion(_ region: CameraRegion) throws {
+        try withLock {
+            try connection.run("""
+                INSERT INTO region (id, cameraID, name, kind, points, enabled, sortOrder)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    cameraID = excluded.cameraID, name = excluded.name, kind = excluded.kind,
+                    points = excluded.points, enabled = excluded.enabled, sortOrder = excluded.sortOrder
+                """, [
+                    .text(region.id),
+                    .text(region.cameraID),
+                    .text(region.name),
+                    .text(region.kind.rawValue),
+                    .text(try encode(region.points)),
+                    .int(region.enabled ? 1 : 0),
+                    .int(region.sortOrder),
+                ])
+        }
+    }
+
+    public func deleteRegion(id: String) throws {
+        try withLock {
+            try connection.run("DELETE FROM region WHERE id = ?", [.text(id)])
+        }
+    }
+
+    public func deleteRegions(cameraID: String) throws {
+        try withLock {
+            try connection.run("DELETE FROM region WHERE cameraID = ?", [.text(cameraID)])
         }
     }
 
@@ -319,76 +361,34 @@ public final class AppDatabase: @unchecked Sendable {
     public func settings() throws -> AppSettings {
         let stored: AppSettings? = try withLock {
             try connection.query("""
-                SELECT confidence, minObjectSize, detectOnMotionOnly, detectionFPS, enabledObjects, detectorModel,
-                       detectorRuntime, recordingDirectory, retentionDays, eventRetentionDays, overwriteOldest,
-                       storageCapacityGB, storageUsedGB, requireTouchID
+                SELECT confidence, minObjectSize, detectionFPS, enabledObjects
                 FROM app_settings WHERE id = 1
                 """) { row in
                 var settings = AppSettings()
                 settings.confidence = row.double(0)
                 settings.minObjectSize = row.double(1)
-                settings.detectOnMotionOnly = row.bool(2)
-                settings.detectionFPS = row.int(3)
-                settings.enabledObjects = try decode([ObjectClass].self, from: row.string(4))
-                settings.detectorModel = row.string(5)
-                settings.detectorRuntime = row.string(6)
-                settings.recordingDirectory = row.string(7)
-                settings.retentionDays = row.int(8)
-                settings.eventRetentionDays = row.int(9)
-                settings.overwriteOldest = row.bool(10)
-                settings.storageCapacityGB = row.double(11)
-                settings.storageUsedGB = row.double(12)
-                settings.requireTouchID = row.bool(13)
+                settings.detectionFPS = row.int(2)
+                settings.enabledObjects = try decode([ObjectClass].self, from: row.string(3))
                 return settings
             }.first
         }
-
-        if var settings = stored {
-            if settings.recordingDirectory.isEmpty {
-                settings.recordingDirectory = AppPaths.defaultRecordingDirectory()
-            }
-            return settings
-        }
-        var settings = Fixtures.settings()
-        settings.recordingDirectory = AppPaths.defaultRecordingDirectory()
-        return settings
-    }
-
-    private func insertSettings(_ settings: AppSettings) throws {
-        try connection.run("""
-            INSERT INTO app_settings (id, confidence, minObjectSize, detectOnMotionOnly, detectionFPS, enabledObjects,
-                                      detectorModel, detectorRuntime, recordingDirectory, retentionDays,
-                                      eventRetentionDays, overwriteOldest, storageCapacityGB, storageUsedGB, requireTouchID)
-            VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                confidence = excluded.confidence, minObjectSize = excluded.minObjectSize,
-                detectOnMotionOnly = excluded.detectOnMotionOnly, detectionFPS = excluded.detectionFPS,
-                enabledObjects = excluded.enabledObjects, detectorModel = excluded.detectorModel,
-                detectorRuntime = excluded.detectorRuntime, recordingDirectory = excluded.recordingDirectory,
-                retentionDays = excluded.retentionDays, eventRetentionDays = excluded.eventRetentionDays,
-                overwriteOldest = excluded.overwriteOldest, storageCapacityGB = excluded.storageCapacityGB,
-                storageUsedGB = excluded.storageUsedGB, requireTouchID = excluded.requireTouchID
-            """, [
-                .double(settings.confidence),
-                .double(settings.minObjectSize),
-                .int(settings.detectOnMotionOnly ? 1 : 0),
-                .int(settings.detectionFPS),
-                .text(try encode(settings.enabledObjects)),
-                .text(settings.detectorModel),
-                .text(settings.detectorRuntime),
-                .text(settings.recordingDirectory),
-                .int(settings.retentionDays),
-                .int(settings.eventRetentionDays),
-                .int(settings.overwriteOldest ? 1 : 0),
-                .double(settings.storageCapacityGB),
-                .double(settings.storageUsedGB),
-                .int(settings.requireTouchID ? 1 : 0),
-            ])
+        return stored ?? AppSettings()
     }
 
     public func saveSettings(_ settings: AppSettings) throws {
         try withLock {
-            try insertSettings(settings)
+            try connection.run("""
+                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    confidence = excluded.confidence, minObjectSize = excluded.minObjectSize,
+                    detectionFPS = excluded.detectionFPS, enabledObjects = excluded.enabledObjects
+                """, [
+                    .double(settings.confidence),
+                    .double(settings.minObjectSize),
+                    .int(settings.detectionFPS),
+                    .text(try encode(settings.enabledObjects)),
+                ])
         }
     }
 }

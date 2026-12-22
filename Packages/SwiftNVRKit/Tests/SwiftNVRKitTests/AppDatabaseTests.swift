@@ -1,116 +1,242 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import SwiftNVRKit
 
 @Suite("AppDatabase")
 struct AppDatabaseTests {
-    @Test("a fresh database is migrated and seeded with fixtures")
-    func seedsFixtures() throws {
+    private func makeCamera(
+        id: String = "cam-1",
+        name: String = "Front Porch",
+        rtspURL: String = "rtsp://user:pass@192.168.1.50/stream1",
+        sortOrder: Int = 0
+    ) -> Camera {
+        Camera(
+            id: id,
+            name: name,
+            model: "RTSP camera",
+            host: "192.168.1.50",
+            codec: "H.264",
+            resolution: "",
+            isDetecting: true,
+            sortOrder: sortOrder,
+            rtspURL: rtspURL
+        )
+    }
+
+    private func makeEvent(
+        id: String = "evt-1",
+        cameraID: String = "cam-1",
+        startedAt: Date = Date(timeIntervalSince1970: 1_800_000_000),
+        duration: TimeInterval = 12.5,
+        snapshotPath: String? = nil
+    ) -> DetectionEvent {
+        DetectionEvent(
+            id: id,
+            title: "Person at Front Porch",
+            objectClass: .person,
+            confidence: 0.94,
+            cameraID: cameraID,
+            cameraName: "Front Porch",
+            boxes: [BoundingBox(x: 0.584, y: 0.522, width: 0.096, height: 0.28, label: "person 0.94")],
+            startedAt: startedAt,
+            duration: duration,
+            zone: "Porch",
+            reviewed: false,
+            summary: "Person detected on Front Porch.",
+            snapshotPath: snapshotPath
+        )
+    }
+
+    @Test("a fresh database starts empty with default settings")
+    func freshDatabaseIsEmpty() throws {
         let db = try AppDatabase(inMemory: true)
-
-        let cameras = try db.fetchCameras()
-        #expect(cameras.count == 6)
-        #expect(cameras.first?.name == "Front Porch")
-        #expect(cameras.last?.name == "Living Room")
-        #expect(cameras[1].boxes.map(\.label) == ["person 0.88"])
-        #expect(cameras[2].boxes.map(\.label) == ["animal 0.91"])
-
-        let events = try db.fetchEvents()
-        #expect(events.count == 7)
-        #expect(events.first?.title == "Person at Front Porch")
-        #expect(events.first?.objectClass == .person)
-        #expect(events.first?.confidenceText == "0.94")
-        #expect(events.first?.boxes.first?.label == "person 0.94")
-        #expect(events.filter { !$0.reviewed }.count == 4)
-        #expect(Set(events.map(\.objectClass)) == Set(ObjectClass.allCases))
+        #expect(try db.fetchCameras().isEmpty)
+        #expect(try db.fetchEvents().isEmpty)
+        #expect(try db.fetchRegions().isEmpty)
 
         let settings = try db.settings()
         #expect(settings.detectionFPS == 5)
-        #expect(settings.retentionDays == 30)
-        #expect(settings.recordingDirectory.hasSuffix("Movies/SwiftNVR"))
-        #expect(settings.isObjectEnabled(.person))
-        #expect(!settings.isObjectEnabled(.face))
+        #expect(settings.confidence == 0.55)
+        #expect(settings.minObjectSize == 0.3)
+        #expect(settings.enabledObjects == [.person, .animal])
     }
 
-    @Test("reopening the same file does not duplicate seed data")
-    func reopeningIsIdempotent() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SwiftNVRKitTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        let path = directory.appendingPathComponent("swiftnvr.sqlite").path
-        let first = try AppDatabase(path: path)
-        #expect(try first.fetchCameras().count == 6)
-
-        let second = try AppDatabase(path: path)
-        #expect(try second.fetchCameras().count == 6)
-        #expect(try second.fetchEvents().count == 7)
-    }
-
-    @Test("camera changes persist")
+    @Test("cameras persist and can be removed")
     func cameraRoundTrip() throws {
         let db = try AppDatabase(inMemory: true)
-        var camera = try #require(try db.fetchCameras().first)
-        camera.notify = false
-        camera.recordMode = .motion
+        var camera = makeCamera()
+        try db.saveCamera(camera)
+        #expect(try db.fetchCameras().map(\.name) == ["Front Porch"])
+
+        camera.name = "Driveway"
+        camera.isDetecting = false
+        camera.resolution = "640×480"
+        camera.detectionConfidenceOverride = 0.45
         try db.saveCamera(camera)
 
-        let reloaded = try #require(try db.fetchCameras().first { $0.id == camera.id })
-        #expect(reloaded.notify == false)
-        #expect(reloaded.recordMode == .motion)
+        let reloaded = try #require(try db.fetchCameras().first)
+        #expect(reloaded.name == "Driveway")
+        #expect(!reloaded.isDetecting)
+        #expect(reloaded.resolution == "640×480")
+        #expect(reloaded.detectionConfidenceOverride == 0.45)
+        #expect(reloaded.isLive)
+
+        try db.deleteCamera(id: camera.id)
+        #expect(try db.fetchCameras().isEmpty)
     }
 
-    @Test("event review state persists")
+    @Test("events persist ordered by start time, and can be deleted per camera")
     func eventRoundTrip() throws {
         let db = try AppDatabase(inMemory: true)
-        var event = try #require(try db.fetchEvents().first)
-        #expect(event.reviewed == false)
-        event.reviewed = true
-        try db.saveEvent(event)
+        let older = makeEvent(id: "evt-old", startedAt: Date(timeIntervalSince1970: 1_000))
+        let newer = makeEvent(id: "evt-new", startedAt: Date(timeIntervalSince1970: 2_000), snapshotPath: "/tmp/snap.jpg")
+        try db.saveEvent(older)
+        try db.saveEvent(newer)
 
-        let reloaded = try #require(try db.fetchEvents().first { $0.id == event.id })
-        #expect(reloaded.reviewed == true)
+        let events = try db.fetchEvents()
+        #expect(events.map(\.id) == ["evt-new", "evt-old"])
+        #expect(events.first?.snapshotPath == "/tmp/snap.jpg")
+        #expect(events.first?.duration == 12.5)
+        #expect(events.first?.boxes.first?.label == "person 0.94")
+
+        var reviewed = try #require(events.first)
+        reviewed.reviewed = true
+        reviewed.duration = 20
+        try db.saveEvent(reviewed)
+        #expect(try db.fetchEvents().first?.reviewed == true)
+        #expect(try db.fetchEvents().first?.duration == 20)
+
+        try db.deleteEvents(cameraID: "cam-1")
+        #expect(try db.fetchEvents().isEmpty)
     }
 
     @Test("settings round-trip and object toggling")
     func settingsRoundTrip() throws {
         let db = try AppDatabase(inMemory: true)
         var settings = try db.settings()
-        #expect(!settings.isObjectEnabled(.face))
-        settings.toggleObject(.face)
+        settings.toggleObject(.text)
         settings.confidence = 0.7
+        settings.detectionFPS = 10
         try db.saveSettings(settings)
 
         let reloaded = try db.settings()
-        #expect(reloaded.isObjectEnabled(.face))
-        #expect(reloaded.isObjectEnabled(.person))
-        #expect(!reloaded.isObjectEnabled(.text))
+        #expect(reloaded.enabledObjects == [.person, .animal, .text])
         #expect(reloaded.confidence == 0.7)
+        #expect(reloaded.detectionFPS == 10)
     }
 
-    @Test("cameras can carry an RTSP URL and be removed with their events")
-    func liveCameraRoundTripAndDelete() throws {
+    @Test("regions persist per camera and polygons test containment")
+    func regionsRoundTrip() throws {
         let db = try AppDatabase(inMemory: true)
-        let live = Camera(
-            id: "cam-live", name: "Driveway Live", model: "RTSP camera", host: "192.168.1.70",
-            scene: .driveway, codec: "H.264", resolution: "Live", isRecording: false, recordMode: .motion,
-            sortOrder: 10, rtspURL: "rtsp://user:pass@192.168.1.70/stream1"
+        let zone = CameraRegion(
+            id: "reg-zone", cameraID: "cam-1", name: "Porch", kind: .zone,
+            points: [
+                NormalizedPoint(x: 0.5, y: 0.5), NormalizedPoint(x: 0.9, y: 0.5),
+                NormalizedPoint(x: 0.9, y: 0.9), NormalizedPoint(x: 0.5, y: 0.9),
+            ]
         )
-        try db.saveCamera(live)
-        let fetched = try #require(try db.fetchCameras().first { $0.id == "cam-live" })
-        #expect(fetched.rtspURL == "rtsp://user:pass@192.168.1.70/stream1")
-        #expect(fetched.isLive)
-        #expect(fetched.recordMode == .motion)
+        let mask = CameraRegion(
+            id: "reg-mask", cameraID: "cam-2", name: "Bushes", kind: .mask,
+            points: [
+                NormalizedPoint(x: 0.0, y: 0.7), NormalizedPoint(x: 0.2, y: 0.7),
+                NormalizedPoint(x: 0.2, y: 1.0), NormalizedPoint(x: 0.0, y: 1.0),
+            ],
+            sortOrder: 1
+        )
+        try db.saveRegion(zone)
+        try db.saveRegion(mask)
 
-        try db.deleteCamera(id: "cam-live")
-        #expect(try db.fetchCameras().contains { $0.id == "cam-live" } == false)
+        #expect(try db.fetchRegions().count == 2)
+        #expect(try db.fetchRegions(cameraID: "cam-1").map(\.id) == ["reg-zone"])
+        #expect(try db.fetchRegions(cameraID: "cam-2").map(\.id) == ["reg-mask"])
+        #expect(try db.fetchRegions(cameraID: "missing").isEmpty)
 
-        let before = try db.fetchEvents().count
-        try db.deleteEvents(cameraName: "Front Porch")
-        let after = try db.fetchEvents()
-        #expect(after.count < before)
-        #expect(!after.contains { $0.cameraName == "Front Porch" })
+        var updated = zone
+        updated.name = "Front steps"
+        updated.enabled = false
+        try db.saveRegion(updated)
+        let reloaded = try #require(try db.fetchRegions(cameraID: "cam-1").first)
+        #expect(reloaded.name == "Front steps")
+        #expect(!reloaded.enabled)
+
+        // Polygon containment (ray casting).
+        #expect(zone.contains(NormalizedPoint(x: 0.7, y: 0.7)))
+        #expect(!zone.contains(NormalizedPoint(x: 0.4, y: 0.7)))
+        #expect(!zone.contains(NormalizedPoint(x: 0.7, y: 0.4)))
+        #expect(mask.contains(NormalizedPoint(x: 0.1, y: 0.85)))
+        // Fewer than three points can never contain anything.
+        let degenerate = CameraRegion(id: "d", cameraID: "c", name: "d", kind: .zone, points: [NormalizedPoint(x: 0, y: 0), NormalizedPoint(x: 1, y: 1)])
+        #expect(!degenerate.contains(NormalizedPoint(x: 0.5, y: 0.5)))
+
+        try db.deleteRegion(id: "reg-zone")
+        #expect(try db.fetchRegions().map(\.id) == ["reg-mask"])
+        try db.deleteRegions(cameraID: "cam-2")
+        #expect(try db.fetchRegions().isEmpty)
+    }
+
+    @Test("migrating a pre-v3 database keeps configured cameras and drops sample data")
+    func legacyMigration() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SwiftNVRKitTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("swiftnvr.sqlite").path
+
+        // Build a legacy (v2) database: old camera/event/settings schemas with a sample camera,
+        // a real camera, a sample event and custom settings.
+        do {
+            let connection = try SQLiteConnection(path: path)
+            try connection.execute("""
+                CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL);
+                INSERT INTO schema_migrations VALUES ('v1', 0), ('v2', 0);
+                CREATE TABLE camera (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL, scene TEXT NOT NULL,
+                    codec TEXT NOT NULL, resolution TEXT NOT NULL, isRecording INTEGER NOT NULL, isDetecting INTEGER NOT NULL,
+                    notify INTEGER NOT NULL, recordMode TEXT NOT NULL, eventsToday INTEGER NOT NULL, boxes TEXT NOT NULL,
+                    sortOrder INTEGER NOT NULL, detectionConfidenceOverride REAL, rtspURL TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE event (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, objectClass TEXT NOT NULL, confidence REAL NOT NULL,
+                    cameraName TEXT NOT NULL, scene TEXT NOT NULL, boxes TEXT NOT NULL, timeLabel TEXT NOT NULL,
+                    metaText TEXT NOT NULL, durationLabel TEXT NOT NULL, zone TEXT NOT NULL, reviewed INTEGER NOT NULL,
+                    summary TEXT NOT NULL, sortOrder INTEGER NOT NULL
+                );
+                CREATE TABLE app_settings (
+                    id INTEGER PRIMARY KEY, confidence REAL NOT NULL, minObjectSize REAL NOT NULL, detectOnMotionOnly INTEGER NOT NULL,
+                    detectionFPS INTEGER NOT NULL, enabledObjects TEXT NOT NULL, detectorModel TEXT NOT NULL,
+                    detectorRuntime TEXT NOT NULL, recordingDirectory TEXT NOT NULL, retentionDays INTEGER NOT NULL,
+                    eventRetentionDays INTEGER NOT NULL, overwriteOldest INTEGER NOT NULL, storageCapacityGB REAL NOT NULL,
+                    storageUsedGB REAL NOT NULL, requireTouchID INTEGER NOT NULL
+                );
+                INSERT INTO camera VALUES ('cam-front-porch', 'Front Porch', 'Reolink', '192.168.1.42', 'porch', 'H.265', '4K', 1, 1, 1, 'continuous', 2, '[]', 0, NULL, '');
+                INSERT INTO camera VALUES ('cam-doorbell', 'Parking Doorbell', 'RTSP camera', '192.168.0.169', 'porch', 'H.264', 'Live', 0, 1, 1, 'motion', 0, '[]', 1, 0.45, 'rtsp://admin:pw@192.168.0.169/Preview_01_main');
+                INSERT INTO event VALUES ('evt-1', 'Person at Front Porch', 'person', 0.94, 'Front Porch', 'porch', '[]', '18:42', 'meta', '0:14', 'Front steps', 0, 'summary', 0);
+                INSERT INTO app_settings VALUES (1, 0.3, 0.5, 1, 10, '["person","animal","face","text"]', 'Vision', 'runtime', '/tmp', 30, 90, 1, 3584, 1110, 1);
+                """)
+            // Keep the connection open until after schema setup, then release it.
+            _ = connection
+        }
+
+        let db = try AppDatabase(path: path)
+        let cameras = try db.fetchCameras()
+        #expect(cameras.count == 1)
+        let camera = try #require(cameras.first)
+        #expect(camera.id == "cam-doorbell")
+        #expect(camera.name == "Parking Doorbell")
+        #expect(camera.rtspURL == "rtsp://admin:pw@192.168.0.169/Preview_01_main")
+        #expect(camera.detectionConfidenceOverride == 0.45)
+        #expect(camera.resolution.isEmpty) // the old "Live" placeholder is cleared
+
+        // Sample events and old settings are gone; defaults apply.
+        #expect(try db.fetchEvents().isEmpty)
+        let settings = try db.settings()
+        #expect(settings.detectionFPS == 5)
+        #expect(settings.enabledObjects == [.person, .animal])
+
+        // Reopening does not repeat the migration or duplicate the camera.
+        let reopened = try AppDatabase(path: path)
+        #expect(try reopened.fetchCameras().count == 1)
     }
 
     @Test("bounding boxes compute IoU for tracking")
@@ -122,5 +248,28 @@ struct AppDatabaseTests {
         #expect(abs(first.iou(with: first) - 1.0) < 0.0001)
         #expect(first.iou(with: shifted) > 0.8)
         #expect(first.iou(with: far) == 0)
+    }
+
+    @Test("snapshots save and load as JPEG")
+    func snapshotRoundTrip() throws {
+        let width = 32
+        let height = 24
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(CGColor(red: 0.8, green: 0.2, blue: 0.1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let image = context.makeImage()!
+
+        let eventID = "evt-snapshot-\(UUID().uuidString)"
+        let path = try #require(SnapshotStore.save(image, eventID: eventID))
+        defer { SnapshotStore.delete(path: path) }
+        #expect(FileManager.default.fileExists(atPath: path))
+
+        let loaded = try #require(SnapshotStore.load(path: path))
+        #expect(loaded.width == width)
+        #expect(loaded.height == height)
+        #expect(SnapshotStore.load(path: path + ".missing") == nil)
     }
 }

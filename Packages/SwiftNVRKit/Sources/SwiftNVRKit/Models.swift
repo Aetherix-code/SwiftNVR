@@ -1,25 +1,9 @@
+import CoreGraphics
 import Foundation
 
 // MARK: - Enums
 
-public enum SceneKind: String, Codable, Sendable, CaseIterable {
-    case porch, driveway, yard, gate, garage, living
-}
-
-public enum RecordMode: String, Codable, Sendable, CaseIterable {
-    case continuous, motion, off
-
-    public var title: String {
-        switch self {
-        case .continuous: "24/7"
-        case .motion: "Motion only"
-        case .off: "Off"
-        }
-    }
-}
-
 /// Object classes SwiftNVR can detect using Apple's built-in Vision models.
-/// No third-party models or frameworks are involved.
 public enum ObjectClass: String, Codable, Sendable, CaseIterable {
     case person, animal, face, text
 
@@ -32,9 +16,21 @@ public enum ObjectClass: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Lower-case identifier used in detection labels and event pills.
-    public var identifier: String {
-        rawValue
+    /// Lower-case identifier used in detection labels.
+    public var identifier: String { rawValue }
+}
+
+public enum RegionKind: String, Codable, Sendable, CaseIterable {
+    /// Detections only count as events when their center is inside an enabled zone.
+    case zone
+    /// Detections whose center falls inside an enabled mask are ignored.
+    case mask
+
+    public var title: String {
+        switch self {
+        case .zone: "Zone"
+        case .mask: "Mask"
+        }
     }
 }
 
@@ -62,7 +58,7 @@ public struct BoundingBox: Codable, Sendable, Hashable {
 
     public var maxX: Double { x + width }
     public var maxY: Double { y + height }
-    public var center: (x: Double, y: Double) { (x + width / 2, y + height / 2) }
+    public var center: NormalizedPoint { NormalizedPoint(x: x + width / 2, y: y + height / 2) }
     public var area: Double { max(0, width) * max(0, height) }
 
     public func intersectionArea(with other: BoundingBox) -> Double {
@@ -79,6 +75,17 @@ public struct BoundingBox: Codable, Sendable, Hashable {
     }
 }
 
+/// A point in normalized frame coordinates (0...1, top-left origin).
+public struct NormalizedPoint: Codable, Sendable, Hashable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
 // MARK: - Camera
 
 public struct Camera: Identifiable, Codable, Sendable, Hashable {
@@ -86,18 +93,12 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var name: String
     public var model: String
     public var host: String
-    public var scene: SceneKind
     public var codec: String
+    /// Filled in from the stream once the pipeline connects (e.g. "640×480").
     public var resolution: String
-    public var isRecording: Bool
     public var isDetecting: Bool
-    public var notify: Bool
-    public var recordMode: RecordMode
-    public var eventsToday: Int
-    public var boxes: [BoundingBox]
     public var sortOrder: Int
     public var detectionConfidenceOverride: Double?
-    /// RTSP URL for a live camera. Empty for the sample fixture cameras.
     public var rtspURL: String
 
     public init(
@@ -105,46 +106,26 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         name: String,
         model: String,
         host: String,
-        scene: SceneKind,
         codec: String,
-        resolution: String,
-        isRecording: Bool = true,
+        resolution: String = "",
         isDetecting: Bool = true,
-        notify: Bool = true,
-        recordMode: RecordMode = .continuous,
-        eventsToday: Int = 0,
-        boxes: [BoundingBox] = [],
         sortOrder: Int = 0,
         detectionConfidenceOverride: Double? = nil,
-        rtspURL: String = ""
+        rtspURL: String
     ) {
         self.id = id
         self.name = name
         self.model = model
         self.host = host
-        self.scene = scene
         self.codec = codec
         self.resolution = resolution
-        self.isRecording = isRecording
         self.isDetecting = isDetecting
-        self.notify = notify
-        self.recordMode = recordMode
-        self.eventsToday = eventsToday
-        self.boxes = boxes
         self.sortOrder = sortOrder
         self.detectionConfidenceOverride = detectionConfidenceOverride
         self.rtspURL = rtspURL
     }
 
-    /// True when this camera has an RTSP source and is driven by a live pipeline.
     public var isLive: Bool { !rtspURL.isEmpty }
-
-    /// Secondary line shown under the camera name in lists.
-    public var statusLine: String {
-        if recordMode == .off && !isRecording { return "Not recording" }
-        if eventsToday == 0 { return isDetecting ? "Recording · Idle" : "Recording · Detection off" }
-        return "Recording · \(eventsToday) event\(eventsToday == 1 ? "" : "s") today"
-    }
 }
 
 // MARK: - Event
@@ -154,47 +135,46 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
     public var title: String
     public var objectClass: ObjectClass
     public var confidence: Double
+    public var cameraID: String
     public var cameraName: String
-    public var scene: SceneKind
     public var boxes: [BoundingBox]
-    public var timeLabel: String
-    public var metaText: String
-    public var durationLabel: String
+    public var startedAt: Date
+    /// Seconds. Zero while the track is still open.
+    public var duration: TimeInterval
     public var zone: String
     public var reviewed: Bool
     public var summary: String
-    public var sortOrder: Int
+    /// Absolute path of the JPEG snapshot captured when the track started, if any.
+    public var snapshotPath: String?
 
     public init(
         id: String,
         title: String,
         objectClass: ObjectClass,
         confidence: Double,
+        cameraID: String,
         cameraName: String,
-        scene: SceneKind,
         boxes: [BoundingBox],
-        timeLabel: String,
-        metaText: String,
-        durationLabel: String,
+        startedAt: Date,
+        duration: TimeInterval = 0,
         zone: String,
         reviewed: Bool = false,
         summary: String,
-        sortOrder: Int = 0
+        snapshotPath: String? = nil
     ) {
         self.id = id
         self.title = title
         self.objectClass = objectClass
         self.confidence = confidence
+        self.cameraID = cameraID
         self.cameraName = cameraName
-        self.scene = scene
         self.boxes = boxes
-        self.timeLabel = timeLabel
-        self.metaText = metaText
-        self.durationLabel = durationLabel
+        self.startedAt = startedAt
+        self.duration = duration
         self.zone = zone
         self.reviewed = reviewed
         self.summary = summary
-        self.sortOrder = sortOrder
+        self.snapshotPath = snapshotPath
     }
 
     public var objectLabel: String { objectClass.title }
@@ -204,31 +184,64 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
     public var detectionText: String { "\(objectClass.identifier) \(confidenceText)" }
 }
 
+// MARK: - Regions (zones & masks)
+
+public struct CameraRegion: Identifiable, Codable, Sendable, Hashable {
+    public var id: String
+    public var cameraID: String
+    public var name: String
+    public var kind: RegionKind
+    /// Polygon vertices in normalized frame coordinates (top-left origin).
+    public var points: [NormalizedPoint]
+    public var enabled: Bool
+    public var sortOrder: Int
+
+    public init(
+        id: String,
+        cameraID: String,
+        name: String,
+        kind: RegionKind,
+        points: [NormalizedPoint],
+        enabled: Bool = true,
+        sortOrder: Int = 0
+    ) {
+        self.id = id
+        self.cameraID = cameraID
+        self.name = name
+        self.kind = kind
+        self.points = points
+        self.enabled = enabled
+        self.sortOrder = sortOrder
+    }
+
+    /// Ray-casting point-in-polygon test.
+    public func contains(_ point: NormalizedPoint) -> Bool {
+        guard points.count >= 3 else { return false }
+        var inside = false
+        var previous = points.count - 1
+        for current in 0..<points.count {
+            let a = points[current]
+            let b = points[previous]
+            if (a.y > point.y) != (b.y > point.y) {
+                let x = (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x
+                if point.x < x { inside.toggle() }
+            }
+            previous = current
+        }
+        return inside
+    }
+}
+
 // MARK: - Settings
 
-/// Single-row application settings, stored in SQLite. There are no configuration files.
+/// Single-row application settings, stored in SQLite.
 public struct AppSettings: Codable, Sendable, Hashable {
     public var id: Int = 1
 
-    // Detection (Apple Vision)
     public var confidence: Double = 0.55
     public var minObjectSize: Double = 0.3
-    public var detectOnMotionOnly: Bool = true
     public var detectionFPS: Int = 5
     public var enabledObjects: [ObjectClass] = [.person, .animal]
-    public var detectorModel: String = "Vision"
-    public var detectorRuntime: String = "Vision · Neural Engine"
-
-    // Recording & storage
-    public var recordingDirectory: String = ""
-    public var retentionDays: Int = 30
-    public var eventRetentionDays: Int = 90
-    public var overwriteOldest: Bool = true
-    public var storageCapacityGB: Double = 3584
-    public var storageUsedGB: Double = 1110
-
-    // Access
-    public var requireTouchID: Bool = true
 
     public init() {}
 
@@ -246,6 +259,8 @@ public struct AppSettings: Codable, Sendable, Hashable {
     }
 }
 
+// MARK: - Paths
+
 public enum AppPaths {
     /// `~/Library/Application Support/SwiftNVR`
     public static func applicationSupportDirectory() -> URL {
@@ -258,10 +273,8 @@ public enum AppPaths {
         applicationSupportDirectory().appendingPathComponent("swiftnvr.sqlite")
     }
 
-    /// Default recording folder: `~/Movies/SwiftNVR`
-    public static func defaultRecordingDirectory() -> String {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Movies/SwiftNVR", isDirectory: true)
-            .path
+    /// Event snapshots live next to the database in `snapshots/`.
+    public static func snapshotsDirectory() -> URL {
+        applicationSupportDirectory().appendingPathComponent("snapshots", isDirectory: true)
     }
 }

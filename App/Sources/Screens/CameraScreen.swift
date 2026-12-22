@@ -14,7 +14,7 @@ struct CameraScreen: View {
                 HStack(alignment: .top, spacing: 14) {
                     VStack(spacing: 12) {
                         hero(camera)
-                        CameraTimelinePanel()
+                        CameraDetectionsPanel(camera: camera)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
@@ -50,8 +50,8 @@ struct CameraScreen: View {
                     .font(.system(size: 22, weight: .semibold))
                     .tracking(-0.4)
                 HStack(spacing: 6) {
-                    StatusDot(color: camera.isLive ? model.statusDotColor(for: camera) : (camera.isRecording ? Theme.green : Theme.text3))
-                    Text(camera.isLive ? "\(model.statusText(for: camera)) · \(camera.model)" : "\(recordingLine(camera)) · \(camera.resolution) main stream · ONVIF · \(camera.model)")
+                    StatusDot(color: model.statusDotColor(for: camera))
+                    Text(subtitle(for: camera))
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.text2)
                         .lineLimit(1)
@@ -60,62 +60,49 @@ struct CameraScreen: View {
 
             Spacer(minLength: 12)
 
-            HStack(spacing: 8) {
-                Button {} label: { Label("PiP", systemImage: "pip.enter") }
-                    .buttonStyle(ChromeButtonStyle())
-                Button {} label: { Label("Pop out", systemImage: "arrow.up.forward.app") }
-                    .buttonStyle(ChromeButtonStyle())
-                Button {} label: { Label("Pause", systemImage: "pause") }
-                    .buttonStyle(ChromeButtonStyle())
-                Button {
-                    model.beginEditingCamera(camera.id)
-                } label: {
-                    Label("Edit", systemImage: "slider.horizontal.3")
-                }
-                .buttonStyle(ChromeButtonStyle())
+            Button {
+                model.beginEditingCamera(camera.id)
+            } label: {
+                Label("Edit", systemImage: "slider.horizontal.3")
             }
+            .buttonStyle(ChromeButtonStyle())
         }
         .padding(.horizontal, 22)
         .padding(.top, 18)
         .padding(.bottom, 14)
     }
 
-    private func recordingLine(_ camera: Camera) -> String {
-        if !camera.isRecording { return "Not recording" }
-        switch camera.recordMode {
-        case .continuous: return "Recording 24/7"
-        case .motion: return "Recording on motion"
-        case .off: return "Recording"
-        }
+    private func subtitle(for camera: Camera) -> String {
+        var parts = [model.statusText(for: camera)]
+        if !camera.resolution.isEmpty { parts.append(camera.resolution) }
+        parts.append("H.264")
+        if !camera.isDetecting { parts.append("Detection off") }
+        return parts.joined(separator: " · ")
     }
 
     private func hero(_ camera: Camera) -> some View {
-        let liveImage = model.liveFrame(for: camera.id)?.image
+        let frame = model.liveFrame(for: camera.id)
         let boxes = model.displayBoxes(for: camera)
         let streaming = model.cameraStatus[camera.id]?.isStreaming == true
-        let statusText = model.statusText(for: camera)
 
-        return FeedView(scene: camera.scene, boxes: boxes, liveImage: liveImage) {
+        return FeedView(image: frame?.image, boxes: boxes) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    if camera.isLive {
-                        FeedPill(text: "LIVE", leadingDot: streaming)
-                    } else if camera.isRecording {
-                        FeedPill(text: "LIVE", leadingDot: true)
-                    }
-                    FeedPill(text: "18:42:07", mono: true)
+                    FeedPill(text: "LIVE", leadingDot: streaming, dotColor: Theme.green)
                     Spacer(minLength: 0)
-                    FeedPill(text: camera.isLive ? "H.264" : "\(camera.codec) · \(camera.resolution)")
                     if let box = boxes.first {
                         FeedPill(text: box.label.replacingOccurrences(of: " ", with: " · "))
+                    }
+                    if streaming {
+                        FeedPill(text: camera.resolution.isEmpty ? "H.264" : "\(camera.resolution) · H.264")
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 9)
 
-                if camera.isLive && liveImage == nil {
+                if frame == nil {
                     Spacer(minLength: 0)
-                    Text(statusText)
+                    Text(model.statusText(for: camera))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.text2)
                         .multilineTextAlignment(.center)
@@ -126,26 +113,17 @@ struct CameraScreen: View {
                     Spacer(minLength: 0)
                 }
 
-                ZStack {
-                    LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .top, endPoint: .bottom)
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(.white.opacity(0.16))
-                            .frame(width: 32, height: 32)
-                            .overlay(Image(systemName: "play.fill").font(.system(size: 11, weight: .bold)))
-                            .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1))
-                        Text("18:42:07").font(.system(size: 12, weight: .medium, design: .monospaced))
-                        Text("/ 18:42:07").font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.text3)
+                if let frame {
+                    HStack {
+                        FeedTimestamp(text: model.clockText(for: frame.timestamp))
                         Spacer(minLength: 0)
-                        Image(systemName: "speaker.wave.2").font(.system(size: 12)).foregroundStyle(Theme.text2)
-                        FeedPill(text: "AUTO", mono: true)
-                        Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 12)).foregroundStyle(Theme.text2)
+                        if !boxes.isEmpty {
+                            FeedPill(text: "\(boxes.count) active", mono: true, foreground: Color(hex: 0xCFE0F6))
+                        }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 26)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
                 }
-                .frame(height: 74)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -154,62 +132,26 @@ struct CameraScreen: View {
     }
 }
 
-// MARK: - Timeline panel
-
-struct CameraTimelinePanel: View {
-    @State private var range = 2
-    @State private var speed = 0
-    private let data = TimelineFixtures.main()
+/// Today's detection timeline for one camera, built from real events.
+struct CameraDetectionsPanel: View {
+    @Environment(AppModel.self) private var model
+    let camera: Camera
 
     var body: some View {
+        let events = model.eventsToday(forCamera: camera.id)
+        let data = TimelineData.day(events: events)
+
         VStack(spacing: 9) {
             HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    Button {} label: { Image(systemName: "chevron.left") }
-                        .buttonStyle(ChromeButtonStyle(small: true, iconOnly: true))
-                    Text("Today, 12 Dec").font(.system(size: 12.5, weight: .semibold))
-                    Button {} label: { Image(systemName: "chevron.right") }
-                        .buttonStyle(ChromeButtonStyle(small: true, iconOnly: true))
-                }
-                HStack(spacing: 10) {
-                    MiniLegend(color: Theme.amber, title: "People")
-                    MiniLegend(color: Theme.green, title: "Animals")
-                    MiniLegend(color: Theme.purple, title: "Faces")
-                    MiniLegend(color: Theme.blue, title: "Text")
-                    MiniLegend(color: Color(hex: 0xA0B4D2).opacity(0.6), title: "Motion")
-                }
-                .padding(.leading, 4)
-
+                Text("Today").font(.system(size: 12.5, weight: .semibold))
+                ClassLegend()
                 Spacer(minLength: 8)
-
-                SegmentedPicker(options: ["1h", "6h", "24h"], selection: $range)
-                Button {} label: { Label("Export clip", systemImage: "square.and.arrow.up") }
-                    .buttonStyle(ChromeButtonStyle(small: true))
+                Text("\(events.count) event\(events.count == 1 ? "" : "s")")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text3)
             }
-
             TimelineTrackView(data: data)
-
             TimelineTicksRow(labels: ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "24:00"])
-
-            HStack(spacing: 9) {
-                Circle()
-                    .fill(Theme.blue)
-                    .frame(width: 30, height: 30)
-                    .overlay(Image(systemName: "play.fill").font(.system(size: 10, weight: .bold)).foregroundStyle(.white))
-                    .shadow(color: Theme.blue.opacity(0.4), radius: 7, y: 3)
-                Text("18:42:07").font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                Text("Playback · 1×").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
-                Spacer(minLength: 0)
-                SegmentedPicker(options: ["1×", "2×", "4×"], selection: $speed)
-                Button {} label: {
-                    HStack(spacing: 6) {
-                        Circle().fill(Theme.red).frame(width: 6, height: 6)
-                        Text("Go live")
-                    }
-                }
-                .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
-            }
-            .padding(.top, 2)
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 11)
@@ -225,16 +167,16 @@ struct CameraRail: View {
     let camera: Camera
 
     private var cameraEvents: [DetectionEvent] {
-        model.events(forCamera: camera.name)
+        model.events(forCamera: camera.id)
     }
 
     var body: some View {
         VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Events · Today").font(.system(size: 12, weight: .semibold))
+                    Text("Events").font(.system(size: 12, weight: .semibold))
                     Spacer()
-                    Text("\(cameraEvents.count) clip\(cameraEvents.count == 1 ? "" : "s")")
+                    Text("\(model.eventsToday(forCamera: camera.id).count) today")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.text3)
                 }
@@ -242,19 +184,24 @@ struct CameraRail: View {
                 .padding(.bottom, 4)
 
                 if cameraEvents.isEmpty {
-                    Text("No events for this camera today.")
+                    Text("No events yet.")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.text3)
                         .padding(.horizontal, 2)
                         .padding(.top, 6)
                 } else {
-                    ForEach(cameraEvents) { event in
-                        CameraEventRow(event: event, isActive: model.selectedEventID == event.id) {
-                            model.selectedEventID = event.id
+                    ScrollView {
+                        VStack(spacing: 2) {
+                            ForEach(cameraEvents) { event in
+                                CameraEventRow(event: event, isActive: model.selectedEventID == event.id) {
+                                    model.selectedEventID = event.id
+                                    model.route = .inbox
+                                }
+                            }
                         }
                     }
+                    .scrollIndicators(.hidden)
                 }
-                Spacer(minLength: 0)
             }
             .padding(11)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -265,22 +212,37 @@ struct CameraRail: View {
                 HStack {
                     Text("Camera").font(.system(size: 12, weight: .semibold))
                     Spacer()
-                    Text("applies live").font(.system(size: 11)).foregroundStyle(Theme.text3)
                 }
                 .padding(.horizontal, 2)
                 .padding(.bottom, 4)
 
-                SwitchRow(systemImage: "video", title: "Record", isOn: model.cameraBinding(camera.id, \.isRecording))
-                SwitchRow(systemImage: "sparkles", title: "Detect", isOn: model.cameraBinding(camera.id, \.isDetecting), tint: Theme.blue)
-                SwitchRow(systemImage: "bell", title: "Notify", isOn: model.cameraBinding(camera.id, \.notify))
+                SwitchRow(
+                    systemImage: "sparkles",
+                    title: "Detect objects",
+                    isOn: Binding(
+                        get: { model.camera(withID: camera.id)?.isDetecting ?? false },
+                        set: { model.setCameraDetecting(camera.id, $0) }
+                    ),
+                    tint: Theme.blue
+                )
 
-                Button {
-                    model.openSettings(.zones)
-                } label: {
-                    Label("Zones & Masks…", systemImage: "pentagon")
-                        .frame(maxWidth: .infinity)
+                HStack(spacing: 6) {
+                    Button {
+                        model.beginEditingCamera(camera.id)
+                    } label: {
+                        Label("Edit Camera…", systemImage: "slider.horizontal.3")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(ChromeButtonStyle(small: true))
+
+                    Button {
+                        model.openSettings(.zones, cameraID: camera.id)
+                    } label: {
+                        Label("Zones & Masks…", systemImage: "pentagon")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(ChromeButtonStyle(small: true))
                 }
-                .buttonStyle(ChromeButtonStyle(small: true))
                 .padding(.top, 6)
             }
             .padding(11)
@@ -312,6 +274,7 @@ struct SwitchRow: View {
 }
 
 struct CameraEventRow: View {
+    @Environment(AppModel.self) private var model
     let event: DetectionEvent
     let isActive: Bool
     let action: () -> Void
@@ -319,14 +282,14 @@ struct CameraEventRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                FeedView(scene: event.scene, boxes: event.boxes, showBoxLabels: false)
+                EventThumbnail(event: event)
                     .frame(width: 58, height: 37)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(event.title)
                         .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
-                    Text("\(event.timeLabel) · \(event.durationLabel) · \(event.confidenceText)")
+                    Text("\(model.timeText(for: event.startedAt)) · \(model.durationText(for: event)) · \(event.confidenceText)")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.text3)
                         .lineLimit(1)

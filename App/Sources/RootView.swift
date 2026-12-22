@@ -57,8 +57,6 @@ struct MainArea: View {
                 InboxScreen()
             case .history:
                 HistoryScreen()
-            case .ask:
-                AskScreen()
             case .settings:
                 SettingsScreen()
             case .onboarding:

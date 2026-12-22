@@ -1,25 +1,22 @@
 import SwiftUI
 import SwiftNVRKit
 
-/// A camera frame with vignette, detection boxes and arbitrary overlay content.
+/// A camera frame (or a dark placeholder when no frame is available) with vignette,
+/// detection boxes and arbitrary overlay content.
 struct FeedView<Overlay: View>: View {
-    let scene: SceneKind
+    let image: CGImage?
     let boxes: [BoundingBox]
-    /// When present, real decoded video is shown instead of the placeholder scene.
-    let liveImage: CGImage?
-    var showBoxLabels: Bool = true
+    var showBoxLabels = true
     let overlay: () -> Overlay
 
     init(
-        scene: SceneKind,
+        image: CGImage?,
         boxes: [BoundingBox],
-        liveImage: CGImage? = nil,
         showBoxLabels: Bool = true,
         @ViewBuilder overlay: @escaping () -> Overlay
     ) {
-        self.scene = scene
+        self.image = image
         self.boxes = boxes
-        self.liveImage = liveImage
         self.showBoxLabels = showBoxLabels
         self.overlay = overlay
     }
@@ -27,22 +24,22 @@ struct FeedView<Overlay: View>: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                if let liveImage {
-                    Image(decorative: liveImage, scale: 1)
+                if let image {
+                    Image(decorative: image, scale: 1)
                         .resizable()
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
                         .clipped()
+                    RadialGradient(
+                        colors: [.clear, .black.opacity(0.45)],
+                        center: .center,
+                        startRadius: min(geo.size.width, geo.size.height) * 0.38,
+                        endRadius: max(geo.size.width, geo.size.height) * 0.78
+                    )
+                    .allowsHitTesting(false)
                 } else {
-                    SceneArt(kind: scene)
+                    Color(hex: 0x0B0F15)
                 }
-                RadialGradient(
-                    colors: [.clear, .black.opacity(0.5)],
-                    center: .center,
-                    startRadius: min(geo.size.width, geo.size.height) * 0.38,
-                    endRadius: max(geo.size.width, geo.size.height) * 0.78
-                )
-                .allowsHitTesting(false)
 
                 ForEach(Array(boxes.enumerated()), id: \.offset) { _, box in
                     BBoxOverlay(box: box, showLabel: showBoxLabels, size: geo.size)
@@ -53,14 +50,14 @@ struct FeedView<Overlay: View>: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .background(Color.black)
+        .background(Color(hex: 0x0B0F15))
         .clipped()
     }
 }
 
 extension FeedView where Overlay == EmptyView {
-    init(scene: SceneKind, boxes: [BoundingBox], liveImage: CGImage? = nil, showBoxLabels: Bool = true) {
-        self.init(scene: scene, boxes: boxes, liveImage: liveImage, showBoxLabels: showBoxLabels) { EmptyView() }
+    init(image: CGImage?, boxes: [BoundingBox], showBoxLabels: Bool = true) {
+        self.init(image: image, boxes: boxes, showBoxLabels: showBoxLabels) { EmptyView() }
     }
 }
 
@@ -108,6 +105,7 @@ struct FeedPill: View {
     var text: String? = nil
     var systemImage: String? = nil
     var leadingDot = false
+    var dotColor: Color = Theme.red
     var mono = false
     var foreground: Color = Color(hex: 0xEEF2F8)
     var background: Color = Color(hex: 0x07090D).opacity(0.62)
@@ -116,9 +114,8 @@ struct FeedPill: View {
         HStack(spacing: 5) {
             if leadingDot {
                 Circle()
-                    .fill(Theme.red)
+                    .fill(dotColor)
                     .frame(width: 6, height: 6)
-                    .shadow(color: Theme.red.opacity(0.8), radius: 3)
             }
             if let systemImage {
                 Image(systemName: systemImage)
@@ -187,5 +184,27 @@ struct EventClassBadge: View {
             foreground: colors.foreground,
             background: colors.background
         )
+    }
+}
+
+/// Small snapshot thumbnail for an event (or a plain placeholder when no snapshot exists).
+struct EventThumbnail: View {
+    @Environment(AppModel.self) private var model
+    let event: DetectionEvent
+
+    var body: some View {
+        if let image = model.snapshotImage(for: event) {
+            Image(decorative: image, scale: 1)
+                .resizable()
+                .scaledToFill()
+                .clipped()
+        } else {
+            ZStack {
+                Color(hex: 0x0F141C)
+                Image(systemName: "video")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+            }
+        }
     }
 }

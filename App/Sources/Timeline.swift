@@ -1,115 +1,67 @@
 import SwiftUI
+import SwiftNVRKit
 
 struct TimelineSegment: Identifiable {
-    enum Kind { case person, animal, face, text, motion }
-    let id = UUID()
-    let start: Double  // minutes from midnight
+    let id: String
+    /// Minutes from midnight.
+    let start: Double
     let end: Double
-    let kind: Kind
+    let objectClass: ObjectClass
 }
 
 struct TimelineData {
     var segments: [TimelineSegment]
     var playhead: Double?
     var playheadLabel: String?
+
+    static let empty = TimelineData(segments: [], playhead: nil, playheadLabel: nil)
+
+    /// Builds a 24-hour timeline for one day from real detection events.
+    static func day(events: [DetectionEvent], on date: Date = Date(), now: Date = Date(), calendar: Calendar = .current) -> TimelineData {
+        let startOfDay = calendar.startOfDay(for: date)
+        guard let endOfDay = calendar.date(byAdding: .day, value: 1, to: startOfDay) else { return .empty }
+
+        var segments: [TimelineSegment] = []
+        for event in events {
+            guard calendar.isDate(event.startedAt, inSameDayAs: date) else { continue }
+            let start = max(event.startedAt, startOfDay)
+            let rawEnd: Date
+            if event.duration > 0 {
+                rawEnd = event.startedAt.addingTimeInterval(event.duration)
+            } else {
+                rawEnd = max(now, event.startedAt)
+            }
+            let end = min(max(rawEnd, start), endOfDay)
+            let startMinutes = start.timeIntervalSince(startOfDay) / 60
+            let endMinutes = end.timeIntervalSince(startOfDay) / 60
+            segments.append(TimelineSegment(
+                id: event.id,
+                start: startMinutes,
+                end: max(endMinutes, startMinutes + 0.3),
+                objectClass: event.objectClass
+            ))
+        }
+
+        var playhead: Double?
+        var label: String?
+        if calendar.isDate(date, inSameDayAs: now) {
+            playhead = min(max(now.timeIntervalSince(startOfDay) / 60, 0), 1440)
+            let formatter = DateFormatter()
+            formatter.dateFormat = "HH:mm"
+            label = formatter.string(from: now)
+        }
+        return TimelineData(segments: segments, playhead: playhead, playheadLabel: label)
+    }
 }
 
-/// Placeholder timeline content for M0/M1; real segment index comes with the recorder.
-enum TimelineFixtures {
-    static func m(_ hour: Double, _ minute: Double) -> Double { hour * 60 + minute }
-
-    static func main() -> TimelineData {
-        make(
-            people: [
-                (m(7, 15), m(7, 17)), (m(12, 20), m(12, 21)), (m(15, 44), m(15, 46)), (m(17, 20), m(17, 22)),
-                (m(18, 38), m(18, 43)), (m(18, 42), m(18, 49)), (m(19, 10), m(19, 12)), (m(21, 30), m(21, 33)),
-            ],
-            animals: [(m(11, 40), m(11, 42)), (m(17, 52), m(17, 54))],
-            faces: [(m(9, 5), m(9, 7)), (m(13, 10), m(13, 12)), (m(17, 20), m(17, 23))],
-            text: [(m(16, 5), m(16, 6))],
-            motion: [
-                (m(2, 10), m(2, 14)), (m(6, 40), m(6, 42)), (m(7, 15), m(7, 17)), (m(9, 5), m(9, 7)),
-                (m(11, 40), m(11, 42)), (m(12, 20), m(12, 21)), (m(13, 10), m(13, 12)), (m(15, 44), m(15, 46)),
-                (m(16, 5), m(16, 6)), (m(17, 20), m(17, 23)), (m(17, 52), m(17, 54)), (m(18, 5), m(18, 7)),
-                (m(18, 38), m(18, 49)), (m(19, 10), m(19, 12)), (m(21, 30), m(21, 33)),
-            ],
-            playhead: m(18, 42.1),
-            playheadLabel: "18:42"
-        )
-    }
-
-    static func history(for cameraIndex: Int) -> TimelineData {
-        let playhead = m(18, 42.1)
-        switch cameraIndex {
-        case 0:
-            var data = main()
-            data.playhead = nil
-            data.playheadLabel = nil
-            return data
-        case 1:
-            return make(
-                people: [(m(7, 50), m(7, 52)), (m(12, 5), m(12, 7)), (m(17, 20), m(17, 22)), (m(18, 38), m(18, 43))],
-                animals: [],
-                faces: [(m(9, 5), m(9, 7)), (m(13, 10), m(13, 12))],
-                text: [],
-                motion: [(m(7, 50), m(7, 52)), (m(9, 5), m(9, 7)), (m(12, 5), m(12, 7)), (m(13, 10), m(13, 12)), (m(17, 20), m(17, 22)), (m(18, 38), m(18, 43))],
-                playhead: playhead
-            )
-        case 2:
-            return make(
-                people: [],
-                animals: [(m(17, 52), m(17, 54))],
-                faces: [],
-                text: [],
-                motion: [(m(3, 20), m(3, 23)), (m(11, 12), m(11, 14)), (m(17, 52), m(17, 54))],
-                playhead: playhead
-            )
-        case 3:
-            return make(
-                people: [],
-                animals: [],
-                faces: [],
-                text: [(m(16, 5), m(16, 6))],
-                motion: [(m(8, 30), m(8, 32)), (m(16, 5), m(16, 6))],
-                playhead: playhead
-            )
-        case 4:
-            return make(
-                people: [(m(15, 44), m(15, 46))],
-                animals: [],
-                faces: [],
-                text: [],
-                motion: [(m(15, 44), m(15, 46))],
-                playhead: playhead
-            )
-        default:
-            return make(
-                people: [],
-                animals: [],
-                faces: [],
-                text: [],
-                motion: [(m(7, 5), m(7, 8)), (m(18, 0), m(18, 3)), (m(18, 41), m(18, 42))],
-                playhead: playhead
-            )
+extension ObjectClass {
+    var timelineColor: Color {
+        switch self {
+        case .person: Theme.amber
+        case .animal: Theme.green
+        case .face: Theme.purple
+        case .text: Theme.blue
         }
-    }
-
-    private static func make(
-        people: [(Double, Double)],
-        animals: [(Double, Double)],
-        faces: [(Double, Double)],
-        text: [(Double, Double)],
-        motion: [(Double, Double)],
-        playhead: Double?,
-        playheadLabel: String? = nil
-    ) -> TimelineData {
-        var segments: [TimelineSegment] = []
-        for (start, end) in people { segments.append(TimelineSegment(start: start, end: end, kind: .person)) }
-        for (start, end) in animals { segments.append(TimelineSegment(start: start, end: end, kind: .animal)) }
-        for (start, end) in faces { segments.append(TimelineSegment(start: start, end: end, kind: .face)) }
-        for (start, end) in text { segments.append(TimelineSegment(start: start, end: end, kind: .text)) }
-        for (start, end) in motion { segments.append(TimelineSegment(start: start, end: end, kind: .motion)) }
-        return TimelineData(segments: segments, playhead: playhead, playheadLabel: playheadLabel)
     }
 }
 
@@ -124,20 +76,17 @@ struct TimelineTrackView: View {
             ZStack(alignment: .topLeading) {
                 RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.028))
                 RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.04), lineWidth: 1)
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Color(hex: 0x6E91BE).opacity(0.17))
-                    .frame(width: max(0, width - 2), height: 10)
-                    .offset(x: 1, y: 8)
 
                 ForEach(data.segments) { segment in
-                    segmentShape(segment)
-                        .frame(width: max(1.5, (segment.end - segment.start) / 1440 * width), height: segment.kind == .motion ? 6 : 10)
-                        .offset(x: segment.start / 1440 * width, y: segment.kind == .motion ? 26 : 8)
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(segment.objectClass.timelineColor)
+                        .frame(width: max(2, (segment.end - segment.start) / 1440 * width), height: 12)
+                        .offset(x: segment.start / 1440 * width, y: (geo.size.height - 12) / 2)
                 }
 
                 if showsPlayhead, let playhead = data.playhead {
                     ZStack(alignment: .topLeading) {
-                        Rectangle().fill(.white).frame(width: 1.5, height: geo.size.height - 2)
+                        Rectangle().fill(.white.opacity(0.85)).frame(width: 1.5, height: geo.size.height - 2)
                         if let label = data.playheadLabel {
                             Text(label)
                                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
@@ -155,18 +104,6 @@ struct TimelineTrackView: View {
             .frame(width: width, height: geo.size.height)
         }
         .frame(height: height)
-    }
-
-    private func segmentShape(_ segment: TimelineSegment) -> some View {
-        let color: Color
-        switch segment.kind {
-        case .person: color = Theme.amber
-        case .animal: color = Theme.green
-        case .face: color = Theme.purple
-        case .text: color = Theme.blue
-        case .motion: color = Color(hex: 0xA0B4D2).opacity(0.42)
-        }
-        return RoundedRectangle(cornerRadius: segment.kind == .motion ? 2 : 3).fill(color)
     }
 }
 
@@ -195,6 +132,18 @@ struct MiniLegend: View {
         HStack(spacing: 5) {
             RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 8, height: 8)
             Text(title).font(.system(size: 11)).foregroundStyle(Theme.text3)
+        }
+    }
+}
+
+/// Legend for the four object classes.
+struct ClassLegend: View {
+    var body: some View {
+        HStack(spacing: 10) {
+            MiniLegend(color: Theme.amber, title: "People")
+            MiniLegend(color: Theme.green, title: "Animals")
+            MiniLegend(color: Theme.purple, title: "Faces")
+            MiniLegend(color: Theme.blue, title: "Text")
         }
     }
 }

@@ -61,7 +61,6 @@ struct PipelineTests {
         settings.confidence = 0.3
         settings.minObjectSize = 0
         settings.detectionFPS = 30
-        settings.detectOnMotionOnly = false
 
         let pipeline = CameraPipeline(
             name: "Test Cam",
@@ -123,6 +122,46 @@ struct PipelineTests {
         }
         #expect(statuses.first == .connecting)
         #expect(statuses.contains { if case .failed = $0 { return true } else { return false } })
+    }
+
+    @Test("region filter drops masked detections and keeps only objects inside zones")
+    func regionFilter() {
+        let zone = CameraRegion(
+            id: "z1", cameraID: "cam", name: "Porch", kind: .zone,
+            points: [
+                NormalizedPoint(x: 0.5, y: 0.5), NormalizedPoint(x: 0.9, y: 0.5),
+                NormalizedPoint(x: 0.9, y: 0.9), NormalizedPoint(x: 0.5, y: 0.9),
+            ]
+        )
+        let mask = CameraRegion(
+            id: "m1", cameraID: "cam", name: "Bushes", kind: .mask,
+            points: [
+                NormalizedPoint(x: 0.7, y: 0.6), NormalizedPoint(x: 0.8, y: 0.6),
+                NormalizedPoint(x: 0.8, y: 0.7), NormalizedPoint(x: 0.7, y: 0.7),
+            ]
+        )
+
+        let insideZone = Detection(objectClass: .person, confidence: 0.9, boundingBox: CGRect(x: 0.52, y: 0.52, width: 0.05, height: 0.05))
+        let inMask = Detection(objectClass: .person, confidence: 0.9, boundingBox: CGRect(x: 0.72, y: 0.62, width: 0.04, height: 0.04))
+        let outside = Detection(objectClass: .person, confidence: 0.9, boundingBox: CGRect(x: 0.1, y: 0.1, width: 0.05, height: 0.05))
+
+        let filter = RegionFilter(regions: [zone, mask])
+        let kept = filter.apply(to: [insideZone, inMask, outside])
+        #expect(kept.count == 1)
+        #expect(kept.first?.boundingBox.midX == insideZone.boundingBox.midX)
+        #expect(filter.zoneName(at: NormalizedPoint(x: 0.55, y: 0.55)) == "Porch")
+        #expect(filter.zoneName(at: NormalizedPoint(x: 0.1, y: 0.1)) == nil)
+
+        // Disabled regions do not filter anything.
+        var disabledZone = zone
+        disabledZone.enabled = false
+        var disabledMask = mask
+        disabledMask.enabled = false
+        #expect(RegionFilter(regions: [disabledZone, disabledMask]).apply(to: [insideZone, inMask, outside]).count == 3)
+
+        // Masks alone only remove masked detections; no zones means everything else counts.
+        let maskOnly = RegionFilter(regions: [mask]).apply(to: [insideZone, inMask, outside])
+        #expect(maskOnly.count == 2)
     }
 
     @Test("pipeline settings update live")

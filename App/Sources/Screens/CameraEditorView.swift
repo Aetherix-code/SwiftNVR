@@ -1,8 +1,8 @@
 import SwiftUI
 import SwiftNVRKit
 
-/// Sheet for editing an existing camera: name, RTSP source, detection, recording preference and
-/// per-camera confidence override. Changes are validated, written to SQLite and applied live.
+/// Sheet for editing an existing camera: name, RTSP source, detection and the per-camera
+/// confidence override. Changes are validated, written to SQLite and applied live.
 struct CameraEditorView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -12,9 +12,6 @@ struct CameraEditorView: View {
     @State private var name = ""
     @State private var rtspURL = ""
     @State private var isDetecting = true
-    @State private var isRecording = true
-    @State private var notify = true
-    @State private var recordModeIndex = 0
     @State private var useCustomConfidence = false
     @State private var confidenceOverride = 0.55
     @State private var errorMessage: String?
@@ -37,7 +34,6 @@ struct CameraEditorView: View {
                         }
                         generalCard
                         detectionCard
-                        recordingCard
                         if let errorMessage {
                             HStack(spacing: 7) {
                                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11))
@@ -59,7 +55,7 @@ struct CameraEditorView: View {
                 footer
             }
         }
-        .frame(width: 580, height: 700)
+        .frame(width: 580, height: 620)
         .preferredColorScheme(.dark)
         .onAppear(perform: load)
         .confirmationDialog(
@@ -73,7 +69,7 @@ struct CameraEditorView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This stops the camera pipeline and deletes its saved events. Recordings are not deleted.")
+            Text("This stops the camera and deletes its events, snapshots and zones.")
         }
     }
 
@@ -81,12 +77,7 @@ struct CameraEditorView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Edit Camera").font(.system(size: 17, weight: .semibold)).tracking(-0.2)
-                Text("Changes are saved to the local database and applied live")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.text3)
-            }
+            Text("Edit Camera").font(.system(size: 17, weight: .semibold)).tracking(-0.2)
             Spacer()
             Button {
                 dismiss()
@@ -104,18 +95,25 @@ struct CameraEditorView: View {
         let liveImage = model.liveFrame(for: camera.id)?.image
         let streaming = model.cameraStatus[camera.id]?.isStreaming == true
         return VStack(spacing: 8) {
-            FeedView(scene: camera.scene, boxes: model.displayBoxes(for: camera), liveImage: liveImage) {
+            FeedView(image: liveImage, boxes: model.displayBoxes(for: camera)) {
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
-                        if camera.isLive {
-                            FeedPill(text: "LIVE", leadingDot: streaming)
-                        } else {
-                            FeedPill(text: "SAMPLE")
-                        }
+                        FeedPill(text: "LIVE", leadingDot: streaming, dotColor: Theme.green)
                         FeedPill(text: camera.name)
                         Spacer(minLength: 0)
                     }
-                    Spacer(minLength: 0)
+                    if liveImage == nil {
+                        Spacer(minLength: 0)
+                        Text(model.statusText(for: camera))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.text2)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .padding(.horizontal, 20)
+                        Spacer(minLength: 0)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
                 }
                 .padding(9)
             }
@@ -130,14 +128,12 @@ struct CameraEditorView: View {
                     .foregroundStyle(Theme.text2)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                if camera.isLive {
-                    Button {
-                        model.reconnectCamera(camera.id)
-                    } label: {
-                        Label("Reconnect", systemImage: "arrow.clockwise")
-                    }
-                    .buttonStyle(ChromeButtonStyle(small: true))
+                Button {
+                    model.reconnectCamera(camera.id)
+                } label: {
+                    Label("Reconnect", systemImage: "arrow.clockwise")
                 }
+                .buttonStyle(ChromeButtonStyle(small: true))
             }
         }
     }
@@ -147,18 +143,11 @@ struct CameraEditorView: View {
             VStack(alignment: .leading, spacing: 10) {
                 CardHeader(title: "General")
                 labeledField("Name", text: $name)
-                if camera?.isLive == true {
-                    labeledField("RTSP URL", text: $rtspURL, monospaced: true)
-                    Text("Use the camera's H.264 substream (640–1280 px) for detection. Changing the URL reconnects the pipeline when you save.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.text3)
-                        .lineSpacing(1)
-                } else {
-                    Text("Sample camera — it shows a placeholder scene and has no stream URL. Use Add manually… to connect a real camera.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.text3)
-                        .lineSpacing(1)
-                }
+                labeledField("RTSP URL", text: $rtspURL, monospaced: true)
+                Text("Use the camera's H.264 substream (640–1280 px) for detection. Changing the URL reconnects the camera when you save.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+                    .lineSpacing(1)
             }
         }
     }
@@ -166,7 +155,7 @@ struct CameraEditorView: View {
     private var detectionCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 0) {
-                CardHeader(title: "Detection", subtitle: "Apple Vision runs on this camera while detection is on")
+                CardHeader(title: "Detection")
                 InlineSwitchRow(label: "Detect objects", isOn: $isDetecting, tint: Theme.blue, showsDivider: false)
                 InlineSwitchRow(label: "Use a custom confidence for this camera", isOn: $useCustomConfidence, tint: Theme.blue)
                 if useCustomConfidence {
@@ -177,28 +166,12 @@ struct CameraEditorView: View {
                         display: String(format: "%.2f", confidenceOverride)
                     )
                 } else {
-                    Text("Using the global confidence from Settings → Detection (\(String(format: "%.2f", model.settings.confidence))). Enabled classes come from there too.")
+                    Text("Uses the global confidence (\(String(format: "%.2f", model.settings.confidence))) from Settings → Detection.")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.text3)
                         .lineSpacing(1)
                         .padding(.top, 6)
                 }
-            }
-        }
-    }
-
-    private var recordingCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 0) {
-                CardHeader(title: "Recording & Alerts", subtitle: "Recording arrives with the recorder — these preferences are saved now")
-                InlineSwitchRow(label: "Record this camera", isOn: $isRecording, showsDivider: false)
-                HStack(spacing: 10) {
-                    Text("Record mode").font(.system(size: 12.5)).foregroundStyle(Theme.text2)
-                    Spacer(minLength: 8)
-                    SegmentedPicker(options: RecordMode.allCases.map(\.title), selection: $recordModeIndex)
-                }
-                .padding(.vertical, 7)
-                InlineSwitchRow(label: "Notify me about events", isOn: $notify)
             }
         }
     }
@@ -253,9 +226,6 @@ struct CameraEditorView: View {
         name = camera.name
         rtspURL = camera.rtspURL
         isDetecting = camera.isDetecting
-        isRecording = camera.isRecording
-        notify = camera.notify
-        recordModeIndex = RecordMode.allCases.firstIndex(of: camera.recordMode) ?? 0
         if let override = camera.detectionConfidenceOverride {
             useCustomConfidence = true
             confidenceOverride = override
@@ -268,15 +238,11 @@ struct CameraEditorView: View {
     private func save() {
         guard camera != nil else { return }
         do {
-            let index = min(max(recordModeIndex, 0), RecordMode.allCases.count - 1)
             try model.updateCamera(
                 cameraID,
                 name: name,
                 rtspURL: rtspURL,
                 isDetecting: isDetecting,
-                isRecording: isRecording,
-                notify: notify,
-                recordMode: RecordMode.allCases[index],
                 confidenceOverride: useCustomConfidence ? confidenceOverride : nil
             )
             dismiss()

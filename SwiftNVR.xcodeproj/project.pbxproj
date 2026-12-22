@@ -8,7 +8,6 @@
 
 /* Begin PBXBuildFile section */
 		00F79DC6027E9F347C0C26B6 /* SwiftNVRKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5BE8DAC4AF874D2A3E26786D /* SwiftNVRKit */; };
-		027C96074C5E8AED5D0F6D6C /* SceneArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39045BE203D122F82E3F8862 /* SceneArt.swift */; };
 		0B105EFE5F622C8B4507B2BA /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */; };
 		200760EDA8134768A351512F /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E82C2E7B8D28ADD979EF7309 /* FeedView.swift */; };
 		4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 194F227E25508FB258D89120 /* InboxScreen.swift */; };
@@ -17,7 +16,6 @@
 		58A8BFB0756FC8F8059F2D63 /* CameraEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4EE23748B89B4623420D07F /* CameraEditorView.swift */; };
 		68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */; };
 		6E4CCF4655F8DA53BC7EBCA8 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC84F3E9817027E21A34CFF9 /* RootView.swift */; };
-		AC464D96D6B1F547655E4871 /* AskScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C271EE3FD62572AA23C0B7 /* AskScreen.swift */; };
 		BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */; };
 		C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E995143A18497DC53D380C /* LiveScreen.swift */; };
 		D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */; };
@@ -32,11 +30,9 @@
 		194F227E25508FB258D89120 /* InboxScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxScreen.swift; sourceTree = "<group>"; };
 		2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreen.swift; sourceTree = "<group>"; };
-		39045BE203D122F82E3F8862 /* SceneArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneArt.swift; sourceTree = "<group>"; };
 		3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftNVRApp.swift; sourceTree = "<group>"; };
 		72680C73EEB002CD78DFEAA2 /* SwiftNVRKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SwiftNVRKit; path = Packages/SwiftNVRKit; sourceTree = SOURCE_ROOT; };
 		85E406263E31C50B4394E750 /* Timeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timeline.swift; sourceTree = "<group>"; };
-		A9C271EE3FD62572AA23C0B7 /* AskScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskScreen.swift; sourceTree = "<group>"; };
 		AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingScreen.swift; sourceTree = "<group>"; };
 		B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSnapshot.swift; sourceTree = "<group>"; };
 		B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsScreen.swift; sourceTree = "<group>"; };
@@ -87,7 +83,6 @@
 				D987CC75D33061264A1C6FB2 /* DesignSystem.swift */,
 				E82C2E7B8D28ADD979EF7309 /* FeedView.swift */,
 				DC84F3E9817027E21A34CFF9 /* RootView.swift */,
-				39045BE203D122F82E3F8862 /* SceneArt.swift */,
 				2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */,
 				3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */,
 				85E406263E31C50B4394E750 /* Timeline.swift */,
@@ -98,7 +93,6 @@
 		5FBE98E25058B16D5CF2E660 /* Screens */ = {
 			isa = PBXGroup;
 			children = (
-				A9C271EE3FD62572AA23C0B7 /* AskScreen.swift */,
 				B4EE23748B89B4623420D07F /* CameraEditorView.swift */,
 				38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */,
 				1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */,
@@ -191,7 +185,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				F44A8ED911D1C8C0645A1E1A /* AppModel.swift in Sources */,
-				AC464D96D6B1F547655E4871 /* AskScreen.swift in Sources */,
 				58A8BFB0756FC8F8059F2D63 /* CameraEditorView.swift in Sources */,
 				D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */,
 				E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */,
@@ -202,7 +195,6 @@
 				C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */,
 				4E2F3547A41BB6B176072E5E /* OnboardingScreen.swift in Sources */,
 				6E4CCF4655F8DA53BC7EBCA8 /* RootView.swift in Sources */,
-				027C96074C5E8AED5D0F6D6C /* SceneArt.swift in Sources */,
 				BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */,
 				0B105EFE5F622C8B4507B2BA /* SidebarView.swift in Sources */,
 				FE58AC5131C5D929B4A20DF5 /* SwiftNVRApp.swift in Sources */,

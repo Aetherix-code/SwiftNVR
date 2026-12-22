@@ -91,19 +91,23 @@ public struct PipelineUpdate: Sendable {
     public let activeTracks: [TrackedDetection]
     public let trackerEvents: [TrackerEvent]
     public let frameIndex: Int
+    /// Time spent in Apple Vision for the detection run on this frame, in milliseconds.
+    public let detectionLatencyMs: Double?
 
     public init(
         status: PipelineStatus,
         frame: VideoFrame? = nil,
         activeTracks: [TrackedDetection] = [],
         trackerEvents: [TrackerEvent] = [],
-        frameIndex: Int = 0
+        frameIndex: Int = 0,
+        detectionLatencyMs: Double? = nil
     ) {
         self.status = status
         self.frame = frame
         self.activeTracks = activeTracks
         self.trackerEvents = trackerEvents
         self.frameIndex = frameIndex
+        self.detectionLatencyMs = detectionLatencyMs
     }
 }
 
@@ -276,26 +280,79 @@ public final class PipelineSettings: @unchecked Sendable {
     }
 }
 
+// MARK: - Regions
+
+/// Thread-safe holder for a camera's zones and masks, so edits apply to a running pipeline.
+public final class RegionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var regions: [CameraRegion]
+
+    public init(_ regions: [CameraRegion] = []) {
+        self.regions = regions
+    }
+
+    public func update(_ regions: [CameraRegion]) {
+        lock.lock()
+        self.regions = regions
+        lock.unlock()
+    }
+
+    public func snapshot() -> [CameraRegion] {
+        lock.lock()
+        defer { lock.unlock() }
+        return regions
+    }
+}
+
+/// Applies a camera's regions to detected objects: enabled masks drop detections whose center
+/// falls inside them; when enabled zones exist, only detections inside a zone are kept.
+public struct RegionFilter: Sendable {
+    public var zones: [CameraRegion]
+    public var masks: [CameraRegion]
+
+    public init(regions: [CameraRegion]) {
+        zones = regions.filter { $0.enabled && $0.kind == .zone }
+        masks = regions.filter { $0.enabled && $0.kind == .mask }
+    }
+
+    public func apply(to detections: [Detection]) -> [Detection] {
+        detections.filter { detection in
+            let center = NormalizedPoint(x: detection.boundingBox.midX, y: detection.boundingBox.midY)
+            if masks.contains(where: { $0.contains(center) }) { return false }
+            if zones.isEmpty { return true }
+            return zones.contains(where: { $0.contains(center) })
+        }
+    }
+
+    /// Name of the enabled zone containing `point`, if any.
+    public func zoneName(at point: NormalizedPoint) -> String? {
+        zones.first(where: { $0.contains(point) })?.name
+    }
+}
+
 // MARK: - Pipeline
 
 /// End-to-end camera pipeline built only on Apple frameworks:
 /// RTSP over Network.framework → H.264 depacketizer → VideoToolbox decoder →
-/// Apple Vision detection → IoU tracker.
+/// Apple Vision detection → region filtering → IoU tracker.
 public final class CameraPipeline: @unchecked Sendable {
     public let cameraName: String
     public let url: RTSPURL
     public let settings: PipelineSettings
+    public let regions: RegionBox
 
-    public init(name: String, url: RTSPURL, settings: AppSettings) {
+    public init(name: String, url: RTSPURL, settings: AppSettings, regions: [CameraRegion] = []) {
         self.cameraName = name
         self.url = url
         self.settings = PipelineSettings(settings)
+        self.regions = RegionBox(regions)
     }
 
-    public init(name: String, url: RTSPURL, settingsBox: PipelineSettings) {
+    public init(name: String, url: RTSPURL, settingsBox: PipelineSettings, regions: RegionBox = RegionBox([])) {
         self.cameraName = name
         self.url = url
         self.settings = settingsBox
+        self.regions = regions
     }
 
     /// Starts the pipeline. Cancelling the consuming task (or the stream's termination) stops it.
@@ -316,9 +373,17 @@ public final class CameraPipeline: @unchecked Sendable {
         frame: VideoFrame? = nil,
         active: [TrackedDetection] = [],
         events: [TrackerEvent] = [],
-        index: Int = 0
+        index: Int = 0,
+        latency: Double? = nil
     ) {
-        continuation.yield(PipelineUpdate(status: status, frame: frame, activeTracks: active, trackerEvents: events, frameIndex: index))
+        continuation.yield(PipelineUpdate(
+            status: status,
+            frame: frame,
+            activeTracks: active,
+            trackerEvents: events,
+            frameIndex: index,
+            detectionLatencyMs: latency
+        ))
     }
 
     private func run(continuation: AsyncStream<PipelineUpdate>.Continuation) async {
@@ -345,9 +410,9 @@ public final class CameraPipeline: @unchecked Sendable {
 
     private func runLoop(client: RTSPClient, continuation: AsyncStream<PipelineUpdate>.Continuation) async throws {
         let info = try await client.start()
-        let width = info.width ?? 0
-        let height = info.height ?? 0
-        let streaming = PipelineStatus.streaming(width: width, height: height)
+        var width = info.width ?? 0
+        var height = info.height ?? 0
+        var streaming = PipelineStatus.streaming(width: width, height: height)
         emit(continuation, status: streaming)
 
         let decoder = H264Decoder()
@@ -374,6 +439,15 @@ public final class CameraPipeline: @unchecked Sendable {
             accessUnit.removeAll(keepingCapacity: true)
             guard let pixelBuffer = decoded.last else { continue }
 
+            // The SDP does not always carry frame dimensions; use the decoded frame size.
+            let frameWidth = CVPixelBufferGetWidth(pixelBuffer)
+            let frameHeight = CVPixelBufferGetHeight(pixelBuffer)
+            if frameWidth > 0, frameHeight > 0, frameWidth != width || frameHeight != height {
+                width = frameWidth
+                height = frameHeight
+                streaming = .streaming(width: width, height: height)
+            }
+
             frameIndex += 1
             let now = Date()
             let settings = settings.snapshot()
@@ -389,17 +463,23 @@ public final class CameraPipeline: @unchecked Sendable {
             // Detection at the configured rate.
             var active = tracker.activeTracks
             var events: [TrackerEvent] = []
+            var latency: Double?
             let interval = 1.0 / Double(max(1, settings.detectionFPS))
             if now.timeIntervalSince(lastDetectionAt) >= interval {
                 lastDetectionAt = now
                 let detector = VisionDetector(settings: settings)
-                let detections = try await detector.detect(in: pixelBuffer)
-                let output = tracker.update(detections: detections, timestamp: now)
+                let began = Date()
+                let rawDetections = try await detector.detect(in: pixelBuffer)
+                latency = Date().timeIntervalSince(began) * 1000
+
+                // Zones and masks filter what counts as an object.
+                let filtered = RegionFilter(regions: regions.snapshot()).apply(to: rawDetections)
+                let output = tracker.update(detections: filtered, timestamp: now)
                 active = output.active
                 events = output.events
             }
 
-            emit(continuation, status: streaming, frame: preview, active: active, events: events, index: frameIndex)
+            emit(continuation, status: streaming, frame: preview, active: active, events: events, index: frameIndex, latency: latency)
         }
 
         let finalEvents = tracker.finish()

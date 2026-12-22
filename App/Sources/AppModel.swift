@@ -8,13 +8,12 @@ enum Route: Hashable {
     case camera(String)
     case inbox
     case history
-    case ask
     case settings
     case onboarding
 }
 
 enum SettingsPanel: String, CaseIterable, Identifiable {
-    case detection, cameras, recording, zones, access
+    case detection, cameras, zones
 
     var id: String { rawValue }
 
@@ -22,9 +21,7 @@ enum SettingsPanel: String, CaseIterable, Identifiable {
         switch self {
         case .detection: "Detection"
         case .cameras: "Cameras"
-        case .recording: "Recording & Storage"
         case .zones: "Zones & Masks"
-        case .access: "Access & Pairing"
         }
     }
 
@@ -32,15 +29,33 @@ enum SettingsPanel: String, CaseIterable, Identifiable {
         switch self {
         case .detection: "sparkles"
         case .cameras: "video"
-        case .recording: "internaldrive"
         case .zones: "pentagon"
-        case .access: "key"
         }
     }
 }
 
-/// The app's single source of truth. State lives in SQLite via `SwiftNVRKit`;
-/// views read and mutate it through this model, and every change is persisted immediately.
+enum CameraEditError: LocalizedError {
+    case emptyName
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyName: "Give the camera a name."
+        }
+    }
+}
+
+private struct PipelineHandle {
+    let pipeline: CameraPipeline
+    let task: Task<Void, Never>
+}
+
+private struct OpenEvent {
+    let eventID: String
+    let startedAt: Date
+}
+
+/// The app's single source of truth. Cameras, events, regions and settings live in SQLite via
+/// `SwiftNVRKit`; views read and mutate them through this model and every change is persisted.
 @MainActor
 @Observable
 final class AppModel {
@@ -48,6 +63,7 @@ final class AppModel {
 
     var cameras: [Camera] = []
     var events: [DetectionEvent] = []
+    var regions: [CameraRegion] = []
     var settings = AppSettings()
 
     var route: Route = .live
@@ -56,57 +72,67 @@ final class AppModel {
     var selectedEventID: String?
     var errorMessage: String?
 
-    // Live camera pipelines
+    // Live pipeline state
     var liveFrames: [String: VideoFrame] = [:]
     var liveTracks: [String: [TrackedDetection]] = [:]
     var cameraStatus: [String: PipelineStatus] = [:]
-    /// Camera currently being edited in the editor sheet, if any.
+    /// Rolling average of Apple Vision detection time measured from live pipelines, in ms.
+    var detectionLatencyMs: Double?
+    /// Camera currently open in the editor sheet.
     var editingCameraID: String?
+    /// Camera currently shown in the Zones & Masks editor.
+    var zonesCameraID: String?
 
     @ObservationIgnored private var pipelines: [String: PipelineHandle] = [:]
     @ObservationIgnored private var openEvents: [String: [Int: OpenEvent]] = [:]
+    @ObservationIgnored private var snapshotCache: [String: CGImage] = [:]
 
     init() {
         var loaded: AppDatabase
         var loadError: String?
         do {
-            if ProcessInfo.processInfo.environment["SWIFTNVR_IN_MEMORY"] == "1" {
+            let environment = ProcessInfo.processInfo.environment
+            if let dbPath = environment["SWIFTNVR_DB_PATH"], !dbPath.isEmpty {
+                loaded = try AppDatabase(path: dbPath)
+            } else if environment["SWIFTNVR_IN_MEMORY"] == "1" {
                 loaded = try AppDatabase(inMemory: true)
             } else {
                 loaded = try AppDatabase(path: AppPaths.databaseURL().path)
             }
         } catch {
-            loadError = "Couldn't open the local database, so sample data is shown: \(error.localizedDescription)"
+            loadError = "Couldn't open the local database: \(error.localizedDescription)"
             loaded = try! AppDatabase(inMemory: true)
         }
         self.database = loaded
         self.errorMessage = loadError
         reload()
 
-        // Optional deep link for development, screenshots and UI tests.
+        // Optional deep links for development and UI tests.
         let env = ProcessInfo.processInfo.environment
         if let value = env["SWIFTNVR_ROUTE"] {
             switch value {
             case "inbox": route = .inbox
             case "history": route = .history
-            case "ask": route = .ask
             case "settings": route = .settings
             case "onboarding": route = .onboarding
             default:
                 if value.hasPrefix("camera:") {
-                    route = .camera(String(value.dropFirst("camera:".count)))
+                    let id = String(value.dropFirst("camera:".count))
+                    if cameras.contains(where: { $0.id == id }) { route = .camera(id) }
                 }
             }
         }
         if let panelValue = env["SWIFTNVR_SETTINGS_PANEL"], let panel = SettingsPanel(rawValue: panelValue) {
             settingsPanel = panel
         }
-
-        if let editID = env["SWIFTNVR_EDIT_CAMERA"] {
+        if let editID = env["SWIFTNVR_EDIT_CAMERA"], cameras.contains(where: { $0.id == editID }) {
             editingCameraID = editID
         }
+        if let zonesCamera = env["SWIFTNVR_ZONES_CAMERA"], cameras.contains(where: { $0.id == zonesCamera }) {
+            zonesCameraID = zonesCamera
+            if route == .settings { settingsPanel = .zones }
+        }
 
-        // Start pipelines for cameras with an RTSP source (none for the sample fixtures).
         startLivePipelines()
     }
 
@@ -116,12 +142,27 @@ final class AppModel {
         do {
             cameras = try database.fetchCameras()
             events = try database.fetchEvents()
+            regions = try database.fetchRegions()
             settings = try database.settings()
-            if selectedEventID == nil {
+            if selectedEventID == nil || !events.contains(where: { $0.id == selectedEventID }) {
                 selectedEventID = events.first?.id
             }
+            if zonesCameraID == nil || !cameras.contains(where: { $0.id == zonesCameraID }) {
+                zonesCameraID = cameras.first?.id
+            }
+            cleanupOrphanSnapshots()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Removes snapshot files that no event references (e.g. left over from dropped events).
+    private func cleanupOrphanSnapshots() {
+        let directory = AppPaths.snapshotsDirectory()
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        let referenced = Set(events.compactMap(\.snapshotPath))
+        for file in files where !referenced.contains(file.path) {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 
@@ -145,16 +186,90 @@ final class AppModel {
         }
     }
 
-    func events(forCamera name: String) -> [DetectionEvent] {
-        events.filter { $0.cameraName == name }
-    }
-
     func camera(withID id: String) -> Camera? {
         cameras.first { $0.id == id }
     }
 
-    var recordingCameraCount: Int {
-        cameras.filter { $0.isRecording }.count
+    func events(forCamera cameraID: String) -> [DetectionEvent] {
+        events.filter { $0.cameraID == cameraID }
+    }
+
+    func eventsToday(forCamera cameraID: String) -> [DetectionEvent] {
+        let calendar = Calendar.current
+        return events.filter { $0.cameraID == cameraID && calendar.isDateInToday($0.startedAt) }
+    }
+
+    var eventsTodayCount: Int {
+        let calendar = Calendar.current
+        return events.filter { calendar.isDateInToday($0.startedAt) }.count
+    }
+
+    var liveCameraCount: Int {
+        cameras.filter { cameraStatus[$0.id]?.isStreaming == true }.count
+    }
+
+    func regions(forCamera cameraID: String) -> [CameraRegion] {
+        regions
+            .filter { $0.cameraID == cameraID }
+            .sorted { $0.sortOrder < $1.sortOrder }
+    }
+
+    // MARK: - Formatting
+
+    nonisolated(unsafe) private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    nonisolated(unsafe) private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "d MMM"
+        return formatter
+    }()
+
+    nonisolated(unsafe) private static let clockFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    func timeText(for date: Date) -> String {
+        Self.timeFormatter.string(from: date)
+    }
+
+    func clockText(for date: Date) -> String {
+        Self.clockFormatter.string(from: date)
+    }
+
+    static func durationLabel(_ interval: TimeInterval) -> String {
+        let total = Int(max(0, interval).rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    private func openEvent(for event: DetectionEvent) -> OpenEvent? {
+        openEvents[event.cameraID]?.values.first { $0.eventID == event.id }
+    }
+
+    /// Seconds the event has been running (or ran for, once finished).
+    func durationText(for event: DetectionEvent) -> String {
+        if let open = openEvent(for: event) {
+            return Self.durationLabel(Date().timeIntervalSince(open.startedAt))
+        }
+        return Self.durationLabel(event.duration)
+    }
+
+    func metaText(for event: DetectionEvent) -> String {
+        let day = Calendar.current.isDateInToday(event.startedAt) ? "Today" : Self.dayFormatter.string(from: event.startedAt)
+        return "\(day) \(Self.timeFormatter.string(from: event.startedAt)) · \(durationText(for: event)) · \(event.cameraName)"
+    }
+
+    /// Snapshot for an event, loaded from disk once and cached.
+    func snapshotImage(for event: DetectionEvent) -> CGImage? {
+        if let cached = snapshotCache[event.id] { return cached }
+        guard let path = event.snapshotPath, let image = SnapshotStore.load(path: path) else { return nil }
+        snapshotCache[event.id] = image
+        return image
     }
 
     // MARK: - Navigation
@@ -163,56 +278,14 @@ final class AppModel {
         route = .camera(id)
     }
 
-    func openSettings(_ panel: SettingsPanel) {
+    func openSettings(_ panel: SettingsPanel, cameraID: String? = nil) {
         settingsPanel = panel
-        route = .settings
-    }
-
-    // MARK: - Camera mutations
-
-    func toggleRecording(for id: String) {
-        mutateCamera(id) { $0.isRecording.toggle() }
-    }
-
-    func toggleDetecting(for id: String) {
-        mutateCamera(id) { $0.isDetecting.toggle() }
-    }
-
-    func toggleNotify(for id: String) {
-        mutateCamera(id) { $0.notify.toggle() }
-    }
-
-    private func mutateCamera(_ id: String, _ change: (inout Camera) -> Void) {
-        guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
-        change(&cameras[index])
-        persistCamera(at: index)
-    }
-
-    func setCameraNotify(_ id: String, _ value: Bool) {
-        mutateCamera(id) { $0.notify = value }
-    }
-
-    func setCameraRecordMode(_ id: String, _ mode: RecordMode) {
-        mutateCamera(id) { $0.recordMode = mode }
-    }
-
-    func cameraBinding<Value>(_ id: String, _ keyPath: WritableKeyPath<Camera, Value>) -> Binding<Value> {
-        Binding(
-            get: { self.camera(withID: id)?[keyPath: keyPath] ?? self.cameras[0][keyPath: keyPath] },
-            set: { newValue in
-                guard let index = self.cameras.firstIndex(where: { $0.id == id }) else { return }
-                self.cameras[index][keyPath: keyPath] = newValue
-                self.persistCamera(at: index)
-            }
-        )
-    }
-
-    private func persistCamera(at index: Int) {
-        do {
-            try database.saveCamera(cameras[index])
-        } catch {
-            errorMessage = error.localizedDescription
+        if let cameraID {
+            zonesCameraID = cameraID
+        } else if panel == .zones, zonesCameraID == nil {
+            zonesCameraID = cameras.first?.id
         }
+        route = .settings
     }
 
     // MARK: - Event mutations
@@ -232,7 +305,6 @@ final class AppModel {
     func saveSettings() {
         do {
             try database.saveSettings(settings)
-            // Apply changes to running pipelines without restarting them.
             for camera in cameras {
                 if let handle = pipelines[camera.id] {
                     handle.pipeline.settings.update(effectiveSettings(for: camera))
@@ -263,69 +335,7 @@ final class AppModel {
         )
     }
 
-    // MARK: - Live cameras
-
-    /// Starts a pipeline for every camera that has an RTSP URL.
-    func startLivePipelines() {
-        for camera in cameras where camera.isLive {
-            startPipeline(for: camera)
-        }
-    }
-
-    private func startPipeline(for camera: Camera) {
-        stopPipeline(for: camera.id)
-        guard let url = try? RTSPURL(camera.rtspURL) else {
-            cameraStatus[camera.id] = .failed("Invalid RTSP URL")
-            return
-        }
-        let pipeline = CameraPipeline(name: camera.name, url: url, settings: effectiveSettings(for: camera))
-        let task = Task { [weak self] in
-            for await update in pipeline.updates() {
-                guard let self else { break }
-                self.handlePipelineUpdate(update, cameraID: camera.id)
-            }
-        }
-        pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
-    }
-
-    /// Stops a running pipeline and closes any events it still has open.
-    func stopPipeline(for cameraID: String) {
-        pipelines.removeValue(forKey: cameraID)?.task.cancel()
-        finalizeOpenEvents(for: cameraID)
-        liveFrames[cameraID] = nil
-        liveTracks[cameraID] = nil
-        cameraStatus[cameraID] = .idle
-    }
-
-    /// Adds a live RTSP camera, persists it and starts its pipeline. Throws if the URL is invalid.
-    @discardableResult
-    func addCamera(name: String, rtspURL: String) throws -> Camera {
-        let trimmedURL = rtspURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parsed = try RTSPURL(trimmedURL)
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = trimmedName.isEmpty ? "RTSP Camera \(cameras.count + 1)" : trimmedName
-        let camera = Camera(
-            id: "cam-" + UUID().uuidString.prefix(8).lowercased(),
-            name: finalName,
-            model: "RTSP camera",
-            host: parsed.host,
-            scene: .porch,
-            codec: "H.264",
-            resolution: "Live",
-            isRecording: false,
-            isDetecting: true,
-            notify: true,
-            recordMode: .motion,
-            eventsToday: 0,
-            boxes: [],
-            sortOrder: (cameras.map(\.sortOrder).max() ?? -1) + 1,
-            rtspURL: trimmedURL
-        )
-        try database.saveCamera(camera)
-        reload()
-        startPipeline(for: camera)
-        return camera
-    }
+    // MARK: - Live pipelines
 
     /// Global detection settings with per-camera overrides applied.
     private func effectiveSettings(for camera: Camera) -> AppSettings {
@@ -339,89 +349,47 @@ final class AppModel {
         return effective
     }
 
-    // MARK: - Editing cameras
+    func startLivePipelines() {
+        for camera in cameras where camera.isLive {
+            startPipeline(for: camera)
+        }
+    }
 
-    func beginEditingCamera(_ id: String) {
-        editingCameraID = id
+    private func startPipeline(for camera: Camera) {
+        stopPipeline(for: camera.id)
+        guard let url = try? RTSPURL(camera.rtspURL) else {
+            cameraStatus[camera.id] = .failed("Invalid RTSP URL")
+            return
+        }
+        let pipeline = CameraPipeline(
+            name: camera.name,
+            url: url,
+            settings: effectiveSettings(for: camera),
+            regions: regions(forCamera: camera.id)
+        )
+        let task = Task { [weak self] in
+            for await update in pipeline.updates() {
+                guard let self else { break }
+                self.handlePipelineUpdate(update, cameraID: camera.id)
+            }
+        }
+        pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
+    }
+
+    func stopPipeline(for cameraID: String) {
+        pipelines.removeValue(forKey: cameraID)?.task.cancel()
+        finalizeOpenEvents(for: cameraID)
+        liveFrames[cameraID] = nil
+        liveTracks[cameraID] = nil
+        cameraStatus[cameraID] = .idle
     }
 
     /// Restarts the pipeline for a live camera (e.g. after changing its URL or to retry).
     func reconnectCamera(_ id: String) {
-        guard let camera = camera(withID: id), camera.isLive else { return }
+        guard let camera = camera(withID: id) else { return }
         liveFrames[id] = nil
         liveTracks[id] = []
         startPipeline(for: camera)
-    }
-
-    /// Saves edits to a camera and applies them live. Throws when the name or URL is invalid.
-    func updateCamera(
-        _ id: String,
-        name: String,
-        rtspURL: String,
-        isDetecting: Bool,
-        isRecording: Bool,
-        notify: Bool,
-        recordMode: RecordMode,
-        confidenceOverride: Double?
-    ) throws {
-        guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { throw CameraEditError.emptyName }
-
-        let previous = cameras[index]
-        var newURL = previous.rtspURL
-        var newHost = previous.host
-        if previous.isLive {
-            let trimmedURL = rtspURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            let parsed = try RTSPURL(trimmedURL)
-            newURL = trimmedURL
-            newHost = parsed.host
-        }
-
-        cameras[index].name = trimmedName
-        cameras[index].rtspURL = newURL
-        cameras[index].host = newHost
-        cameras[index].isDetecting = isDetecting
-        cameras[index].isRecording = isRecording
-        cameras[index].notify = notify
-        cameras[index].recordMode = recordMode
-        cameras[index].detectionConfidenceOverride = confidenceOverride
-
-        let updated = cameras[index]
-        try database.saveCamera(updated)
-
-        if previous.name != trimmedName {
-            for eventIndex in events.indices where events[eventIndex].cameraName == previous.name {
-                events[eventIndex].cameraName = trimmedName
-                try? database.saveEvent(events[eventIndex])
-            }
-        }
-
-        if previous.rtspURL != newURL {
-            startPipeline(for: updated)
-        } else if let handle = pipelines[id] {
-            handle.pipeline.settings.update(effectiveSettings(for: updated))
-        }
-    }
-
-    /// Removes a camera, stops its pipeline and deletes its events.
-    func removeCamera(_ id: String) {
-        guard let camera = camera(withID: id) else { return }
-        stopPipeline(for: id)
-        cameras.removeAll { $0.id == id }
-        let removedEventIDs = Set(events.filter { $0.cameraName == camera.name }.map(\.id))
-        events.removeAll { $0.cameraName == camera.name }
-        try? database.deleteCamera(id: id)
-        try? database.deleteEvents(cameraName: camera.name)
-        if editingCameraID == id {
-            editingCameraID = nil
-        }
-        if case .camera(let routeID) = route, routeID == id {
-            route = .live
-        }
-        if let selected = selectedEventID, removedEventIDs.contains(selected) || !events.contains(where: { $0.id == selected }) {
-            selectedEventID = events.first?.id
-        }
     }
 
     private func handlePipelineUpdate(_ update: PipelineUpdate, cameraID: String) {
@@ -430,6 +398,17 @@ final class AppModel {
             liveFrames[cameraID] = frame
         }
         liveTracks[cameraID] = update.activeTracks
+        if let latency = update.detectionLatencyMs {
+            detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
+        }
+
+        if case .streaming(let width, let height) = update.status, width > 0, height > 0 {
+            let resolution = "\(width)×\(height)"
+            if let index = cameras.firstIndex(where: { $0.id == cameraID }), cameras[index].resolution != resolution {
+                cameras[index].resolution = resolution
+                try? database.saveCamera(cameras[index])
+            }
+        }
 
         for event in update.trackerEvents {
             switch event.kind {
@@ -452,32 +431,38 @@ final class AppModel {
     }
 
     private func createLiveEvent(from track: TrackedDetection, cameraID: String, at date: Date) {
-        guard let camera = camera(withID: cameraID) else { return }
-        if openEvents[cameraID]?[track.id] != nil { return }
+        guard let camera = camera(withID: cameraID), openEvents[cameraID]?[track.id] == nil else { return }
 
-        let time = Self.timeFormatter.string(from: date)
         let eventID = "evt-" + UUID().uuidString
+        let center = NormalizedPoint(x: Double(track.boundingBox.midX), y: Double(track.boundingBox.midY))
+        let zone = RegionFilter(regions: regions(forCamera: cameraID)).zoneName(at: center) ?? "—"
+
         let summary: String
         if track.objectClass == .text, let text = track.text, !text.isEmpty {
-            summary = "Apple Vision recognized the text “\(text)” on \(camera.name)."
+            summary = "Text recognized: “\(text)”."
         } else {
-            summary = "Apple Vision detected a \(track.objectClass.identifier) on \(camera.name)."
+            summary = "\(track.objectClass.title) detected on \(camera.name)."
         }
+
+        var snapshotPath: String?
+        if let image = liveFrames[cameraID]?.image {
+            snapshotPath = SnapshotStore.save(image, eventID: eventID)
+        }
+
         let event = DetectionEvent(
             id: eventID,
             title: "\(track.objectClass.title) at \(camera.name)",
             objectClass: track.objectClass,
             confidence: track.confidence,
+            cameraID: cameraID,
             cameraName: camera.name,
-            scene: camera.scene,
             boxes: [track.asBoundingBox()],
-            timeLabel: time,
-            metaText: "Today \(time) · live · \(camera.name)",
-            durationLabel: "0:00",
-            zone: "Live",
+            startedAt: date,
+            duration: 0,
+            zone: zone,
             reviewed: false,
             summary: summary,
-            sortOrder: (events.map(\.sortOrder).min() ?? 0) - 1
+            snapshotPath: snapshotPath
         )
         events.insert(event, at: 0)
         openEvents[cameraID, default: [:]][track.id] = OpenEvent(eventID: eventID, startedAt: date)
@@ -492,8 +477,7 @@ final class AppModel {
         guard let handle = openEvents[cameraID]?[trackID] else { return }
         openEvents[cameraID]?[trackID] = nil
         guard let index = events.firstIndex(where: { $0.id == handle.eventID }) else { return }
-        let duration = max(0, date.timeIntervalSince(handle.startedAt))
-        events[index].durationLabel = Self.durationLabel(duration)
+        events[index].duration = max(0, date.timeIntervalSince(handle.startedAt))
         do {
             try database.saveEvent(events[index])
         } catch {
@@ -506,11 +490,165 @@ final class AppModel {
         let now = Date()
         for (_, handle) in open {
             guard let index = events.firstIndex(where: { $0.id == handle.eventID }) else { continue }
-            let duration = max(0, now.timeIntervalSince(handle.startedAt))
-            events[index].durationLabel = Self.durationLabel(duration)
+            events[index].duration = max(0, now.timeIntervalSince(handle.startedAt))
             try? database.saveEvent(events[index])
         }
         openEvents[cameraID] = [:]
+    }
+
+    // MARK: - Camera management
+
+    /// Adds an RTSP camera, persists it and starts its pipeline. Throws if the URL is invalid.
+    @discardableResult
+    func addCamera(name: String, rtspURL: String) throws -> Camera {
+        let trimmedURL = rtspURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = try RTSPURL(trimmedURL)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmedName.isEmpty ? "Camera \(cameras.count + 1)" : trimmedName
+        let camera = Camera(
+            id: "cam-" + UUID().uuidString.prefix(8).lowercased(),
+            name: finalName,
+            model: "RTSP camera",
+            host: parsed.host,
+            codec: "H.264",
+            resolution: "",
+            isDetecting: true,
+            sortOrder: (cameras.map(\.sortOrder).max() ?? -1) + 1,
+            detectionConfidenceOverride: nil,
+            rtspURL: trimmedURL
+        )
+        try database.saveCamera(camera)
+        reload()
+        startPipeline(for: camera)
+        return camera
+    }
+
+    func beginEditingCamera(_ id: String) {
+        editingCameraID = id
+    }
+
+    /// Turns detection on or off for one camera and applies it to the running pipeline.
+    func setCameraDetecting(_ id: String, _ value: Bool) {
+        guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
+        cameras[index].isDetecting = value
+        do {
+            try database.saveCamera(cameras[index])
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        if let handle = pipelines[id] {
+            handle.pipeline.settings.update(effectiveSettings(for: cameras[index]))
+        }
+    }
+
+    /// Saves edits to a camera and applies them live. Throws when the name or URL is invalid.
+    func updateCamera(
+        _ id: String,
+        name: String,
+        rtspURL: String,
+        isDetecting: Bool,
+        confidenceOverride: Double?
+    ) throws {
+        guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else { throw CameraEditError.emptyName }
+
+        let previous = cameras[index]
+        let trimmedURL = rtspURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = try RTSPURL(trimmedURL)
+        let newURL = trimmedURL
+        let newHost = parsed.host
+
+        cameras[index].name = trimmedName
+        cameras[index].rtspURL = newURL
+        cameras[index].host = newHost
+        cameras[index].isDetecting = isDetecting
+        cameras[index].detectionConfidenceOverride = confidenceOverride
+
+        let updated = cameras[index]
+        try database.saveCamera(updated)
+
+        if previous.name != trimmedName {
+            for eventIndex in events.indices where events[eventIndex].cameraID == id {
+                events[eventIndex].cameraName = trimmedName
+                try? database.saveEvent(events[eventIndex])
+            }
+        }
+
+        if previous.rtspURL != newURL {
+            startPipeline(for: updated)
+        } else if let handle = pipelines[id] {
+            handle.pipeline.settings.update(effectiveSettings(for: updated))
+        }
+    }
+
+    /// Removes a camera, stops its pipeline and deletes its events, regions and snapshots.
+    func removeCamera(_ id: String) {
+        guard cameras.contains(where: { $0.id == id }) else { return }
+        stopPipeline(for: id)
+        for event in events where event.cameraID == id {
+            if let path = event.snapshotPath { SnapshotStore.delete(path: path) }
+            snapshotCache[event.id] = nil
+        }
+        cameras.removeAll { $0.id == id }
+        events.removeAll { $0.cameraID == id }
+        regions.removeAll { $0.cameraID == id }
+        try? database.deleteCamera(id: id)
+        try? database.deleteEvents(cameraID: id)
+        try? database.deleteRegions(cameraID: id)
+
+        if editingCameraID == id { editingCameraID = nil }
+        if zonesCameraID == id { zonesCameraID = cameras.first?.id }
+        if case .camera(let routeID) = route, routeID == id { route = .live }
+        if selectedEventID == nil || !events.contains(where: { $0.id == selectedEventID }) {
+            selectedEventID = events.first?.id
+        }
+    }
+
+    // MARK: - Zones & masks
+
+    @discardableResult
+    func addRegion(cameraID: String, kind: RegionKind, points: [NormalizedPoint], name: String? = nil) -> CameraRegion {
+        let existing = regions(forCamera: cameraID)
+        let defaultName = "\(kind.title) \(existing.filter { $0.kind == kind }.count + 1)"
+        let region = CameraRegion(
+            id: "reg-" + UUID().uuidString.prefix(8).lowercased(),
+            cameraID: cameraID,
+            name: name ?? defaultName,
+            kind: kind,
+            points: points,
+            enabled: true,
+            sortOrder: (existing.map(\.sortOrder).max() ?? -1) + 1
+        )
+        regions.append(region)
+        persistRegionAndApply(region)
+        return region
+    }
+
+    func updateRegion(_ region: CameraRegion) {
+        guard let index = regions.firstIndex(where: { $0.id == region.id }) else { return }
+        regions[index] = region
+        persistRegionAndApply(region)
+    }
+
+    func deleteRegion(_ id: String) {
+        guard let region = regions.first(where: { $0.id == id }) else { return }
+        regions.removeAll { $0.id == id }
+        try? database.deleteRegion(id: id)
+        updatePipelineRegions(region.cameraID)
+    }
+
+    private func persistRegionAndApply(_ region: CameraRegion) {
+        do {
+            try database.saveRegion(region)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        updatePipelineRegions(region.cameraID)
+    }
+
+    private func updatePipelineRegions(_ cameraID: String) {
+        pipelines[cameraID]?.pipeline.regions.update(regions(forCamera: cameraID))
     }
 
     // MARK: - Live display helpers
@@ -519,19 +657,16 @@ final class AppModel {
         liveFrames[cameraID]
     }
 
-    /// Boxes to draw on a camera feed: live tracked objects for RTSP cameras, fixture boxes otherwise.
     func displayBoxes(for camera: Camera) -> [BoundingBox] {
-        guard camera.isLive else { return camera.boxes }
-        return (liveTracks[camera.id] ?? []).map { $0.asBoundingBox() }
+        (liveTracks[camera.id] ?? []).map { $0.asBoundingBox() }
     }
 
     func statusText(for camera: Camera) -> String {
-        guard camera.isLive else { return camera.statusLine }
         switch cameraStatus[camera.id] {
         case .streaming(let width, let height):
-            return width > 0 && height > 0 ? "Live · \(width)×\(height) · Apple Vision" : "Live · Apple Vision"
+            return width > 0 && height > 0 ? "Live · \(width)×\(height)" : "Live"
         case .connecting:
-            return "Connecting to camera…"
+            return "Connecting…"
         case .failed(let message):
             return "Offline · \(message)"
         case .idle:
@@ -542,44 +677,10 @@ final class AppModel {
     }
 
     func statusDotColor(for camera: Camera) -> Color {
-        guard camera.isLive else {
-            return camera.isRecording ? Theme.red : Theme.text3
-        }
         switch cameraStatus[camera.id] {
-        case .streaming: return Theme.green
-        case .connecting: return Theme.amber
-        default: return Theme.text3
+        case .streaming: Theme.green
+        case .connecting: Theme.amber
+        default: Theme.text3
         }
     }
-
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
-
-    private static func durationLabel(_ interval: TimeInterval) -> String {
-        let total = Int(interval.rounded())
-        return String(format: "%d:%02d", total / 60, total % 60)
-    }
-}
-
-enum CameraEditError: LocalizedError {
-    case emptyName
-
-    var errorDescription: String? {
-        switch self {
-        case .emptyName: "Give the camera a name."
-        }
-    }
-}
-
-private struct PipelineHandle {
-    let pipeline: CameraPipeline
-    let task: Task<Void, Never>
-}
-
-private struct OpenEvent {
-    let eventID: String
-    let startedAt: Date
 }
