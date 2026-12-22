@@ -4,7 +4,7 @@ import SwiftNVRKit
 struct InboxScreen: View {
     @Environment(AppModel.self) private var model
 
-    private let filters = ["All", "People", "Animals", "Vehicles", "Text"]
+    private let filters = ["All", "People", "Animals", "Vehicles", "Motion", "Text"]
 
     private var subtitle: String {
         let count = model.inboxEvents.count

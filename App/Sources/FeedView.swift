@@ -178,6 +178,7 @@ extension ObjectClass {
         case .animal: (Color(hex: 0x06170A), Theme.green.opacity(0.85))
         case .face: (Color(hex: 0x1C1000), Theme.amber.opacity(0.9))
         case .text: (.white, Theme.blue.opacity(0.9))
+        case .motion: (.white, Theme.purple.opacity(0.9))
         case .vehicle: (Color(hex: 0x06171F), Color(hex: 0x5AC8FA).opacity(0.9))
         }
     }

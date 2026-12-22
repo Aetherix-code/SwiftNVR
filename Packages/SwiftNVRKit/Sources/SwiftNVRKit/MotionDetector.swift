@@ -1,0 +1,178 @@
+import CoreGraphics
+import CoreVideo
+import Foundation
+
+/// Apple-native generic motion detection: adaptive background model on a downsampled luma grid,
+/// followed by connected-component grouping into normalized bounding boxes. No third-party
+/// models or frameworks.
+public struct MotionDetector: Sendable {
+    public var gridWidth: Int
+    public var gridHeight: Int
+    /// Per-cell luma difference (0...255) required to count as changed.
+    public var pixelThreshold: Int
+    /// Background adaptation rate for unchanged cells.
+    public var learningRate: Double
+    /// Minimum number of changed cells in a connected component.
+    public var minimumCells: Int
+
+    private var background: [UInt8]?
+
+    public init(
+        gridWidth: Int = 64,
+        gridHeight: Int = 48,
+        pixelThreshold: Int = 22,
+        learningRate: Double = 0.04,
+        minimumCells: Int = 4
+    ) {
+        self.gridWidth = max(8, gridWidth)
+        self.gridHeight = max(6, gridHeight)
+        self.pixelThreshold = max(4, pixelThreshold)
+        self.learningRate = min(max(learningRate, 0.001), 0.5)
+        self.minimumCells = max(1, minimumCells)
+    }
+
+    /// Resets the background model, e.g. after a stream reconnect.
+    public mutating func reset() {
+        background = nil
+    }
+
+    public mutating func detect(
+        in pixelBuffer: CVPixelBuffer,
+        minimumAreaPercent: Double = 0
+    ) -> [Detection] {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+            return []
+        }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0 else { return [] }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return [] }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let pixels = base.assumingMemoryBound(to: UInt8.self)
+
+        let gw = gridWidth
+        let gh = gridHeight
+        var luma = [Int](repeating: 0, count: gw * gh)
+
+        // Average four samples per cell (quadrant centers) to reduce noise and catch small motion.
+        for gy in 0..<gh {
+            let cellY0 = gy * height / gh
+            let cellY1 = (gy + 1) * height / gh
+            let yA = cellY0 + max(0, (cellY1 - cellY0) / 4)
+            let yB = cellY0 + max(0, (cellY1 - cellY0) * 3 / 4)
+            for gx in 0..<gw {
+                let cellX0 = gx * width / gw
+                let cellX1 = (gx + 1) * width / gw
+                let xA = cellX0 + max(0, (cellX1 - cellX0) / 4)
+                let xB = cellX0 + max(0, (cellX1 - cellX0) * 3 / 4)
+                var sum = 0
+                for (x, y) in [(xA, yA), (xB, yA), (xA, yB), (xB, yB)] {
+                    let offset = y * bytesPerRow + x * 4
+                    let b = Int(pixels[offset])
+                    let g = Int(pixels[offset + 1])
+                    let r = Int(pixels[offset + 2])
+                    sum += (r * 77 + g * 150 + b * 29) >> 8
+                }
+                luma[gy * gw + gx] = sum / 4
+            }
+        }
+
+        guard var bg = background else {
+            background = luma.map { UInt8(clamping: $0) }
+            return []
+        }
+
+        let count = gw * gh
+        var active = [Bool](repeating: false, count: count)
+        var differences = [Int](repeating: 0, count: count)
+        var changedCells = 0
+
+        for i in 0..<count {
+            let current = luma[i]
+            let old = Int(bg[i])
+            let diff = abs(current - old)
+            differences[i] = diff
+            if diff > pixelThreshold {
+                active[i] = true
+                changedCells += 1
+                // Adapt very slowly where motion is detected so a person/vehicle persists as
+                // motion instead of immediately becoming part of the background.
+                bg[i] = UInt8(clamping: Int((Double(old) * 0.995 + Double(current) * 0.005).rounded()))
+            } else {
+                bg[i] = UInt8(clamping: Int((Double(old) * (1 - learningRate) + Double(current) * learningRate).rounded()))
+            }
+        }
+        background = bg
+
+        // Ignore tiny flicker/noise across the whole frame.
+        guard changedCells >= max(minimumCells, 6) else { return [] }
+
+        var visited = [Bool](repeating: false, count: count)
+        var detections: [Detection] = []
+
+        for start in 0..<count where active[start] && !visited[start] {
+            var stack = [start]
+            visited[start] = true
+            var minX = gw
+            var maxX = -1
+            var minY = gh
+            var maxY = -1
+            var cells = 0
+            var differenceSum = 0
+
+            while let index = stack.popLast() {
+                let x = index % gw
+                let y = index / gw
+                minX = min(minX, x)
+                maxX = max(maxX, x)
+                minY = min(minY, y)
+                maxY = max(maxY, y)
+                cells += 1
+                differenceSum += differences[index]
+
+                if x > 0 {
+                    let neighbor = index - 1
+                    if active[neighbor] && !visited[neighbor] { visited[neighbor] = true; stack.append(neighbor) }
+                }
+                if x + 1 < gw {
+                    let neighbor = index + 1
+                    if active[neighbor] && !visited[neighbor] { visited[neighbor] = true; stack.append(neighbor) }
+                }
+                if y > 0 {
+                    let neighbor = index - gw
+                    if active[neighbor] && !visited[neighbor] { visited[neighbor] = true; stack.append(neighbor) }
+                }
+                if y + 1 < gh {
+                    let neighbor = index + gw
+                    if active[neighbor] && !visited[neighbor] { visited[neighbor] = true; stack.append(neighbor) }
+                }
+            }
+
+            guard cells >= minimumCells else { continue }
+
+            let x0 = Double(minX) / Double(gw)
+            let x1 = Double(maxX + 1) / Double(gw)
+            let y0 = Double(minY) / Double(gh)
+            let y1 = Double(maxY + 1) / Double(gh)
+            let boxWidth = x1 - x0
+            let boxHeight = y1 - y0
+            guard boxWidth > 0, boxHeight > 0 else { continue }
+            guard Double(boxWidth * boxHeight) * 100 >= minimumAreaPercent else { continue }
+
+            let boxCells = Double((maxX - minX + 1) * (maxY - minY + 1))
+            let fill = Double(cells) / max(boxCells, 1)
+            let averageDifference = Double(differenceSum) / Double(cells)
+            let confidence = min(0.99, max(0.5, 0.5 + fill * 0.25 + min(averageDifference / 100.0, 0.24)))
+            detections.append(Detection(
+                objectClass: .motion,
+                confidence: confidence,
+                boundingBox: CGRect(x: x0, y: y0, width: boxWidth, height: boxHeight)
+            ))
+        }
+
+        return Array(detections.sorted { $0.confidence > $1.confidence }.prefix(4))
+    }
+}

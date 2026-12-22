@@ -627,6 +627,7 @@ public final class CameraPipeline: @unchecked Sendable {
         // wake it immediately; it drops to the latest frame when it falls behind.
         let detectionTask: Task<Void, Never>? = enableDetection ? Task { [weak self] in
             var lastRun = Date.distantPast
+            var motionDetector = MotionDetector()
             for await _ in wakeStream {
                 if Task.isCancelled { break }
                 guard let self else { break }
@@ -638,7 +639,11 @@ public final class CameraPipeline: @unchecked Sendable {
 
                 let detector = VisionDetector(settings: settings)
                 let began = Date()
-                let rawDetections = (try? await detector.detect(in: item.pixelBuffer)) ?? []
+                var rawDetections: [Detection] = []
+                if settings.enabledObjects.contains(.motion) {
+                    rawDetections += motionDetector.detect(in: item.pixelBuffer, minimumAreaPercent: settings.minObjectSize)
+                }
+                rawDetections += (try? await detector.detect(in: item.pixelBuffer)) ?? []
                 let latency = Date().timeIntervalSince(began) * 1000
                 if Task.isCancelled { break }
 

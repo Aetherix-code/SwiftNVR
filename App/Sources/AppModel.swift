@@ -300,6 +300,7 @@ final class AppModel {
         case "Animals": return inbox.filter { $0.objectClass == .animal }
         case "Text": return inbox.filter { $0.objectClass == .text }
         case "Vehicles": return inbox.filter { $0.objectClass == .vehicle }
+        case "Motion": return inbox.filter { $0.objectClass == .motion }
         default: return inbox
         }
     }

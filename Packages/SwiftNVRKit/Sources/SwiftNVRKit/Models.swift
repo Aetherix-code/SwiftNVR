@@ -5,13 +5,13 @@ import Foundation
 
 /// Object classes SwiftNVR can detect using Apple's built-in Vision models.
 public enum ObjectClass: String, Codable, Sendable, CaseIterable {
-    case person, animal, vehicle, text
+    case person, animal, vehicle, text, motion
     /// Legacy class from earlier versions. Faces are now detected as an attribute (`face` tag)
     /// of Person events; this case is kept only so old stored values still decode.
     case face
 
     /// Active primary classes shown in the UI. `.face` is intentionally excluded.
-    public static var allCases: [ObjectClass] { [.person, .animal, .vehicle, .text] }
+    public static var allCases: [ObjectClass] { [.person, .animal, .vehicle, .text, .motion] }
 
     public var title: String {
         switch self {
@@ -19,6 +19,7 @@ public enum ObjectClass: String, Codable, Sendable, CaseIterable {
         case .animal: "Animal"
         case .vehicle: "Vehicle"
         case .text: "Text"
+        case .motion: "Motion"
         case .face: "Person"
         }
     }

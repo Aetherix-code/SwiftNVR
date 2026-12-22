@@ -74,6 +74,11 @@ events, and the Inbox can mark all currently filtered events reviewed at once.
 - `CameraPipeline` emit a preview CGImage for every decoded frame (no wall-clock throttle, which
   would alias against a ~20 fps stream). `FeedView` fits the image into its container preserving
   aspect ratio and offsets detection boxes to the fitted video rect.
+- Generic motion detection (`MotionDetector`) runs alongside Vision on the same detection
+  frames: it downsamples BGRA pixel buffers to a 64×48 luma grid, compares against an adaptive
+  background model, and groups changed cells into connected-component bounding boxes. It is an
+  ordinary `.motion` object class, so zones/masks, per-camera overrides, tracking, events and
+  Inbox filters apply unchanged.
 - Detection runs in a separate task fed by the latest decoded frame, so slow classes (e.g. text
   on a 5 MP stream) can't stall the RTSP reader. When a camera has a `detectionURL`, the app
   runs a second detection-only `CameraPipeline` (no previews/audio/recording) on that substream

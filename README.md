@@ -47,9 +47,11 @@ cd Packages/SwiftNVRKit && swift test
   mute/volume controls; a full-screen live view (Esc or the button to exit) is available from
   the camera page with the same sound controls.
 - **Detection** — Apple Vision built-in models: **Person** (`DetectHumanRectanglesRequest`),
-  **Animal** (`RecognizeAnimalsRequest`), **Text** (`RecognizeTextRequest`) and **Vehicle**
-  (objectness saliency boxes classified with `ClassifyImageRequest` for car/vehicle labels —
-  Apple has no dedicated vehicle detector, so this is best-effort for prominent vehicles).
+  **Animal** (`RecognizeAnimalsRequest`), **Text** (`RecognizeTextRequest`), **Motion** (adaptive
+  background frame-differencing on a downsampled luma grid, grouped into connected components)
+  and **Vehicle** (objectness saliency boxes classified with `ClassifyImageRequest` for
+  car/vehicle labels — Apple has no dedicated vehicle detector, so this is best-effort for
+  prominent vehicles).
   `DetectFaceRectanglesRequest` runs as part of Person detection: a face inside a person box
   becomes a `face` tag on that person event instead of a separate event (isolated faces are
   ignored). Events also carry tags such as the vehicle type. Object classes, confidence,
