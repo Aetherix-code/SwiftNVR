@@ -9,6 +9,7 @@ struct SettingsRecordingPanel: View {
     @State private var confirmDelete = false
     @State private var diskFreeBytes: Int64?
     @State private var diskTotalBytes: Int64?
+    @State private var appUsageBytes: Int64 = 0
 
     private var directory: URL { AppPaths.recordingsDirectory() }
     private var totalRecordedBytes: Int64 {
@@ -18,6 +19,7 @@ struct SettingsRecordingPanel: View {
     var body: some View {
         VStack(spacing: 12) {
             storageCard
+            diskLimitCard
             retentionCard
             deleteCard
         }
@@ -59,6 +61,19 @@ struct SettingsRecordingPanel: View {
                     value: "\(model.recordings.count) \(model.recordings.count == 1 ? "file" : "files") · \(formatBytes(totalRecordedBytes))"
                 )
 
+                InfoRow(
+                    label: "SwiftNVR data",
+                    value: "\(formatBytes(appUsageBytes)) of \(model.settings.storageLimitGB) GB limit"
+                ) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ProgressBar(fraction: appUsageFraction, height: 5)
+                        Text("Recordings, snapshots and database")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text3)
+                    }
+                    .padding(.top, 2)
+                }
+
                 InfoRow(label: "Disk", value: diskSummary) {
                     if let fraction = diskFraction {
                         VStack(alignment: .leading, spacing: 5) {
@@ -79,6 +94,12 @@ struct SettingsRecordingPanel: View {
             return "Unavailable"
         }
         return "\(formatBytes(free)) free of \(formatBytes(total))"
+    }
+
+    private var appUsageFraction: Double {
+        let limitBytes = Double(max(5, model.settings.storageLimitGB)) * Double(AppPaths.bytesPerGigabyte)
+        guard limitBytes > 0 else { return 0 }
+        return min(max(Double(appUsageBytes) / limitBytes, 0), 1)
     }
 
     private var usedDiskBytes: Int64 {
@@ -108,6 +129,29 @@ struct SettingsRecordingPanel: View {
         }
         if let total = values.volumeTotalCapacity {
             diskTotalBytes = Int64(total)
+        }
+        appUsageBytes = AppPaths.storageUsageBytes()
+    }
+
+    // MARK: - Disk limit
+
+    private var diskLimitCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 0) {
+                CardHeader(
+                    title: "Disk Limit",
+                    subtitle: "When SwiftNVR's total disk usage exceeds this limit, the oldest recordings are deleted automatically"
+                )
+                HStack(spacing: 12) {
+                    Text("Allow SwiftNVR to use")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Theme.text2)
+                    Spacer(minLength: 8)
+                    StorageLimitStepper(gigabytes: model.settingsBinding(\.storageLimitGB))
+                }
+                .padding(.vertical, 8)
+                .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+            }
         }
     }
 
@@ -223,6 +267,49 @@ private struct InfoRow<Content: View>: View {
 extension InfoRow where Content == EmptyView {
     init(label: String, value: String, monospaced: Bool = false, truncation: Text.TruncationMode = .tail) {
         self.init(label: label, value: value, monospaced: monospaced, truncation: truncation) { EmptyView() }
+    }
+}
+
+private struct StorageLimitStepper: View {
+    @Binding var gigabytes: Int
+
+    private let step = 5
+    private let minGB = 5
+    private let maxGB = 2000
+
+    private var clamped: Int { min(max(gigabytes, minGB), maxGB) }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            stepButton(systemImage: "minus", enabled: clamped > minGB) {
+                gigabytes = max(clamped - step, minGB)
+            }
+            Text("\(clamped) GB")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(Theme.text)
+                .frame(minWidth: 76)
+                .multilineTextAlignment(.center)
+                .contentTransition(.numericText())
+            stepButton(systemImage: "plus", enabled: clamped < maxGB) {
+                gigabytes = min(clamped + step, maxGB)
+            }
+        }
+        .padding(2)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.04), lineWidth: 1))
+    }
+
+    private func stepButton(systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(enabled ? Theme.text : Theme.text3.opacity(0.5))
+                .frame(width: 26, height: 24)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(enabled ? 0.07 : 0.02)))
+                .contentShape(RoundedRectangle(cornerRadius: 7))
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 }
 

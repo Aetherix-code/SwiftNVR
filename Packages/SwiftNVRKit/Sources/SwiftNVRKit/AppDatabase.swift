@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -105,7 +105,8 @@ public final class AppDatabase: @unchecked Sendable {
                         minObjectSize REAL NOT NULL,
                         detectionFPS INTEGER NOT NULL,
                         enabledObjects TEXT NOT NULL,
-                        recordingRetentionDays INTEGER NOT NULL DEFAULT 30
+                        recordingRetentionDays INTEGER NOT NULL DEFAULT 30,
+                        storageLimitGB INTEGER NOT NULL DEFAULT 50
                     );
                     CREATE TABLE region (
                         id TEXT PRIMARY KEY,
@@ -259,6 +260,20 @@ public final class AppDatabase: @unchecked Sendable {
                     try connection.run(
                         "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                         [.text("v8"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
+
+            if !applied.contains("v9") {
+                try connection.transaction {
+                    // Configurable disk guard for all SwiftNVR storage.
+                    let settingsColumns = try connection.query("PRAGMA table_info(app_settings)") { $0.string(1) }
+                    if !settingsColumns.contains("storageLimitGB") {
+                        try connection.execute("ALTER TABLE app_settings ADD COLUMN storageLimitGB INTEGER NOT NULL DEFAULT 50")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v9"), .double(Date().timeIntervalSince1970)]
                     )
                 }
             }
@@ -526,7 +541,7 @@ public final class AppDatabase: @unchecked Sendable {
     public func settings() throws -> AppSettings {
         let stored: AppSettings? = try withLock {
             try connection.query("""
-                SELECT confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays
+                SELECT confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB
                 FROM app_settings WHERE id = 1
                 """) { row in
                 var settings = AppSettings()
@@ -535,6 +550,7 @@ public final class AppDatabase: @unchecked Sendable {
                 settings.detectionFPS = row.int(2)
                 settings.enabledObjects = Camera.normalizedObjects(try decode([ObjectClass].self, from: row.string(3)))
                 settings.recordingRetentionDays = row.int(4)
+                settings.storageLimitGB = row.int(5)
                 return settings
             }.first
         }
@@ -544,18 +560,20 @@ public final class AppDatabase: @unchecked Sendable {
     public func saveSettings(_ settings: AppSettings) throws {
         try withLock {
             try connection.run("""
-                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays)
-                VALUES (1, ?, ?, ?, ?, ?)
+                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB)
+                VALUES (1, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     confidence = excluded.confidence, minObjectSize = excluded.minObjectSize,
                     detectionFPS = excluded.detectionFPS, enabledObjects = excluded.enabledObjects,
-                    recordingRetentionDays = excluded.recordingRetentionDays
+                    recordingRetentionDays = excluded.recordingRetentionDays,
+                    storageLimitGB = excluded.storageLimitGB
                 """, [
                     .double(settings.confidence),
                     .double(settings.minObjectSize),
                     .int(settings.detectionFPS),
                     .text(try encode(settings.enabledObjects)),
                     .int(settings.recordingRetentionDays),
+                    .int(settings.storageLimitGB),
                 ])
         }
     }

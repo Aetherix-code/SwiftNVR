@@ -80,7 +80,9 @@ cd Packages/SwiftNVRKit && swift test
   saved video show a play button and open their video inline in the event modal; clips that
   cover no event stay hidden on disk. Clicking an event opens an in-page modal with its
   snapshot/video player, tags and details, without leaving the camera. **Settings → Recording**
-  shows disk usage and lets you set the retention period (default 30 days) or delete all
+  shows disk usage and lets you set the retention period (default 30 days), a **Disk Limit**
+  (default 50 GB, 5 GB steps) — when total SwiftNVR storage (recordings, snapshots and
+  database) exceeds it the oldest recordings are deleted automatically — or delete all
   recordings.
 - **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app

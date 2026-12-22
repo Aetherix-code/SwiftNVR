@@ -174,6 +174,7 @@ final class AppModel {
 
         refreshRecordings()
         enforceRetention()
+        enforceStorageLimit()
         repairMissingSnapshots()
         startLivePipelines()
         startRecordingsLoop()
@@ -490,6 +491,7 @@ final class AppModel {
                 }
             }
             enforceRetention()
+            enforceStorageLimit()
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -1109,6 +1111,33 @@ final class AppModel {
         }
     }
 
+    /// Disk guard: when total SwiftNVR storage exceeds `storageLimitGB`, delete the oldest
+    /// recordings (skipping clips currently being written) until usage is back under the limit.
+    func enforceStorageLimit() {
+        let limitBytes = Int64(max(5, settings.storageLimitGB)) * AppPaths.bytesPerGigabyte
+        guard limitBytes > 0 else { return }
+        refreshRecordings()
+        var total = AppPaths.storageUsageBytes()
+        guard total > limitBytes else { return }
+
+        let oldestFirst = recordings.sorted { $0.startedAt < $1.startedAt }
+        var removed = false
+        for recording in oldestFirst {
+            guard total > limitBytes else { break }
+            // Do not delete a clip that is still being finalized by AVAssetWriter.
+            if let modified = try? recording.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+               Date().timeIntervalSince(modified) < 3 {
+                continue
+            }
+            try? FileManager.default.removeItem(at: recording.url)
+            total -= max(0, recording.sizeBytes)
+            removed = true
+        }
+        if removed {
+            refreshRecordings()
+        }
+    }
+
     private func startRecordingsLoop() {
         recordingsTask?.cancel()
         recordingsTask = Task { [weak self] in
@@ -1117,6 +1146,7 @@ final class AppModel {
                 guard let self, !Task.isCancelled else { break }
                 self.refreshRecordings()
                 self.enforceRetention()
+                self.enforceStorageLimit()
             }
         }
     }
