@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+
+# Xcode
+DerivedData/
+build/
+xcuserdata/
+*.xcuserstate
+*.xcresult
+*.xccheckout
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# Local runtime data
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Secrets
+.env
+.env.*
+*.p8
+*.p12
+*.mobileprovision
+*.provisionprofile
