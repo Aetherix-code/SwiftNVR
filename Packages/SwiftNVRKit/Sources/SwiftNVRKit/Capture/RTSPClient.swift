@@ -138,7 +138,7 @@ public final class RTSPClient: @unchecked Sendable {
                     let contentLength = Int(head.headers["content-length"] ?? "") ?? 0
                     let total = (range.upperBound - buffer.startIndex) + contentLength
                     if buffer.count >= total {
-                        buffer.removeFirst(total)
+                        Self.consume(total, from: &buffer)
                         continue
                     }
                 }
@@ -353,7 +353,7 @@ public final class RTSPClient: @unchecked Sendable {
                 }
                 let bodyStart = range.upperBound - buffer.startIndex
                 let body = Data(buffer[(buffer.startIndex + bodyStart)..<(buffer.startIndex + total)])
-                buffer.removeFirst(total)
+                Self.consume(total, from: &buffer)
                 return RTSPResponse(
                     statusCode: head.statusCode,
                     headers: head.headers,
@@ -366,6 +366,20 @@ public final class RTSPClient: @unchecked Sendable {
         }
     }
 
+    /// Consumes bytes from the receive buffer and periodically compacts its storage.
+    /// `Data.removeFirst` only advances `startIndex` and keeps the old backing allocation;
+    /// repeatedly appending after it grew the buffer to hundreds of MB per camera stream.
+    static func consume(_ count: Int, from buffer: inout Data) {
+        buffer.removeFirst(count)
+        if buffer.isEmpty {
+            buffer = Data()
+        } else if buffer.startIndex >= bufferCompactionThreshold {
+            buffer = Data(buffer)
+        }
+    }
+
+    static let bufferCompactionThreshold = 256 * 1024
+
     /// Removes and returns one complete `$<channel><length><payload>` frame, if buffered.
     private func parseInterleaved() -> (channel: Int, payload: Data)? {
         guard buffer.count >= 4 else { return nil }
@@ -375,7 +389,7 @@ public final class RTSPClient: @unchecked Sendable {
         let length = Int(buffer[start + 2]) << 8 | Int(buffer[start + 3])
         guard buffer.count >= 4 + length else { return nil }
         let payload = Data(buffer[(start + 4)..<(start + 4 + length)])
-        buffer.removeFirst(4 + length)
+        Self.consume(4 + length, from: &buffer)
         return (channel, payload)
     }
 }

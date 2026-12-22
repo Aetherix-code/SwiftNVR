@@ -650,6 +650,25 @@ struct CaptureTests {
         }
     }
 
+    @Test("RTSP receive buffer compacts consumed prefix storage")
+    func rtspBufferCompaction() {
+        var buffer = Data()
+        let chunk = Data(repeating: 0x5A, count: 64 * 1024)
+        for _ in 0..<20 {
+            buffer.append(chunk)
+            RTSPClient.consume(chunk.count, from: &buffer)
+        }
+        #expect(buffer.isEmpty)
+        #expect(buffer.startIndex == 0)
+
+        // A partially consumed buffer keeps its remaining bytes when compacted.
+        buffer = Data(repeating: 9, count: RTSPClient.bufferCompactionThreshold) + Data([1, 2, 3]) + Data([7, 8])
+        RTSPClient.consume(RTSPClient.bufferCompactionThreshold, from: &buffer)
+        #expect(buffer.count == 5)
+        #expect(buffer.startIndex == 0)
+        #expect(Array(buffer) == [1, 2, 3, 7, 8])
+    }
+
     @Test("SDP parser extracts the H.264 track, control URL and parameter sets")
     func sdpParsing() throws {
         let sps = Data([0x67, 0x42, 0x00, 0x1F])
