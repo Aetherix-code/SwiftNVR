@@ -34,7 +34,7 @@ private func timelineSections(
 
     for clip in clips {
         let clipStart = clip.startedAt
-        let clipEnd = clipStart.addingTimeInterval(60)
+        let clipEnd = clipStart.addingTimeInterval(max(clip.duration, 1))
         for event in events where event.cameraID == clip.cameraID {
             let eventStart = event.startedAt
             let eventEnd = eventStart.addingTimeInterval(max(event.duration, 1))

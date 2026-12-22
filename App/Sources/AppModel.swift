@@ -47,6 +47,24 @@ struct CameraRecording: Identifiable, Hashable, Sendable {
     let cameraID: String
     let startedAt: Date
     let sizeBytes: Int64
+    /// Recording length in seconds (creation-to-modification duration on disk).
+    let duration: TimeInterval
+
+    init(
+        id: String,
+        url: URL,
+        cameraID: String,
+        startedAt: Date,
+        sizeBytes: Int64,
+        duration: TimeInterval = 0
+    ) {
+        self.id = id
+        self.url = url
+        self.cameraID = cameraID
+        self.startedAt = startedAt
+        self.sizeBytes = sizeBytes
+        self.duration = duration
+    }
 
     var sizeText: String {
         ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
@@ -259,15 +277,23 @@ final class AppModel {
         }
     }
 
+    /// End time of a recording based on its real duration, extending to "now" while the file
+    /// is still actively being written (modified within the last few seconds).
+    private func recordingEnd(for clip: CameraRecording) -> Date {
+        let end = clip.startedAt.addingTimeInterval(max(clip.duration, 1))
+        if Date().timeIntervalSince(end) < 3 {
+            return max(end, Date())
+        }
+        return end
+    }
+
     private func coveringClip(for event: DetectionEvent, in clips: [CameraRecording]) -> CameraRecording? {
         let eventStart = event.startedAt
         let eventEnd = eventStart.addingTimeInterval(max(event.duration, 1))
         return clips
             .filter { clip in
                 guard clip.cameraID == event.cameraID else { return false }
-                let clipStart = clip.startedAt
-                let clipEnd = clipStart.addingTimeInterval(60)
-                return clipStart < eventEnd && clipEnd > eventStart
+                return clip.startedAt < eventEnd && recordingEnd(for: clip) > eventStart
             }
             .min { a, b in
                 abs(a.startedAt.timeIntervalSince(eventStart)) < abs(b.startedAt.timeIntervalSince(eventStart))
@@ -464,11 +490,9 @@ final class AppModel {
 
     private func clipOverlapsEvent(_ clip: CameraRecording, event: DetectionEvent) -> Bool {
         guard clip.cameraID == event.cameraID else { return false }
-        let clipStart = clip.startedAt
-        let clipEnd = clipStart.addingTimeInterval(60)
         let eventStart = event.startedAt
         let eventEnd = eventStart.addingTimeInterval(max(event.duration, 1))
-        return clipStart < eventEnd && clipEnd > eventStart
+        return clip.startedAt < eventEnd && recordingEnd(for: clip) > eventStart
     }
 
     func toggleReviewed(_ eventID: String) {
@@ -1082,16 +1106,10 @@ final class AppModel {
         recordings.filter { $0.cameraID == cameraID }
     }
 
-    /// Clips recorded while an event was happening (a clip covers its start time for 60 s).
+    /// Clips recorded while an event was happening, using each clip's real duration.
     func recordings(forEvent event: DetectionEvent) -> [CameraRecording] {
-        let start = event.startedAt
-        let end = start.addingTimeInterval(max(event.duration, 1))
-        return recordings.filter { clip in
-            guard clip.cameraID == event.cameraID else { return false }
-            let clipStart = clip.startedAt
-            let clipEnd = clipStart.addingTimeInterval(60)
-            return clipStart < end && clipEnd > start
-        }.sorted { $0.startedAt < $1.startedAt }
+        recordings.filter { clipOverlapsEvent($0, event: event) }
+            .sorted { $0.startedAt < $1.startedAt }
     }
 
     /// Rescans the recordings directory.
@@ -1114,9 +1132,18 @@ final class AppModel {
                 for file in files where file.pathExtension.lowercased() == "mp4" {
                     let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
                     let startedAt = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
+                    let endDate = values?.contentModificationDate ?? startedAt
+                    let duration = max(0, endDate.timeIntervalSince(startedAt))
                     let size = Int64(values?.fileSize ?? 0)
                     guard size > 0 else { continue }
-                    found.append(CameraRecording(id: file.path, url: file, cameraID: cameraID, startedAt: startedAt, sizeBytes: size))
+                    found.append(CameraRecording(
+                        id: file.path,
+                        url: file,
+                        cameraID: cameraID,
+                        startedAt: startedAt,
+                        sizeBytes: size,
+                        duration: duration
+                    ))
                 }
             }
         }

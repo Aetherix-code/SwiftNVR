@@ -61,7 +61,7 @@ struct TimelineData {
         for recording in recordings {
             guard calendar.isDate(recording.startedAt, inSameDayAs: date) else { continue }
             let start = max(recording.startedAt, startOfDay)
-            let end = min(recording.startedAt.addingTimeInterval(60), endOfDay, max(now, start))
+            let end = min(recording.startedAt.addingTimeInterval(max(recording.duration, 1)), endOfDay, max(now, start))
             let startMinutes = start.timeIntervalSince(startOfDay) / 60
             let endMinutes = max(end.timeIntervalSince(startOfDay) / 60, startMinutes + 0.3)
             recordingSegments.append(TimelineRecordingSegment(
