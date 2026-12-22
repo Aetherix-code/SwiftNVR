@@ -335,6 +335,24 @@ public struct RegionFilter: Sendable {
     }
 }
 
+/// Thread-safe boolean flag (used to feed detection activity into the recorder).
+private final class ActivityFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func set(_ newValue: Bool) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+
+    var current: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
 /// Thread-safe timestamp of the last RTP packet received by a pipeline.
 private final class ActivityClock: @unchecked Sendable {
     private let lock = NSLock()
@@ -437,6 +455,7 @@ public final class CameraPipeline: @unchecked Sendable {
     public let regions: RegionBox
     /// Optional stream-copy recorder that receives the compressed H.264 access units.
     public let recorder: StreamRecorder?
+    private let externalObjectsActive = ActivityFlag()
     /// When false the stream is decoded for live preview/recording but no Vision detection runs
     /// (used for the main stream when a separate low-resolution detection stream is configured).
     public let enableDetection: Bool
@@ -495,6 +514,13 @@ public final class CameraPipeline: @unchecked Sendable {
                 task.cancel()
             }
         }
+    }
+
+    /// Used when detection runs on a separate pipeline: tells this pipeline's event-mode
+    /// recorder whether objects are currently active. The main reader loop applies it to each
+    /// recorded access unit with that stream's own presentation clock (so pre/post-roll line up).
+    public func setExternalObjectsActive(_ active: Bool) {
+        externalObjectsActive.set(active)
     }
 
     private func emit(
@@ -678,6 +704,9 @@ public final class CameraPipeline: @unchecked Sendable {
                     seededRecorderParameterSets = true
                 }
                 recorder.append(accessUnit: recordedUnit, timestamp: presentationTime)
+                if !enableDetection {
+                    recorder.setObjectsActive(externalObjectsActive.current, at: presentationTime)
+                }
             }
 
             let decoded = try decoder.decode(accessUnit: accessUnit)

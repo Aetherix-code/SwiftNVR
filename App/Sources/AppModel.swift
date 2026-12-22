@@ -525,6 +525,7 @@ final class AppModel {
     /// and tracking only; live preview, audio and recording stay on the main stream.
     private func startDetectionPipeline(for camera: Camera) {
         stopDetectionPipeline(for: camera.id, finalize: true)
+        pipelines[camera.id]?.pipeline.setExternalObjectsActive(false)
         guard camera.isDetecting,
               let raw = camera.detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = try? RTSPURL(raw) else { return }
@@ -550,6 +551,7 @@ final class AppModel {
 
     private func stopDetectionPipeline(for cameraID: String, finalize: Bool) {
         detectionPipelines.removeValue(forKey: cameraID)?.task.cancel()
+        pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
         if finalize {
             finalizeOpenEvents(for: cameraID)
             liveTracks[cameraID] = nil
@@ -644,6 +646,9 @@ final class AppModel {
         if liveTracks[cameraID] != update.activeTracks {
             liveTracks[cameraID] = update.activeTracks
         }
+        // Forward detection activity to the main pipeline's event-mode recorder so recordings
+        // still happen when detection runs on the separate substream.
+        pipelines[cameraID]?.pipeline.setExternalObjectsActive(!update.activeTracks.isEmpty)
         if let latency = update.detectionLatencyMs {
             detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
         }
@@ -659,6 +664,7 @@ final class AppModel {
         }
         switch update.status {
         case .idle, .failed:
+            pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
             finalizeOpenEvents(for: cameraID)
             liveTracks[cameraID] = []
         default:
