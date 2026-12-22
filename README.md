@@ -99,6 +99,7 @@ cd Packages/SwiftNVRKit && swift test
 - **Camera editor** — rename, change the RTSP URL, optional detection stream URL, toggle
   detection, per-camera detection overrides, recording mode, reconnect, or remove the camera
   together with its events, snapshots, recordings and regions.
+- **Preview efficiency** — preview frames are downscaled with vImage to 1024 px, rendered through a CALayer-backed view (no SwiftUI image conversion), and generated adaptively: 20 fps for the camera page/fullscreen feed, ~10 fps for Live-wall tiles and ~1 fps for background cameras (sidebar thumbnails only).
 - **Resource monitor** — the sidebar status card shows live CPU % of total CPU capacity (process CPU time delta divided by core count),
   RAM (physical footprint via `task_info`) and Disk usage (total SwiftNVR storage), sampled
   every 1.5 s.

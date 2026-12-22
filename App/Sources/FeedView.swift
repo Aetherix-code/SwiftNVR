@@ -1,3 +1,5 @@
+import AppKit
+import QuartzCore
 import SwiftUI
 import SwiftNVRKit
 
@@ -30,9 +32,7 @@ struct FeedView<Overlay: View>: View {
                 Color(hex: 0x0B0F15)
 
                 if let image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .interpolation(.medium)
+                    CameraImageView(image: image)
                         .frame(width: contentRect.width, height: contentRect.height)
                         .position(x: contentRect.midX, y: contentRect.midY)
                     RadialGradient(
@@ -79,6 +79,40 @@ struct FeedView<Overlay: View>: View {
 extension FeedView where Overlay == EmptyView {
     init(image: CGImage?, boxes: [BoundingBox], showBoxLabels: Bool = true) {
         self.init(image: image, boxes: boxes, showBoxLabels: showBoxLabels) { EmptyView() }
+    }
+}
+
+/// Layer-backed live image view. Assigns the CGImage directly to CALayer.contents so live
+/// previews bypass SwiftUI's per-frame Image preparation / vImage conversion pipeline.
+struct CameraImageView: NSViewRepresentable {
+    let image: CGImage?
+
+    final class ImageLayerView: NSView {
+        override var isFlipped: Bool { true }
+
+        override func makeBackingLayer() -> CALayer {
+            let layer = CALayer()
+            layer.contentsGravity = .resizeAspect
+            layer.magnificationFilter = .linear
+            layer.minificationFilter = .linear
+            layer.actions = ["contents": NSNull()]
+            return layer
+        }
+
+        func setImage(_ image: CGImage?) {
+            layer?.contents = image
+        }
+    }
+
+    func makeNSView(context: Context) -> ImageLayerView {
+        let view = ImageLayerView()
+        view.wantsLayer = true
+        view.setImage(image)
+        return view
+    }
+
+    func updateNSView(_ view: ImageLayerView, context: Context) {
+        view.setImage(image)
     }
 }
 

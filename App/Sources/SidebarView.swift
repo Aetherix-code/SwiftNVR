@@ -112,7 +112,8 @@ struct SidebarView: View {
         var lastCPU = first.cpuSeconds
         var lastDate = Date()
         memoryBytes = first.memoryBytes
-        diskBytes = AppPaths.storageUsageBytes()
+        diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
+        var tick = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled else { break }
@@ -121,9 +122,12 @@ struct SidebarView: View {
             let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
             cpuPercent = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
             memoryBytes = snapshot.memoryBytes
-            diskBytes = AppPaths.storageUsageBytes()
             lastCPU = snapshot.cpuSeconds
             lastDate = now
+            tick += 1
+            if tick % 6 == 0 {
+                diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
+            }
         }
     }
 
@@ -281,7 +285,7 @@ struct SidebarCameraRow: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 FeedView(
-                    image: model.liveFrame(for: camera.id)?.image,
+                    image: model.sidebarFrame(for: camera.id)?.image,
                     boxes: [],
                     showBoxLabels: false
                 )

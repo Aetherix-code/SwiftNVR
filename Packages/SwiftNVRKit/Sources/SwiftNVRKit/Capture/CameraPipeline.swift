@@ -370,6 +370,24 @@ private final class ActivityFlag: @unchecked Sendable {
     }
 }
 
+/// Thread-safe preview frame stride (1 = every frame, higher = fewer preview conversions).
+private final class PreviewStrideBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 1
+
+    func set(_ newValue: Int) {
+        lock.lock()
+        value = max(1, newValue)
+        lock.unlock()
+    }
+
+    var current: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+}
+
 /// Thread-safe timestamp of the last RTP packet received by a pipeline.
 private final class ActivityClock: @unchecked Sendable {
     private let lock = NSLock()
@@ -473,6 +491,7 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Optional stream-copy recorder that receives the compressed H.264 access units.
     public let recorder: StreamRecorder?
     private let externalObjectsActive = ActivityFlag()
+    private let previewStrideBox = PreviewStrideBox()
     /// When false the stream is decoded for live preview/recording but no Vision detection runs
     /// (used for the main stream when a separate low-resolution detection stream is configured).
     public let enableDetection: Bool
@@ -531,6 +550,11 @@ public final class CameraPipeline: @unchecked Sendable {
                 task.cancel()
             }
         }
+    }
+
+    /// Controls how often UI preview images are generated (1 = every decoded frame).
+    public func setPreviewStride(_ stride: Int) {
+        previewStrideBox.set(stride)
     }
 
     /// Used when detection runs on a separate pipeline: tells this pipeline's event-mode
@@ -786,9 +810,11 @@ public final class CameraPipeline: @unchecked Sendable {
                 wakeContinuation.yield()
             }
 
-            // Emit a preview for every decoded frame. (A wall-clock throttle close to the
-            // camera's frame rate aliases and halves the displayed FPS.)
+            // Emit preview frames according to the current consumer (full rate on the camera
+            // page / fullscreen, reduced on the Live wall, ~1 fps for background thumbnails).
+            let previewStride = previewStrideBox.current
             if generatePreview,
+               frameIndex % previewStride == 0,
                let image = Self.makeCGImage(from: pixelBuffer) {
                 emit(
                     continuation,
@@ -822,7 +848,7 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Preview frames are downscaled to this maximum dimension before reaching SwiftUI.
     /// Full 4K/5MP images overwhelm SwiftUI/CoreAnimation's async image copy pipeline and
     /// their queued backing buffers grow without bound.
-    private static let previewMaxDimension = 1280
+    private static let previewMaxDimension = 1024
 
     /// Converts a BGRA CVPixelBuffer into a downscaled CGImage using vImage.
     private static func makeCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
@@ -872,11 +898,13 @@ public final class CameraPipeline: @unchecked Sendable {
                     width: vImagePixelCount(outputWidth),
                     rowBytes: tightRow
                 )
+                // Fast bilinear shear scaling; high-quality resampling was a major CPU cost
+                // at 20 fps for two 4K/5MP streams.
                 destinationError = vImageScale_ARGB8888(
                     &source,
                     &destinationBuffer,
                     nil,
-                    vImage_Flags(kvImageHighQualityResampling)
+                    vImage_Flags(kvImageNoFlags)
                 )
             }
         }

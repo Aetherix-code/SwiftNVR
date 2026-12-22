@@ -404,7 +404,7 @@ struct CamerasSettingsPanel: View {
                 ForEach(model.cameras) { camera in
                     HStack(spacing: 11) {
                         FeedView(
-                            image: model.liveFrame(for: camera.id)?.image,
+                            image: model.sidebarFrame(for: camera.id)?.image,
                             boxes: [],
                             showBoxLabels: false
                         )
@@ -570,7 +570,7 @@ struct ZonesSettingsPanel: View {
 
     private func hitLayer(camera: Camera, size: CGSize) -> some View {
         ZStack {
-            if let image = model.liveFrame(for: camera.id)?.image {
+            if let image = model.sidebarFrame(for: camera.id)?.image {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFill()

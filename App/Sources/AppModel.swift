@@ -106,7 +106,10 @@ final class AppModel {
 
     var route: Route = .live {
         didSet {
-            if oldValue != route { refreshAudioPlayback() }
+            if oldValue != route {
+                refreshAudioPlayback()
+                updatePreviewStrides()
+            }
         }
     }
     var settingsPanel: SettingsPanel = .detection
@@ -116,6 +119,8 @@ final class AppModel {
 
     // Live pipeline state
     var liveFrames: [String: VideoFrame] = [:]
+    /// Low-rate (~1 fps) preview frames for small sidebar/list thumbnails.
+    var sidebarFrames: [String: VideoFrame] = [:]
     var liveTracks: [String: [TrackedDetection]] = [:]
     var cameraStatus: [String: PipelineStatus] = [:]
     /// Rolling average of Apple Vision detection time measured from live pipelines, in ms.
@@ -127,7 +132,10 @@ final class AppModel {
     /// Camera currently shown in the full-window live view, if any.
     var fullscreenCameraID: String? {
         didSet {
-            if oldValue != fullscreenCameraID { refreshAudioPlayback() }
+            if oldValue != fullscreenCameraID {
+                refreshAudioPlayback()
+                updatePreviewStrides()
+            }
         }
     }
     /// Live audio is muted per camera; volume is shared and applies immediately.
@@ -144,6 +152,7 @@ final class AppModel {
     @ObservationIgnored private var snapshotRepairTask: Task<Void, Never>?
     @ObservationIgnored private var audioPlayers: [String: LiveAudioPlayer] = [:]
     @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
+    @ObservationIgnored private var lastSidebarFrameUpdate: [String: Date] = [:]
 
     init() {
         var loaded: AppDatabase
@@ -632,6 +641,7 @@ final class AppModel {
                 self.handlePipelineUpdate(update, cameraID: camera.id)
             }
         }
+        pipeline.setPreviewStride(previewStride(for: camera.id))
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
 
         if separateDetection {
@@ -682,6 +692,8 @@ final class AppModel {
         audioPlayers.removeValue(forKey: cameraID)?.reset()
         finalizeOpenEvents(for: cameraID)
         liveFrames[cameraID] = nil
+        sidebarFrames[cameraID] = nil
+        lastSidebarFrameUpdate[cameraID] = nil
         liveTracks[cameraID] = nil
         cameraStatus[cameraID] = .idle
     }
@@ -709,6 +721,11 @@ final class AppModel {
         }
         if let frame = update.frame {
             liveFrames[cameraID] = frame
+            let now = Date()
+            if now.timeIntervalSince(lastSidebarFrameUpdate[cameraID] ?? .distantPast) >= 1.0 {
+                lastSidebarFrameUpdate[cameraID] = now
+                sidebarFrames[cameraID] = frame
+            }
         }
         let separateDetection = camera(withID: cameraID).map(hasSeparateDetection) ?? false
         if !separateDetection, liveTracks[cameraID] != update.activeTracks {
@@ -1285,10 +1302,38 @@ final class AppModel {
         }
     }
 
+    // MARK: - Preview rates
+
+    /// 1 = every frame (camera page / fullscreen), 2 = Live wall tiles, 20 = sidebar thumbnails.
+    private func previewStride(for cameraID: String) -> Int {
+        if let fullscreenCameraID {
+            return fullscreenCameraID == cameraID ? 1 : 20
+        }
+        switch route {
+        case .camera(let id):
+            return id == cameraID ? 1 : 20
+        case .live:
+            return 2
+        default:
+            return 20
+        }
+    }
+
+    private func updatePreviewStrides() {
+        for (id, handle) in pipelines {
+            handle.pipeline.setPreviewStride(previewStride(for: id))
+        }
+    }
+
     // MARK: - Live display helpers
 
     func liveFrame(for cameraID: String) -> VideoFrame? {
         liveFrames[cameraID]
+    }
+
+    /// Throttled preview used by small thumbnails so sidebar/list views don't re-render at 20 fps.
+    func sidebarFrame(for cameraID: String) -> VideoFrame? {
+        sidebarFrames[cameraID]
     }
 
     func displayBoxes(for camera: Camera) -> [BoundingBox] {
