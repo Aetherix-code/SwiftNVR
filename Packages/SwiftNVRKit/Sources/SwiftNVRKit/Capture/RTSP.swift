@@ -209,7 +209,10 @@ enum SDPParser {
                     if let last = line.split(separator: " ").last, let pt = Int(last) { payloadType = pt }
                 } else if line.hasPrefix("m=audio") {
                     section = .audio
-                    if let last = line.split(separator: " ").last, let pt = Int(last) { audioPayloadType = pt }
+                    // Only expose an audio track once a supported AAC rtpmap is seen below.
+                    // Otherwise a G.711/PCMA track (e.g. TP-LINK main stream) would be treated
+                    // as AAC with the wrong payload type, clock rate and no config.
+                    audioPayloadType = nil
                 } else {
                     section = .none
                 }

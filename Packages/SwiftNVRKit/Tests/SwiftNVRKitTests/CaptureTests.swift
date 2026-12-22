@@ -713,6 +713,24 @@ struct CaptureTests {
         #expect(AACDecoder(sampleRate: 16000, channels: 1, config: audio.config) != nil)
     }
 
+    @Test("SDP parser ignores non-AAC (PCMA) audio tracks")
+    func ignoresPCMAAudio() throws {
+        let sdp = [
+            "v=0",
+            "m=video 0 RTP/AVP 96",
+            "a=control:track1",
+            "a=rtpmap:96 H264/90000",
+            "a=fmtp:96 packetization-mode=1; sprop-parameter-sets=Z2QAMqzSAKAC1oQAAA+kAAG18hA=,aOqPLA==",
+            "m=audio 0 RTP/AVP 8",
+            "a=control:track2",
+            "a=rtpmap:8 PCMA/8000"
+        ].joined(separator: "\r\n")
+        let info = try #require(SDPParser.parse(sdp))
+        #expect(info.payloadType == 96)
+        #expect(info.control == "track1")
+        #expect(info.audio == nil)
+    }
+
     @Test("AAC depacketizer splits RFC 3640 AAC-hbr access units")
     func aacDepacketization() throws {
         let first = Data([0x11, 0x22, 0x33])
