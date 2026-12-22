@@ -122,6 +122,8 @@ struct SidebarView: View {
             let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
             cpuPercent = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
             memoryBytes = snapshot.memoryBytes
+            model.menuBarCPU = cpuText
+            model.menuBarMemory = memoryText
             lastCPU = snapshot.cpuSeconds
             lastDate = now
             tick += 1

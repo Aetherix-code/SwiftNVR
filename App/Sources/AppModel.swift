@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ServiceManagement
 import Foundation
 import Observation
 import SwiftUI
@@ -141,6 +142,11 @@ final class AppModel {
     /// Live audio is muted per camera; volume is shared and applies immediately.
     var mutedCameraIDs: Set<String> = []
     var liveVolume: Double = 0.8
+    /// Mirrors SMAppService.mainApp registration for launch at login.
+    var launchAtLogin: Bool = false
+    /// Updated by the sidebar's resource monitor for the menu bar.
+    var menuBarCPU: String?
+    var menuBarMemory: String?
 
     @ObservationIgnored private var pipelines: [String: PipelineHandle] = [:]
     @ObservationIgnored private var detectionPipelines: [String: PipelineHandle] = [:]
@@ -174,6 +180,7 @@ final class AppModel {
         self.errorMessage = loadError
         reload()
         applyAppearance()
+        launchAtLogin = SMAppService.mainApp.status == .enabled
 
         // Optional deep links for development and UI tests.
         let env = ProcessInfo.processInfo.environment
@@ -503,6 +510,20 @@ final class AppModel {
         let eventStart = event.startedAt
         let eventEnd = eventStart.addingTimeInterval(max(event.duration, 1))
         return clip.startedAt < eventEnd && recordingEnd(for: clip) > eventStart
+    }
+
+    /// Registers or unregisters the app as a login item (System Settings → General → Login Items).
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            errorMessage = "Couldn't update Launch at Login: \(error.localizedDescription)"
+        }
+        launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
     func toggleReviewed(_ eventID: String) {

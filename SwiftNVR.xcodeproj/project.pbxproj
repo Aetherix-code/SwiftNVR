@@ -20,6 +20,7 @@
 		68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */; };
 		6E4CCF4655F8DA53BC7EBCA8 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC84F3E9817027E21A34CFF9 /* RootView.swift */; };
 		BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */; };
+		BB3599FD3B856F3611EB1720 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7C64E7CF7B94CA97ACDE4D96 /* Assets.xcassets */; };
 		C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E995143A18497DC53D380C /* LiveScreen.swift */; };
 		D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */; };
 		DB14B5BE61F28E9592929804 /* ResourceSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0BCA6D9B2DB6AC63CE01800 /* ResourceSampler.swift */; };
@@ -41,6 +42,7 @@
 		3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftNVRApp.swift; sourceTree = "<group>"; };
 		5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenCameraView.swift; sourceTree = "<group>"; };
 		72680C73EEB002CD78DFEAA2 /* SwiftNVRKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SwiftNVRKit; path = Packages/SwiftNVRKit; sourceTree = SOURCE_ROOT; };
+		7C64E7CF7B94CA97ACDE4D96 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		85E406263E31C50B4394E750 /* Timeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timeline.swift; sourceTree = "<group>"; };
 		8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveAudioPlayer.swift; sourceTree = "<group>"; };
 		A28060989C7BDA6453F7FFE1 /* SettingsRecordingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRecordingPanel.swift; sourceTree = "<group>"; };
@@ -122,6 +124,14 @@
 			path = Screens;
 			sourceTree = "<group>";
 		};
+		C351F86147E8DE66440A6EA8 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				7C64E7CF7B94CA97ACDE4D96 /* Assets.xcassets */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
 		D9EA373BDEF30B23104F9066 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
@@ -133,6 +143,7 @@
 		F053BF2F4F7EBD4D2BEB3A77 /* App */ = {
 			isa = PBXGroup;
 			children = (
+				C351F86147E8DE66440A6EA8 /* Resources */,
 				3CC0DEB64AC9A2588C3FDBF8 /* Sources */,
 			);
 			path = App;
@@ -146,6 +157,7 @@
 			buildConfigurationList = E6C439729BBF85D3DED52B73 /* Build configuration list for PBXNativeTarget "SwiftNVR" */;
 			buildPhases = (
 				2F030FC34B6D11167E8F8AF9 /* Sources */,
+				6FCA8B84AF3B1FE3FBE9381D /* Resources */,
 				3164889569A25BF1D7B81E45 /* Frameworks */,
 			);
 			buildRules = (
@@ -196,6 +208,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		6FCA8B84AF3B1FE3FBE9381D /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BB3599FD3B856F3611EB1720 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		2F030FC34B6D11167E8F8AF9 /* Sources */ = {
@@ -304,7 +327,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
-				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = SwiftNVR;
@@ -333,7 +356,7 @@
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
-				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = SwiftNVR;

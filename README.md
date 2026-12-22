@@ -114,6 +114,21 @@ cd Packages/SwiftNVRKit && swift test
 - H.265 streams (H.264 only)
 - Notifications and remote/pairing clients
 
+## Building & distribution
+
+- `Scripts/release.sh` builds a Release archive, verifies the code signature, and creates a
+  drag-to-Applications disk image at `build/SwiftNVR-0.1.0.dmg`.
+  - With no environment variables it produces an ad-hoc signed build for local use.
+  - For distribution, set `SIGN_IDENTITY="Developer ID Application: …"`, `TEAM_ID=…` and
+    optionally `NOTARY_PROFILE=…` (a `notarytool` keychain profile) to sign, notarize and
+    staple both the app and the DMG.
+- **Menu bar:** SwiftNVR adds a menu bar icon showing live camera/event counts and CPU/RAM,
+  with **Open SwiftNVR** and **Quit**. Closing the window keeps detection and recording running
+  in the background.
+- **Launch at login:** Settings → Appearance → Startup → **Launch SwiftNVR at login**
+  (`SMAppService.mainApp`, visible in System Settings → General → Login Items).
+- App icon asset catalog: `App/Resources/Assets.xcassets/AppIcon.appiconset`.
+
 ## Structure
 
 ```

@@ -314,16 +314,38 @@ struct AppearanceSettingsPanel: View {
     private var current: AppAppearance { model.settings.appearance }
 
     var body: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 12) {
-                CardHeader(
-                    title: "Appearance",
-                    subtitle: "Choose how SwiftNVR looks. System follows your Mac's light/dark setting."
-                )
-                HStack(spacing: 10) {
-                    ForEach(AppAppearance.allCases, id: \.self) { option in
-                        appearanceOption(option)
+        VStack(spacing: 12) {
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    CardHeader(
+                        title: "Appearance",
+                        subtitle: "Choose how SwiftNVR looks. System follows your Mac's light/dark setting."
+                    )
+                    HStack(spacing: 10) {
+                        ForEach(AppAppearance.allCases, id: \.self) { option in
+                            appearanceOption(option)
+                        }
                     }
+                }
+            }
+            Card {
+                VStack(alignment: .leading, spacing: 8) {
+                    CardHeader(
+                        title: "Startup",
+                        subtitle: "SwiftNVR keeps detecting and recording in the menu bar when its window is closed"
+                    )
+                    InlineSwitchRow(
+                        label: "Launch SwiftNVR at login",
+                        isOn: Binding(
+                            get: { model.launchAtLogin },
+                            set: { model.setLaunchAtLogin($0) }
+                        ),
+                        tint: Theme.blue,
+                        showsDivider: false
+                    )
+                    Text("Also accessible from the SwiftNVR icon in the menu bar.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text3)
                 }
             }
         }
