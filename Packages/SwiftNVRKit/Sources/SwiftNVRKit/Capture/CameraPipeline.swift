@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import CoreMedia
 import CoreVideo
@@ -818,9 +819,12 @@ public final class CameraPipeline: @unchecked Sendable {
     }
 
     private static let previewColorSpace = CGColorSpaceCreateDeviceRGB()
+    /// Preview frames are downscaled to this maximum dimension before reaching SwiftUI.
+    /// Full 4K/5MP images overwhelm SwiftUI/CoreAnimation's async image copy pipeline and
+    /// their queued backing buffers grow without bound.
+    private static let previewMaxDimension = 1280
 
-    /// Converts a BGRA CVPixelBuffer into a CGImage by copying the pixels directly.
-    /// Avoids CoreImage's CIContext, whose cache retained preview frames and grew unbounded.
+    /// Converts a BGRA CVPixelBuffer into a downscaled CGImage using vImage.
     private static func makeCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return nil }
         let width = CVPixelBufferGetWidth(pixelBuffer)
@@ -832,28 +836,56 @@ public final class CameraPipeline: @unchecked Sendable {
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
 
-        let tightRow = width * 4
-        let dataSize = tightRow * height
+        var source = vImage_Buffer(
+            data: base,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: bytesPerRow
+        )
+
+        let scale = min(1.0, Double(previewMaxDimension) / Double(max(width, height)))
+        let outputWidth = max(1, Int((Double(width) * scale).rounded()))
+        let outputHeight = max(1, Int((Double(height) * scale).rounded()))
+        let tightRow = outputWidth * 4
+        let dataSize = tightRow * outputHeight
         var data = Data(count: dataSize)
+        var destinationError = kvImageNoError
+
         data.withUnsafeMutableBytes { destination in
             guard let destinationBase = destination.baseAddress else { return }
-            if bytesPerRow == tightRow {
-                memcpy(destinationBase, base, dataSize)
-            } else {
-                for row in 0..<height {
-                    memcpy(
-                        destinationBase.advanced(by: row * tightRow),
-                        base.advanced(by: row * bytesPerRow),
-                        tightRow
-                    )
+            if scale >= 1.0 {
+                if bytesPerRow == tightRow {
+                    memcpy(destinationBase, base, dataSize)
+                } else {
+                    for row in 0..<height {
+                        memcpy(
+                            destinationBase.advanced(by: row * tightRow),
+                            base.advanced(by: row * bytesPerRow),
+                            tightRow
+                        )
+                    }
                 }
+            } else {
+                var destinationBuffer = vImage_Buffer(
+                    data: destinationBase,
+                    height: vImagePixelCount(outputHeight),
+                    width: vImagePixelCount(outputWidth),
+                    rowBytes: tightRow
+                )
+                destinationError = vImageScale_ARGB8888(
+                    &source,
+                    &destinationBuffer,
+                    nil,
+                    vImage_Flags(kvImageHighQualityResampling)
+                )
             }
         }
+        guard destinationError == kvImageNoError else { return nil }
 
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGImage(
-            width: width,
-            height: height,
+            width: outputWidth,
+            height: outputHeight,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
             bytesPerRow: tightRow,
