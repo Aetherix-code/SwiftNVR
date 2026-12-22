@@ -93,14 +93,6 @@ struct HistoryScreen: View {
         }
     }
 
-    private var filteredClips: [CameraRecording] {
-        model.recordings.filter { clip in
-            guard matchesDate(clip.startedAt) else { return false }
-            if let cameraID, clip.cameraID != cameraID { return false }
-            return true
-        }
-    }
-
     private var dayGroups: [HistoryDayGroup] {
         let calendar = Calendar.current
         let grouped = Dictionary(grouping: filteredEvents) { calendar.startOfDay(for: $0.startedAt) }
@@ -284,9 +276,9 @@ struct HistoryScreen: View {
                     : "of \(model.events.count) total"
             )
             HistoryStatCard(
-                label: "Clips",
-                value: "\(filteredClips.count)",
-                note: formatBytes(filteredClips.reduce(Int64(0)) { $0 + $1.sizeBytes })
+                label: "Unreviewed",
+                value: "\(filteredEvents.filter { !$0.reviewed }.count)",
+                note: "in the current results"
             )
             HistoryStatCard(
                 label: "Cameras",
@@ -459,8 +451,4 @@ struct HistoryStatCard: View {
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
     }
-}
-
-private func formatBytes(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }

@@ -11,48 +11,25 @@ private struct TimelineEventNode: Identifiable {
     let event: DetectionEvent
     let recordings: [CameraRecording]
 
-    var id: String { "event-\(event.id)" }
+    var id: String { event.id }
     var date: Date { event.startedAt }
-}
-
-/// An entry on the camera timeline: either an event (with its clips) or a clip that did not
-/// overlap any event.
-private enum CameraTimelineNode: Identifiable {
-    case event(TimelineEventNode)
-    case recording(CameraRecording)
-
-    var id: String {
-        switch self {
-        case .event(let node): node.id
-        case .recording(let clip): "recording-\(clip.id)"
-        }
-    }
-
-    var date: Date {
-        switch self {
-        case .event(let node): node.date
-        case .recording(let clip): clip.startedAt
-        }
-    }
 }
 
 private struct TimelineDaySection: Identifiable {
     let id: Date
     let title: String
     let eventsCount: Int
-    let clipsCount: Int
-    let nodes: [CameraTimelineNode]
+    let nodes: [TimelineEventNode]
 }
 
+/// Associates clips with the events they overlap. Clips that overlap no event are not shown
+/// on the timeline: recordings only appear as part of an event.
 private func timelineSections(
     events: [DetectionEvent],
     clips: [CameraRecording],
     calendar: Calendar
 ) -> [TimelineDaySection] {
-    // Tie a clip to every event it overlaps; clips with no overlapping event stay on the
-    // timeline as standalone recordings.
     var clipsByEvent: [String: [CameraRecording]] = [:]
-    var attachedClipIDs: Set<String> = []
 
     for clip in clips {
         let clipStart = clip.startedAt
@@ -62,38 +39,23 @@ private func timelineSections(
             let eventEnd = eventStart.addingTimeInterval(max(event.duration, 1))
             guard clipStart < eventEnd, clipEnd > eventStart else { continue }
             clipsByEvent[event.id, default: []].append(clip)
-            attachedClipIDs.insert(clip.id)
         }
     }
 
-    var nodes: [CameraTimelineNode] = []
-    for event in events {
-        let linked = (clipsByEvent[event.id] ?? []).sorted { $0.startedAt < $1.startedAt }
-        nodes.append(.event(TimelineEventNode(event: event, recordings: linked)))
-    }
-    for clip in clips where !attachedClipIDs.contains(clip.id) {
-        nodes.append(.recording(clip))
+    let nodes = events.map { event in
+        TimelineEventNode(
+            event: event,
+            recordings: (clipsByEvent[event.id] ?? []).sorted { $0.startedAt < $1.startedAt }
+        )
     }
 
     let grouped = Dictionary(grouping: nodes) { calendar.startOfDay(for: $0.date) }
     return grouped.keys.sorted(by: >).map { day in
         let dayNodes = grouped[day, default: []].sorted { $0.date > $1.date }
-        var dayEvents = 0
-        var dayClipIDs: Set<String> = []
-        for node in dayNodes {
-            switch node {
-            case .event(let eventNode):
-                dayEvents += 1
-                for clip in eventNode.recordings { dayClipIDs.insert(clip.id) }
-            case .recording(let clip):
-                dayClipIDs.insert(clip.id)
-            }
-        }
         return TimelineDaySection(
             id: day,
             title: timelineDayTitle(day, calendar: calendar),
-            eventsCount: dayEvents,
-            clipsCount: dayClipIDs.count,
+            eventsCount: dayNodes.count,
             nodes: dayNodes
         )
     }
@@ -105,6 +67,32 @@ private func timelineDayTitle(_ day: Date, calendar: Calendar) -> String {
     let formatter = DateFormatter()
     formatter.dateFormat = "EEEE, d MMMM yyyy"
     return formatter.string(from: day)
+}
+
+/// Continuous list of calendar days shown on the horizontal timeline: from the earliest event
+/// (or today) through today.
+private func timelineStripDays(events: [DetectionEvent], calendar: Calendar) -> [Date] {
+    let today = calendar.startOfDay(for: Date())
+    let eventDays = events.map { calendar.startOfDay(for: $0.startedAt) }
+    let earliest = min(eventDays.min() ?? today, today)
+    let latest = max(eventDays.max() ?? today, today)
+
+    var days: [Date] = []
+    var day = earliest
+    while day <= latest {
+        days.append(day)
+        guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+        day = next
+    }
+    return days.isEmpty ? [today] : days
+}
+
+private struct TimelineDayOffsetKey: PreferenceKey {
+    static var defaultValue: [Date: CGFloat] { [:] }
+
+    static func reduce(value: inout [Date: CGFloat], nextValue: () -> [Date: CGFloat]) {
+        value.merge(nextValue()) { _, new in new }
+    }
 }
 
 // MARK: - Panel
@@ -121,41 +109,31 @@ private enum TimelineSheet: Identifiable {
     }
 }
 
-/// Full-width timeline card on the camera screen. The top strip is the 24-hour Today track
-/// (events and recording spans); below it, a scrollable vertical timeline groups events and
-/// recordings by day, with clips tied to the event they belong to.
+/// Full-width timeline card on the camera screen: a multi-day colorful timeline that scrolls
+/// horizontally in sync with the event list below it. Only events are listed; recording clips
+/// appear solely inside the event they overlap.
 struct CameraTimelinePanel: View {
     @Environment(AppModel.self) private var model
     let camera: Camera
 
     @State private var activeSheet: TimelineSheet?
-
-    private var events: [DetectionEvent] { model.events(forCamera: camera.id) }
-    private var clips: [CameraRecording] { model.recordings(forCamera: camera.id) }
-    private var directory: URL {
-        AppPaths.recordingsDirectory().appendingPathComponent(camera.id, isDirectory: true)
-    }
+    @State private var focusedDay = Calendar.current.startOfDay(for: Date())
 
     var body: some View {
-        let events = events
-        let clips = clips
         let calendar = Calendar.current
-        let todayEvents = events.filter { calendar.isDateInToday($0.startedAt) }
-        let todayClips = clips.filter {
-            calendar.isDateInToday($0.startedAt)
-                || calendar.isDateInToday($0.startedAt.addingTimeInterval(59))
-        }
-        let todayData = TimelineData.day(events: todayEvents, recordings: todayClips)
+        let events = model.events(forCamera: camera.id)
+        let clips = model.recordings(forCamera: camera.id)
         let sections = timelineSections(events: events, clips: clips, calendar: calendar)
+        let stripDays = timelineStripDays(events: events, calendar: calendar)
 
         VStack(alignment: .leading, spacing: 10) {
-            header(events: events, clips: clips, sections: sections)
+            header(events: events, sections: sections)
 
-            todayStrip(
-                events: todayEvents,
-                clips: todayClips,
-                data: todayData,
-                dayCount: sections.count
+            ScrollableTimelineStrip(
+                events: events,
+                days: stripDays,
+                focusedDay: focusedDay,
+                onOpenEvent: { activeSheet = .event($0) }
             )
 
             if sections.isEmpty {
@@ -180,10 +158,22 @@ struct CameraTimelinePanel: View {
                                 }
                             } header: {
                                 TimelineDayHeader(section: section)
+                                    .background(
+                                        GeometryReader { geo in
+                                            Color.clear.preference(
+                                                key: TimelineDayOffsetKey.self,
+                                                value: [section.id: geo.frame(in: .named("timelineList")).minY]
+                                            )
+                                        }
+                                    )
                             }
                         }
                     }
                     .padding(.top, 2)
+                }
+                .coordinateSpace(name: "timelineList")
+                .onPreferenceChange(TimelineDayOffsetKey.self) { offsets in
+                    updateFocusedDay(offsets: offsets, sections: sections)
                 }
                 .scrollIndicators(.hidden)
             }
@@ -212,76 +202,42 @@ struct CameraTimelinePanel: View {
 
     // MARK: Header
 
-    private func header(events: [DetectionEvent], clips: [CameraRecording], sections: [TimelineDaySection]) -> some View {
+    private func header(events: [DetectionEvent], sections: [TimelineDaySection]) -> some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Timeline").font(.system(size: 13.5, weight: .semibold)).tracking(-0.1)
-                Text(summary(events: events, clips: clips, days: sections.count))
+                Text(summary(events: events, days: sections.count))
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.text3)
             }
             Spacer(minLength: 10)
             ClassLegend()
-            if !clips.isEmpty {
-                MiniLegend(color: Theme.red, title: "Recordings")
-            }
-            Button {
-                revealInFinder()
-            } label: {
-                Image(systemName: "folder")
-            }
-            .buttonStyle(ChromeButtonStyle(small: true, iconOnly: true))
-            .help("Show recordings in Finder")
-            .disabled(clips.isEmpty)
-            .opacity(clips.isEmpty ? 0.45 : 1)
         }
     }
 
-    private func summary(events: [DetectionEvent], clips: [CameraRecording], days: Int) -> String {
+    private func summary(events: [DetectionEvent], days: Int) -> String {
         let eventText = "\(events.count) event\(events.count == 1 ? "" : "s")"
-        let clipText = "\(clips.count) clip\(clips.count == 1 ? "" : "s")"
-        let bytes = clips.reduce(Int64(0)) { $0 + $1.sizeBytes }
-        var parts = [eventText, clipText]
-        if bytes > 0 { parts.append(formatBytes(bytes)) }
-        if days > 1 { parts.append("\(days) days") }
-        return parts.joined(separator: " · ")
+        return "\(eventText) · \(days) day\(days == 1 ? "" : "s")"
     }
 
-    // MARK: Today strip
+    // MARK: Focused day
 
-    private func todayStrip(
-        events: [DetectionEvent],
-        clips: [CameraRecording],
-        data: TimelineData,
-        dayCount: Int
-    ) -> some View {
-        VStack(spacing: 7) {
-            HStack(spacing: 8) {
-                Text("Today").font(.system(size: 12.5, weight: .semibold))
-                Text(todaySummary(events: events.count, clips: clips.count))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.text3)
-                Spacer(minLength: 8)
-                if dayCount > 1 {
-                    Label("Scroll for earlier days", systemImage: "chevron.down")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.text3)
-                        .labelStyle(.titleAndIcon)
-                }
-            }
-            TimelineTrackView(data: data, height: 40)
-            TimelineTicksRow(labels: ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "24:00"])
+    private func updateFocusedDay(offsets: [Date: CGFloat], sections: [TimelineDaySection]) {
+        guard let first = sections.first else { return }
+        let threshold: CGFloat = 28
+        let nearTop = sections.filter {
+            guard let y = offsets[$0.id] else { return false }
+            return y <= threshold
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
-    }
-
-    private func todaySummary(events: Int, clips: Int) -> String {
-        let eventText = "\(events) event\(events == 1 ? "" : "s")"
-        guard clips > 0 else { return eventText }
-        return "\(eventText) · \(clips) clip\(clips == 1 ? "" : "s")"
+        let active: Date
+        if let best = nearTop.max(by: { (offsets[$0.id] ?? 0) < (offsets[$1.id] ?? 0) }) {
+            active = best.id
+        } else {
+            active = sections.min { (offsets[$0.id] ?? .infinity) < (offsets[$1.id] ?? .infinity) }?.id ?? first.id
+        }
+        if active != focusedDay {
+            focusedDay = active
+        }
     }
 
     // MARK: Empty
@@ -298,7 +254,7 @@ struct CameraTimelinePanel: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.text3)
             } else {
-                Text("No events or recordings yet.")
+                Text("No events yet.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(Theme.text3)
             }
@@ -306,20 +262,147 @@ struct CameraTimelinePanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+}
 
-    // MARK: Finder
+// MARK: - Horizontal multi-day timeline
 
-    private func revealInFinder() {
-        let dir = directory
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+private struct ScrollableTimelineStrip: View {
+    let events: [DetectionEvent]
+    let days: [Date]
+    let focusedDay: Date
+    let onOpenEvent: (DetectionEvent) -> Void
+
+    private var calendar: Calendar { Calendar.current }
+
+    var body: some View {
+        GeometryReader { geo in
+            let viewport = max(geo.size.width, 100)
+            let dayWidth = days.count <= 1 ? viewport : max(360, viewport * 0.78)
+            let totalWidth = dayWidth * CGFloat(days.count)
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Color.white.opacity(0.028))
+                            .frame(width: totalWidth, height: 46)
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Color.white.opacity(0.04), lineWidth: 1)
+                            .frame(width: totalWidth, height: 46)
+
+                        HStack(spacing: 0) {
+                            ForEach(days, id: \.self) { day in
+                                TimelineDayColumn(
+                                    day: day,
+                                    dayWidth: dayWidth,
+                                    events: eventsForDay(day),
+                                    onOpenEvent: onOpenEvent
+                                )
+                                .frame(width: dayWidth, height: 68, alignment: .topLeading)
+                                .id(day)
+                            }
+                        }
+                    }
+                    .frame(width: totalWidth, height: 68, alignment: .topLeading)
+                }
+                .scrollIndicators(.visible)
+                .onAppear {
+                    proxy.scrollTo(focusedDay, anchor: .center)
+                }
+                .onChange(of: focusedDay) { _, newDay in
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        proxy.scrollTo(newDay, anchor: .center)
+                    }
+                }
+            }
         }
-        if let newest = clips.first, fm.fileExists(atPath: newest.url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([newest.url])
-        } else {
-            NSWorkspace.shared.activateFileViewerSelecting([dir])
+        .frame(height: 68)
+        .background(Color.white.opacity(0.012), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    private func eventsForDay(_ day: Date) -> [DetectionEvent] {
+        events.filter { calendar.isDate($0.startedAt, inSameDayAs: day) }
+    }
+}
+
+private struct TimelineDayColumn: View {
+    let day: Date
+    let dayWidth: CGFloat
+    let events: [DetectionEvent]
+    let onOpenEvent: (DetectionEvent) -> Void
+
+    private var calendar: Calendar { Calendar.current }
+
+    var body: some View {
+        let start = day
+        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+        let span = max(end.timeIntervalSince(start), 1)
+
+        ZStack(alignment: .topLeading) {
+            // Day separator
+            Rectangle()
+                .fill(Theme.line)
+                .frame(width: 1, height: 46)
+
+            // Six-hour grid lines and labels
+            ForEach([6, 12, 18], id: \.self) { hour in
+                let x = CGFloat(hour) / 24 * dayWidth
+                Rectangle()
+                    .fill(Color.white.opacity(0.045))
+                    .frame(width: 1, height: 46)
+                    .offset(x: x)
+                Text(String(format: "%02d:00", hour))
+                    .font(.system(size: 8.5, design: .monospaced))
+                    .foregroundStyle(Theme.text3.opacity(0.8))
+                    .offset(x: x + 4, y: 31)
+            }
+
+            // Day label below the track
+            Text(dayLabel)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(calendar.isDateInToday(day) ? Theme.text : Theme.text2)
+                .offset(x: 8, y: 51)
+
+            // Event segments, colored by object class
+            ForEach(events) { event in
+                let rawStart = max(event.startedAt, start)
+                let rawEnd = min(event.startedAt.addingTimeInterval(max(event.duration, 1)), end)
+                let x = rawStart.timeIntervalSince(start) / span * dayWidth
+                let width = max(4, rawEnd.timeIntervalSince(rawStart) / span * dayWidth)
+                Button {
+                    onOpenEvent(event)
+                } label: {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(event.objectClass.timelineColor)
+                        .frame(width: width, height: 18)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3)
+                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("\(event.title) · \(String(format: "%.2f", event.confidence))")
+                .offset(x: min(x, max(0, dayWidth - width)), y: 10)
+            }
+
+            // Playhead for today
+            if calendar.isDateInToday(day) {
+                let nowX = min(max(Date().timeIntervalSince(start) / span, 0), 1) * dayWidth
+                Rectangle()
+                    .fill(Color.white.opacity(0.75))
+                    .frame(width: 1.5, height: 46)
+                    .offset(x: nowX)
+            }
         }
+    }
+
+    private var dayLabel: String {
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "EEE d MMM"
+        return formatter.string(from: day)
     }
 }
 
@@ -333,7 +416,7 @@ private struct TimelineDayHeader: View {
             Text(section.title)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Theme.text)
-            Text("\(section.eventsCount) event\(section.eventsCount == 1 ? "" : "s") · \(section.clipsCount) clip\(section.clipsCount == 1 ? "" : "s")")
+            Text("\(section.eventsCount) event\(section.eventsCount == 1 ? "" : "s")")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.text3)
             Spacer(minLength: 0)
@@ -350,7 +433,7 @@ private struct TimelineDayHeader: View {
 
 private struct TimelineNodeRow: View {
     @Environment(AppModel.self) private var model
-    let node: CameraTimelineNode
+    let node: TimelineEventNode
     let onOpenEvent: (DetectionEvent) -> Void
     let onPlay: (CameraRecording) -> Void
     let onDelete: (CameraRecording) -> Void
@@ -359,10 +442,10 @@ private struct TimelineNodeRow: View {
         HStack(alignment: .top, spacing: 0) {
             // Time gutter
             VStack(alignment: .trailing, spacing: 1) {
-                Text(timeText)
+                Text(model.clockText(for: node.event.startedAt))
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundStyle(Theme.text2)
-                Text(gutterCaption)
+                Text(model.durationText(for: node.event))
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(Theme.text3)
                     .lineLimit(1)
@@ -372,69 +455,23 @@ private struct TimelineNodeRow: View {
 
             // Rail dot (the connecting line is drawn behind the row)
             ZStack(alignment: .top) {
-                marker.padding(.top, 8)
+                ZStack {
+                    Circle().fill(Theme.card).frame(width: 16, height: 16)
+                    Circle().fill(node.event.objectClass.timelineColor).frame(width: 9, height: 9)
+                }
+                .padding(.top, 8)
             }
             .frame(width: 26)
 
-            content
-                .padding(.leading, 2)
-                .padding(.bottom, 10)
-        }
-        .background(alignment: .topLeading) {
-            Rectangle()
-                .fill(Theme.line)
-                .frame(width: 1)
-                .padding(.leading, 74)
-        }
-    }
-
-    private var timeText: String {
-        switch node {
-        case .event(let eventNode):
-            model.clockText(for: eventNode.event.startedAt)
-        case .recording(let clip):
-            RecordingTime.clock(for: clip.startedAt)
-        }
-    }
-
-    private var gutterCaption: String {
-        switch node {
-        case .event(let eventNode):
-            model.durationText(for: eventNode.event)
-        case .recording(let clip):
-            clip.sizeText
-        }
-    }
-
-    @ViewBuilder
-    private var marker: some View {
-        switch node {
-        case .event(let eventNode):
-            ZStack {
-                Circle().fill(Theme.card).frame(width: 16, height: 16)
-                Circle().fill(eventNode.event.objectClass.timelineColor).frame(width: 9, height: 9)
-            }
-        case .recording:
-            ZStack {
-                Circle().fill(Theme.card).frame(width: 16, height: 16)
-                RoundedRectangle(cornerRadius: 2.5).fill(Theme.red).frame(width: 8, height: 8)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        switch node {
-        case .event(let eventNode):
             VStack(alignment: .leading, spacing: 5) {
                 TimelineEventCard(
-                    event: eventNode.event,
-                    clipCount: eventNode.recordings.count,
-                    onOpen: { onOpenEvent(eventNode.event) }
+                    event: node.event,
+                    clipCount: node.recordings.count,
+                    onOpen: { onOpenEvent(node.event) }
                 )
-                if !eventNode.recordings.isEmpty {
+                if !node.recordings.isEmpty {
                     VStack(spacing: 3) {
-                        ForEach(eventNode.recordings) { clip in
+                        ForEach(node.recordings) { clip in
                             TimelineClipRow(
                                 recording: clip,
                                 onPlay: { onPlay(clip) },
@@ -445,12 +482,14 @@ private struct TimelineNodeRow: View {
                     .padding(.leading, 8)
                 }
             }
-        case .recording(let clip):
-            TimelineClipRow(
-                recording: clip,
-                onPlay: { onPlay(clip) },
-                onDelete: { onDelete(clip) }
-            )
+            .padding(.leading, 2)
+            .padding(.bottom, 10)
+        }
+        .background(alignment: .topLeading) {
+            Rectangle()
+                .fill(Theme.line)
+                .frame(width: 1)
+                .padding(.leading, 74)
         }
     }
 }
@@ -748,12 +787,6 @@ struct CameraEventModal: View {
                 DetCell(title: "Duration", value: model.durationText(for: event))
             }
 
-            if !linkedRecordings.isEmpty {
-                Text("\(linkedRecordings.count) recording\(linkedRecordings.count == 1 ? "" : "s") cover this event")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.text3)
-            }
-
             Spacer(minLength: 0)
 
             Button {
@@ -891,8 +924,4 @@ enum RecordingTime {
         guard symbols.indices.contains(index) else { return "" }
         return symbols[index]
     }
-}
-
-private func formatBytes(_ bytes: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
