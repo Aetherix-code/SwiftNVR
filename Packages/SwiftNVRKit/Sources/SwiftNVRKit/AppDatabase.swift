@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -79,7 +79,8 @@ public final class AppDatabase: @unchecked Sendable {
                         detectionFPSOverride INTEGER,
                         rtspURL TEXT NOT NULL,
                         detectionURL TEXT,
-                        recordingMode TEXT NOT NULL DEFAULT 'off'
+                        recordingMode TEXT NOT NULL DEFAULT 'off',
+                        sendToInbox INTEGER NOT NULL DEFAULT 0
                     );
                     CREATE TABLE event (
                         id TEXT PRIMARY KEY,
@@ -95,7 +96,8 @@ public final class AppDatabase: @unchecked Sendable {
                         reviewed INTEGER NOT NULL,
                         summary TEXT NOT NULL,
                         snapshotPath TEXT,
-                        tags TEXT NOT NULL DEFAULT '[]'
+                        tags TEXT NOT NULL DEFAULT '[]',
+                        inInbox INTEGER NOT NULL DEFAULT 1
                     );
                     CREATE TABLE app_settings (
                         id INTEGER PRIMARY KEY,
@@ -241,6 +243,25 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v8") {
+                try connection.transaction {
+                    // Inbox opt-in: cameras default to not sending new events to the Inbox;
+                    // existing stored events keep their current Inbox presence.
+                    let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                    if !cameraColumns.contains("sendToInbox") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN sendToInbox INTEGER NOT NULL DEFAULT 0")
+                    }
+                    let eventColumns = try connection.query("PRAGMA table_info(event)") { $0.string(1) }
+                    if !eventColumns.contains("inInbox") {
+                        try connection.execute("ALTER TABLE event ADD COLUMN inInbox INTEGER NOT NULL DEFAULT 1")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v8"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -288,7 +309,7 @@ public final class AppDatabase: @unchecked Sendable {
             try connection.query("""
                 SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
                        detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
-                       detectionFPSOverride, rtspURL, detectionURL, recordingMode
+                       detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
@@ -309,7 +330,8 @@ public final class AppDatabase: @unchecked Sendable {
                     detectionFPSOverride: row.optionalInt(11),
                     rtspURL: row.string(12),
                     detectionURL: row.optionalString(13),
-                    recordingMode: RecordingMode(rawValue: row.string(14)) ?? .off
+                    recordingMode: RecordingMode(rawValue: row.string(14)) ?? .off,
+                    sendToInbox: row.bool(15)
                 )
             }
         }
@@ -319,8 +341,8 @@ public final class AppDatabase: @unchecked Sendable {
         try connection.run("""
             INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
                                detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
-                               detectionFPSOverride, rtspURL, detectionURL, recordingMode)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
@@ -328,7 +350,8 @@ public final class AppDatabase: @unchecked Sendable {
                 detectionConfidenceOverride = excluded.detectionConfidenceOverride,
                 detectionMinObjectSizeOverride = excluded.detectionMinObjectSizeOverride,
                 detectionFPSOverride = excluded.detectionFPSOverride,
-                rtspURL = excluded.rtspURL, detectionURL = excluded.detectionURL, recordingMode = excluded.recordingMode
+                rtspURL = excluded.rtspURL, detectionURL = excluded.detectionURL, recordingMode = excluded.recordingMode,
+                sendToInbox = excluded.sendToInbox
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -345,6 +368,7 @@ public final class AppDatabase: @unchecked Sendable {
                 .text(camera.rtspURL),
                 camera.detectionURL.map { .text($0) } ?? .null,
                 .text(camera.recordingMode.rawValue),
+                .int(camera.sendToInbox ? 1 : 0),
             ])
     }
 
@@ -366,7 +390,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.query("""
                 SELECT id, title, objectClass, confidence, cameraID, cameraName, boxes, startedAt, duration,
-                       zone, reviewed, summary, snapshotPath, tags
+                       zone, reviewed, summary, snapshotPath, tags, inInbox
                 FROM event ORDER BY startedAt DESC
                 """) { row in
                 let boxes: [BoundingBox] = try decode([BoundingBox].self, from: row.string(6))
@@ -385,7 +409,8 @@ public final class AppDatabase: @unchecked Sendable {
                     reviewed: row.bool(10),
                     summary: row.string(11),
                     snapshotPath: row.string(12).isEmpty ? nil : row.string(12),
-                    tags: tags
+                    tags: tags,
+                    inInbox: row.bool(14)
                 )
             }
         }
@@ -395,14 +420,14 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.run("""
                 INSERT INTO event (id, title, objectClass, confidence, cameraID, cameraName, boxes, startedAt,
-                                   duration, zone, reviewed, summary, snapshotPath, tags)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   duration, zone, reviewed, summary, snapshotPath, tags, inInbox)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title, objectClass = excluded.objectClass, confidence = excluded.confidence,
                     cameraID = excluded.cameraID, cameraName = excluded.cameraName, boxes = excluded.boxes,
                     startedAt = excluded.startedAt, duration = excluded.duration, zone = excluded.zone,
                     reviewed = excluded.reviewed, summary = excluded.summary, snapshotPath = excluded.snapshotPath,
-                    tags = excluded.tags
+                    tags = excluded.tags, inInbox = excluded.inInbox
                 """, [
                     .text(event.id),
                     .text(event.title),
@@ -418,6 +443,7 @@ public final class AppDatabase: @unchecked Sendable {
                     .text(event.summary),
                     event.snapshotPath.map { .text($0) } ?? .null,
                     .text(try encode(event.tags)),
+                    .int(event.inInbox ? 1 : 0),
                 ])
         }
     }

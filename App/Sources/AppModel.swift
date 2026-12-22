@@ -207,8 +207,8 @@ final class AppModel {
             events = try database.fetchEvents()
             regions = try database.fetchRegions()
             settings = try database.settings()
-            if selectedEventID == nil || !events.contains(where: { $0.id == selectedEventID }) {
-                selectedEventID = events.first?.id
+            if selectedEventID == nil || !inboxEvents.contains(where: { $0.id == selectedEventID }) {
+                selectedEventID = inboxEvents.first?.id
             }
             if zonesCameraID == nil || !cameras.contains(where: { $0.id == zonesCameraID }) {
                 zonesCameraID = cameras.first?.id
@@ -281,22 +281,45 @@ final class AppModel {
 
     // MARK: - Derived state
 
+    var inboxEvents: [DetectionEvent] {
+        events.filter(\.inInbox)
+    }
+
     var unreviewedCount: Int {
-        events.filter { !$0.reviewed }.count
+        inboxEvents.filter { !$0.reviewed }.count
     }
 
     var selectedEvent: DetectionEvent? {
-        events.first { $0.id == selectedEventID } ?? events.first
+        inboxEvents.first { $0.id == selectedEventID } ?? inboxEvents.first
     }
 
     var filteredEvents: [DetectionEvent] {
+        let inbox = inboxEvents
         switch inboxFilter {
-        case "People": events.filter { $0.objectClass == .person }
-        case "Animals": events.filter { $0.objectClass == .animal }
-        case "Text": events.filter { $0.objectClass == .text }
-        case "Vehicles": events.filter { $0.objectClass == .vehicle }
-        default: events
+        case "People": return inbox.filter { $0.objectClass == .person }
+        case "Animals": return inbox.filter { $0.objectClass == .animal }
+        case "Text": return inbox.filter { $0.objectClass == .text }
+        case "Vehicles": return inbox.filter { $0.objectClass == .vehicle }
+        default: return inbox
         }
+    }
+
+    /// Marks every unreviewed event currently shown in the Inbox as reviewed.
+    func markAllInboxReviewed() {
+        let visibleIDs = Set(filteredEvents.map(\.id))
+        guard !visibleIDs.isEmpty else { return }
+        for index in events.indices where visibleIDs.contains(events[index].id) && !events[index].reviewed {
+            events[index].reviewed = true
+            try? database.saveEvent(events[index])
+        }
+    }
+
+    /// Manually sends one event to the Inbox (useful when a camera's auto-send is off).
+    func sendEventToInbox(_ eventID: String) {
+        guard let index = events.firstIndex(where: { $0.id == eventID }) else { return }
+        events[index].inInbox = true
+        try? database.saveEvent(events[index])
+        selectedEventID = eventID
     }
 
     func camera(withID id: String) -> Camera? {
@@ -429,7 +452,7 @@ final class AppModel {
         refreshRecordings()
 
         if selectedEventID == eventID {
-            selectedEventID = events.first?.id
+            selectedEventID = inboxEvents.first?.id
         }
     }
 
@@ -761,7 +784,8 @@ final class AppModel {
             reviewed: false,
             summary: summary,
             snapshotPath: snapshotPath,
-            tags: track.tags
+            tags: track.tags,
+            inInbox: camera.sendToInbox
         )
         events.insert(event, at: 0)
         openEvents[cameraID, default: [:]][track.id] = OpenEvent(eventID: eventID, startedAt: date)
@@ -823,6 +847,17 @@ final class AppModel {
 
     func beginEditingCamera(_ id: String) {
         editingCameraID = id
+    }
+
+    /// Controls whether new events from this camera are sent to the Inbox.
+    func setCameraSendToInbox(_ id: String, _ value: Bool) {
+        guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
+        cameras[index].sendToInbox = value
+        do {
+            try database.saveCamera(cameras[index])
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     /// Turns detection on or off for one camera and applies it to the running pipeline.
@@ -940,8 +975,8 @@ final class AppModel {
         if editingCameraID == id { editingCameraID = nil }
         if zonesCameraID == id { zonesCameraID = cameras.first?.id }
         if case .camera(let routeID) = route, routeID == id { route = .live }
-        if selectedEventID == nil || !events.contains(where: { $0.id == selectedEventID }) {
-            selectedEventID = events.first?.id
+        if selectedEventID == nil || !inboxEvents.contains(where: { $0.id == selectedEventID }) {
+            selectedEventID = inboxEvents.first?.id
         }
     }
 

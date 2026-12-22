@@ -53,9 +53,11 @@ cd Packages/SwiftNVRKit && swift test
   (e.g. the camera's substream) so detection runs on its own RTSP pipeline while live view and
   recording stay on the main stream. Average detection time is measured from the live pipelines.
 - **Tracking and events** — IoU tracker (confirmed after 2 matching frames), one event per
-  track with a JPEG snapshot from the camera frame, persisted to SQLite. Inbox with class
-  filters, review state and detail panel (including the event's recording clips); History with
-  date range, specific day, camera, detection class and review filters.
+  track with a JPEG snapshot from the camera frame, persisted to SQLite. Inbox is opt-in per
+  camera (**Send events to Inbox** switch, off by default) with class filters, **Mark All
+  Reviewed**, review state, Delete Event and an inline Play Video button; individual events can
+  also be sent to the Inbox from the camera event modal. History has date range, specific day,
+  camera, detection class and review filters.
 - **Zones and masks** — drawn per camera on the live frame (Settings → Zones & Masks, or the
   "Zones & Masks…" button on a camera). Enabled zones restrict which detections become events;
   enabled masks ignore detections inside them. Changes apply to the running pipeline.

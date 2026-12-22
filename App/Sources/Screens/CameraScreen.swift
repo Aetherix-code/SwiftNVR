@@ -162,6 +162,16 @@ struct CameraScreen: View {
                 tint: Theme.blue
             )
 
+            SwitchRow(
+                systemImage: "tray.and.arrow.down",
+                title: "Send events to Inbox",
+                isOn: Binding(
+                    get: { model.camera(withID: camera.id)?.sendToInbox ?? false },
+                    set: { model.setCameraSendToInbox(camera.id, $0) }
+                ),
+                tint: Theme.green
+            )
+
             Button {
                 model.openSettings(.zones, cameraID: camera.id)
             } label: {

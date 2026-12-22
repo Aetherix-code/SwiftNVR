@@ -79,6 +79,7 @@ struct AppDatabaseTests {
         camera.detectionFPSOverride = 10
         camera.detectionURL = "rtsp://user:pass@192.168.1.50/sub"
         camera.recordingMode = .events
+        camera.sendToInbox = true
         try db.saveCamera(camera)
 
         let reloaded = try #require(try db.fetchCameras().first)
@@ -93,6 +94,7 @@ struct AppDatabaseTests {
         #expect(reloaded.detectionURL == "rtsp://user:pass@192.168.1.50/sub")
         #expect(reloaded.hasSeparateDetectionStream)
         #expect(reloaded.recordingMode == .events)
+        #expect(reloaded.sendToInbox)
         #expect(reloaded.isLive)
 
         var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())
@@ -134,11 +136,13 @@ struct AppDatabaseTests {
         reviewed.reviewed = true
         reviewed.duration = 20
         reviewed.tags = ["face"]
+        reviewed.inInbox = false
         try db.saveEvent(reviewed)
         #expect(try db.fetchEvents().first?.reviewed == true)
         #expect(try db.fetchEvents().first?.duration == 20)
         #expect(try db.fetchEvents().first?.tags == ["face"])
         #expect(try db.fetchEvents().first?.hasFaceTag == true)
+        #expect(try db.fetchEvents().first?.inInbox == false)
 
         try db.deleteEvents(cameraID: "cam-1")
         #expect(try db.fetchEvents().isEmpty)

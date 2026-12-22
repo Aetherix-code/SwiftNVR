@@ -7,32 +7,50 @@ struct InboxScreen: View {
     private let filters = ["All", "People", "Animals", "Vehicles", "Text"]
 
     private var subtitle: String {
-        let today = model.eventsTodayCount
-        return "\(model.unreviewedCount) unreviewed · \(today) event\(today == 1 ? "" : "s") today"
+        let count = model.inboxEvents.count
+        return "\(model.unreviewedCount) unreviewed · \(count) event\(count == 1 ? "" : "s") in Inbox"
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScreenHeader(title: "Inbox", subtitle: subtitle) {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ForEach(filters, id: \.self) { filter in
                         ChipButton(title: filter, isOn: model.inboxFilter == filter) {
                             model.inboxFilter = filter
                         }
                     }
+                    Button {
+                        model.markAllInboxReviewed()
+                    } label: {
+                        Label("Mark All Reviewed", systemImage: "checkmark.circle")
+                    }
+                    .buttonStyle(ChromeButtonStyle())
+                    .disabled(!model.filteredEvents.contains { !$0.reviewed })
+                    .opacity(model.filteredEvents.contains { !$0.reviewed } ? 1 : 0.45)
                 }
             }
 
-            if model.events.isEmpty {
+            if model.inboxEvents.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "tray")
                         .font(.system(size: 24, weight: .regular))
                         .foregroundStyle(Theme.text3)
-                    Text("No events yet")
-                        .font(.system(size: 13, weight: .medium))
-                    Text("Detections from your cameras appear here.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.text3)
+                    if model.events.isEmpty {
+                        Text("No events yet")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Detections from your cameras appear here.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.text3)
+                    } else {
+                        Text("Nothing in Inbox")
+                            .font(.system(size: 13, weight: .medium))
+                        Text("Turn on “Send events to Inbox” on a camera, or send an event from the camera timeline.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.text3)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 360)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.bottom, 60)

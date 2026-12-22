@@ -146,6 +146,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     /// Optional lower-resolution RTSP stream used only for object detection.
     public var detectionURL: String?
     public var recordingMode: RecordingMode
+    /// When true, new detections from this camera are also sent to the Inbox.
+    public var sendToInbox: Bool
 
     public init(
         id: String,
@@ -162,7 +164,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         detectionFPSOverride: Int? = nil,
         rtspURL: String,
         detectionURL: String? = nil,
-        recordingMode: RecordingMode = .off
+        recordingMode: RecordingMode = .off,
+        sendToInbox: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -179,6 +182,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.rtspURL = rtspURL
         self.detectionURL = detectionURL
         self.recordingMode = recordingMode
+        self.sendToInbox = sendToInbox
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }
@@ -235,6 +239,8 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
     public var snapshotPath: String?
     /// Secondary attributes such as "face" on person events or a vehicle type label.
     public var tags: [String]
+    /// True when the event was sent to the Inbox (per-camera opt-in or manual).
+    public var inInbox: Bool
 
     public init(
         id: String,
@@ -250,7 +256,8 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
         reviewed: Bool = false,
         summary: String,
         snapshotPath: String? = nil,
-        tags: [String] = []
+        tags: [String] = [],
+        inInbox: Bool = true
     ) {
         self.id = id
         self.title = title
@@ -266,6 +273,7 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
         self.summary = summary
         self.snapshotPath = snapshotPath
         self.tags = tags
+        self.inInbox = inInbox
     }
 
     public var objectLabel: String { objectClass.title }

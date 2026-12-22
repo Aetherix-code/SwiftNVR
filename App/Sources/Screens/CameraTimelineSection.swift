@@ -758,15 +758,27 @@ struct CameraEventModal: View {
 
             Spacer(minLength: 0)
 
-            Button {
-                model.selectedEventID = event.id
-                model.route = .inbox
-                dismiss()
-            } label: {
-                Label("Open in Inbox", systemImage: "tray.full")
-                    .frame(maxWidth: .infinity)
+            if event.inInbox {
+                Button {
+                    model.selectedEventID = event.id
+                    model.route = .inbox
+                    dismiss()
+                } label: {
+                    Label("Open in Inbox", systemImage: "tray.full")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(ChromeButtonStyle())
+            } else {
+                Button {
+                    model.sendEventToInbox(event.id)
+                    model.route = .inbox
+                    dismiss()
+                } label: {
+                    Label("Send to Inbox", systemImage: "tray.and.arrow.down")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(ChromeButtonStyle())
             }
-            .buttonStyle(ChromeButtonStyle())
 
             Button {
                 confirmDelete = true
