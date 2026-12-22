@@ -45,7 +45,7 @@ struct CameraEditorView: View {
                                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11))
                                 Text(errorMessage).font(.system(size: 12))
                             }
-                            .foregroundStyle(Color(hex: 0xFF9A92))
+                            .foregroundStyle(Theme.red)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(10)
                             .background(Theme.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
@@ -62,7 +62,7 @@ struct CameraEditorView: View {
             }
         }
         .frame(width: 580, height: 820)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
         .onAppear(perform: load)
         .confirmationDialog(
             "Remove \(camera?.name ?? "camera")?",
@@ -256,7 +256,7 @@ struct CameraEditorView: View {
             HStack(alignment: .top, spacing: 9) {
                 ZStack {
                     Circle()
-                        .strokeBorder(selected ? Theme.blue : Color.white.opacity(0.25), lineWidth: 1.5)
+                        .strokeBorder(selected ? Theme.blue : Theme.lineStrong, lineWidth: 1.5)
                         .frame(width: 16, height: 16)
                     if selected {
                         Circle().fill(Theme.blue).frame(width: 8, height: 8)
@@ -277,7 +277,7 @@ struct CameraEditorView: View {
                 Spacer(minLength: 0)
             }
             .padding(9)
-            .background(Color.white.opacity(selected ? 0.06 : 0.025), in: RoundedRectangle(cornerRadius: 9))
+            .background(Theme.fill(selected ? 0.06 : 0.025), in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Theme.blue.opacity(0.6) : Theme.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
@@ -332,7 +332,7 @@ struct CameraEditorView: View {
                 .font(.system(size: 12.5, design: monospaced ? .monospaced : .default))
                 .padding(.horizontal, 10)
                 .frame(height: 32)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
         }
     }

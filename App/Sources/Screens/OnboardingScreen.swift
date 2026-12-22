@@ -120,7 +120,7 @@ struct OnboardingScreen: View {
                                     Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).padding(.top, 1)
                                     Text(errorMessage).font(.system(size: 12)).lineSpacing(1)
                                 }
-                                .foregroundStyle(Color(hex: 0xFF9A92))
+                                .foregroundStyle(Theme.red)
                                 .padding(10)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Theme.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
@@ -147,7 +147,7 @@ struct OnboardingScreen: View {
                     }
                     .padding(28)
                     .frame(maxWidth: 660, alignment: .leading)
-                    .background(Color(hex: 0x131822).opacity(0.78), in: RoundedRectangle(cornerRadius: 20))
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 20))
                     .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Theme.lineStrong, lineWidth: 1))
                     .padding(.top, 22)
                     .padding(.horizontal, 28)
@@ -172,7 +172,7 @@ struct OnboardingScreen: View {
                     .font(.system(size: 12.5, design: .monospaced))
                     .padding(.horizontal, 10)
                     .frame(width: 74, height: 34)
-                    .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                    .background(Theme.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
             }
         }
@@ -278,7 +278,7 @@ struct OnboardingScreen: View {
                                 }
                                 .padding(.horizontal, 9)
                                 .padding(.vertical, 6)
-                                .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
+                                .background(Theme.fill(0.03), in: RoundedRectangle(cornerRadius: 8))
                                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
                             }
                         }
@@ -289,7 +289,7 @@ struct OnboardingScreen: View {
             }
         }
         .padding(12)
-        .background(Color.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.fill(0.025), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
     }
 
@@ -328,7 +328,7 @@ struct OnboardingScreen: View {
                 .padding(.horizontal, 10)
                 .frame(height: 34)
                 .frame(maxWidth: .infinity)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -343,7 +343,7 @@ struct OnboardingScreen: View {
                 .padding(.horizontal, 10)
                 .frame(height: 34)
                 .frame(maxWidth: .infinity)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                .background(Theme.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -34,7 +34,7 @@ on-device through Apple frameworks, and state lives in a local database edited i
 | Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
 | Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## Data model (SQLite schema v9)
+## Data model (SQLite schema v10)
 
 - `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
   sortOrder, detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
@@ -47,7 +47,7 @@ on-device through Apple frameworks, and state lives in a local database edited i
 - `region` — id, cameraID, name, kind (zone | mask), points (JSON normalized polygon), enabled,
   sortOrder.
 - `app_settings` — single row: confidence, minObjectSize, detectionFPS, enabledObjects,
-  recordingRetentionDays, storageLimitGB (default 50).
+  recordingRetentionDays, storageLimitGB (default 50), appearance (system | light | dark).
 
 Migration v3 rebuilt the tables around real data only (RTSP cameras kept, sample data dropped);
 v4 adds per-camera recording mode and the retention setting; v5 adds the remaining per-camera
@@ -55,7 +55,10 @@ detection overrides (objects, minimum object size, detection rate) alongside con
 adds the optional per-camera detection stream URL; v7 adds event tags, migrates Face events to
 Person with a `face` tag and cleans legacy `.face` entries from object-class settings; v8 adds
 `camera.sendToInbox` (default off for cameras) and `event.inInbox` (existing events keep 1);
-v9 adds `app_settings.storageLimitGB` for the disk guard.
+v9 adds `app_settings.storageLimitGB` for the disk guard; v10 adds `app_settings.appearance`.
+`AppModel.applyAppearance()` sets `NSApplication.shared.appearance` (nil/aqua/darkAqua) and
+RootView mirrors it with `.preferredColorScheme`; `Theme` tokens are dynamic `NSColor`
+providers so surfaces, text and borders adapt automatically in light and dark modes.
 New events get `inInbox = camera.sendToInbox`; the Inbox and its badge only count `inInbox`
 events, and the Inbox can mark all currently filtered events reviewed at once.
 

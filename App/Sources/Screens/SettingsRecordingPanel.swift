@@ -295,8 +295,8 @@ private struct StorageLimitStepper: View {
             }
         }
         .padding(2)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.04), lineWidth: 1))
+        .background(Theme.fill(0.05), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line, lineWidth: 1))
     }
 
     private func stepButton(systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -305,7 +305,7 @@ private struct StorageLimitStepper: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(enabled ? Theme.text : Theme.text3.opacity(0.5))
                 .frame(width: 26, height: 24)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(enabled ? 0.07 : 0.02)))
+                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.fill(enabled ? 0.07 : 0.02)))
                 .contentShape(RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.plain)
@@ -334,8 +334,8 @@ private struct RetentionStepper: View {
             }
         }
         .padding(2)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.04), lineWidth: 1))
+        .background(Theme.fill(0.05), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line, lineWidth: 1))
     }
 
     private func stepButton(systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -344,7 +344,7 @@ private struct RetentionStepper: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(enabled ? Theme.text : Theme.text3.opacity(0.5))
                 .frame(width: 26, height: 24)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(enabled ? 0.07 : 0.02)))
+                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.fill(enabled ? 0.07 : 0.02)))
                 .contentShape(RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(.plain)

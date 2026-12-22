@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import Observation
@@ -14,7 +15,7 @@ enum Route: Hashable {
 }
 
 enum SettingsPanel: String, CaseIterable, Identifiable {
-    case detection, cameras, zones, recording
+    case detection, cameras, zones, recording, appearance
 
     var id: String { rawValue }
 
@@ -24,6 +25,7 @@ enum SettingsPanel: String, CaseIterable, Identifiable {
         case .cameras: "Cameras"
         case .zones: "Zones & Masks"
         case .recording: "Recording"
+        case .appearance: "Appearance"
         }
     }
 
@@ -33,6 +35,7 @@ enum SettingsPanel: String, CaseIterable, Identifiable {
         case .cameras: "video"
         case .zones: "pentagon"
         case .recording: "record.circle"
+        case .appearance: "circle.lefthalf.filled"
         }
     }
 }
@@ -142,6 +145,7 @@ final class AppModel {
         self.database = loaded
         self.errorMessage = loadError
         reload()
+        applyAppearance()
 
         // Optional deep links for development and UI tests.
         let env = ProcessInfo.processInfo.environment
@@ -479,9 +483,30 @@ final class AppModel {
 
     // MARK: - Settings
 
+    /// SwiftUI color scheme derived from the Appearance setting (nil = follow the system).
+    var preferredColorScheme: ColorScheme? {
+        switch settings.appearance {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    /// Applies the appearance to the whole app (windows, sheets and dynamic Theme colors).
+    private func applyAppearance() {
+        let appearance: NSAppearance?
+        switch settings.appearance {
+        case .system: appearance = nil
+        case .light: appearance = NSAppearance(named: .aqua)
+        case .dark: appearance = NSAppearance(named: .darkAqua)
+        }
+        NSApplication.shared.appearance = appearance
+    }
+
     func saveSettings() {
         do {
             try database.saveSettings(settings)
+            applyAppearance()
             for camera in cameras {
                 if let handle = pipelines[camera.id] {
                     handle.pipeline.settings.update(effectiveSettings(for: camera, detecting: !hasSeparateDetection(for: camera)))

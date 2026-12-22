@@ -261,10 +261,10 @@ private struct ScrollableTimelineStrip: View {
                 ScrollView(.horizontal) {
                     ZStack(alignment: .topLeading) {
                         RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.white.opacity(0.028))
+                            .fill(Theme.fill(0.028))
                             .frame(width: totalWidth, height: 46)
                         RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(Color.white.opacity(0.04), lineWidth: 1)
+                            .strokeBorder(Theme.line, lineWidth: 1)
                             .frame(width: totalWidth, height: 46)
 
                         HStack(spacing: 0) {
@@ -295,7 +295,7 @@ private struct ScrollableTimelineStrip: View {
             }
         }
         .frame(height: 68)
-        .background(Color.white.opacity(0.012), in: RoundedRectangle(cornerRadius: 10))
+        .background(Theme.fill(0.012), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
     }
 
@@ -328,7 +328,7 @@ private struct TimelineDayColumn: View {
             ForEach([6, 12, 18], id: \.self) { hour in
                 let x = CGFloat(hour) / 24 * dayWidth
                 Rectangle()
-                    .fill(Color.white.opacity(0.045))
+                    .fill(Theme.fill(0.045))
                     .frame(width: 1, height: 46)
                     .offset(x: x)
                 Text(String(format: "%02d:00", hour))
@@ -357,7 +357,7 @@ private struct TimelineDayColumn: View {
                         .frame(width: width, height: 18)
                         .overlay(
                             RoundedRectangle(cornerRadius: 3)
-                                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                                .strokeBorder(Theme.fill(0.18), lineWidth: 0.5)
                         )
                 }
                 .buttonStyle(.plain)
@@ -369,7 +369,7 @@ private struct TimelineDayColumn: View {
             if calendar.isDateInToday(day) {
                 let nowX = min(max(Date().timeIntervalSince(start) / span, 0), 1) * dayWidth
                 Rectangle()
-                    .fill(Color.white.opacity(0.28))
+                    .fill(Theme.text3.opacity(0.5))
                     .frame(width: 1, height: 46)
                     .offset(x: nowX)
             }
@@ -378,11 +378,11 @@ private struct TimelineDayColumn: View {
             if let cursorDate, calendar.isDate(cursorDate, inSameDayAs: day) {
                 let cursorX = min(max(cursorDate.timeIntervalSince(start) / span, 0), 1) * dayWidth
                 Rectangle()
-                    .fill(Color.white.opacity(0.95))
+                    .fill(Theme.text)
                     .frame(width: 1.5, height: 46)
                     .offset(x: cursorX)
                 Circle()
-                    .fill(Color.white)
+                    .fill(Theme.text)
                     .frame(width: 8, height: 8)
                     .overlay(Circle().strokeBorder(Theme.card, lineWidth: 2))
                     .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
@@ -517,7 +517,7 @@ private struct TimelineEventCard: View {
                                 .foregroundStyle(Theme.text2)
                                 .padding(.horizontal, 5)
                                 .frame(height: 16)
-                                .background(Color.white.opacity(0.07), in: Capsule())
+                                .background(Theme.fill(0.07), in: Capsule())
                                 .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
                         }
                     }
@@ -529,12 +529,12 @@ private struct TimelineEventCard: View {
                 Spacer(minLength: 8)
                 Image(systemName: hasVideo ? "play.circle.fill" : "chevron.right")
                     .font(.system(size: hasVideo ? 15 : 10, weight: .semibold))
-                    .foregroundStyle(hasVideo ? Color.white.opacity(0.85) : Theme.text3)
+                    .foregroundStyle(hasVideo ? Theme.text.opacity(0.85) : Theme.text3)
             }
             .padding(7)
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(hovering ? Color.white.opacity(0.065) : Color.white.opacity(0.028))
+                    .fill(hovering ? Theme.fill(0.065) : Theme.fill(0.028))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
@@ -593,7 +593,7 @@ struct CameraEventModal: View {
             }
         }
         .frame(width: 880, height: 560)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
         .confirmationDialog(
             "Delete this event?",
             isPresented: $confirmDelete,
@@ -661,7 +661,7 @@ struct CameraEventModal: View {
                                     .frame(height: 26)
                                     .background(
                                         RoundedRectangle(cornerRadius: 7)
-                                            .fill(isSelected ? Theme.red.opacity(0.18) : Color.white.opacity(0.05))
+                                            .fill(isSelected ? Theme.red.opacity(0.18) : Theme.fill(0.05))
                                     )
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 7)
@@ -741,7 +741,7 @@ struct CameraEventModal: View {
                             .foregroundStyle(Theme.text2)
                             .padding(.horizontal, 7)
                             .frame(height: 20)
-                            .background(Color.white.opacity(0.07), in: Capsule())
+                            .background(Theme.fill(0.07), in: Capsule())
                             .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
                     }
                 }
@@ -803,6 +803,7 @@ struct CameraEventModal: View {
 // MARK: - Player sheet
 
 struct RecordingPlayerView: View {
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let recording: CameraRecording
 
@@ -818,7 +819,7 @@ struct RecordingPlayerView: View {
             }
         }
         .frame(width: 860, height: 560)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
     }
 
     private var header: some View {

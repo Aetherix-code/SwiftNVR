@@ -92,8 +92,10 @@ cd Packages/SwiftNVRKit && swift test
 - **Camera editor** — rename, change the RTSP URL, optional detection stream URL, toggle
   detection, per-camera detection overrides, recording mode, reconnect, or remove the camera
   together with its events, snapshots, recordings and regions.
-- **Storage** — everything lives in `~/Library/Application Support/SwiftNVR/` (`swiftnvr.sqlite`,
-  `snapshots/`, `recordings/`). All configuration is done in the app.
+- **Storage & appearance** — everything lives in `~/Library/Application Support/SwiftNVR/`
+  (`swiftnvr.sqlite`, `snapshots/`, `recordings/`). Settings → Appearance switches between
+  **System**, **Light** and **Dark** UI (stored in SQLite, applied to windows and sheets). All
+  configuration is done in the app.
 
 ## Not implemented yet
 

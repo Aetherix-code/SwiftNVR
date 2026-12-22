@@ -225,7 +225,7 @@ struct EventThumbnail: View {
         } else {
             ZStack {
                 LinearGradient(
-                    colors: [event.objectClass.timelineColor.opacity(0.32), Color(hex: 0x12161E)],
+                    colors: [event.objectClass.timelineColor.opacity(0.32), Theme.card],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )

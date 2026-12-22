@@ -155,7 +155,7 @@ struct CameraTile: View {
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(
                 RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(hovering ? Color.white.opacity(0.18) : Theme.line, lineWidth: 1)
+                    .strokeBorder(hovering ? Theme.lineStrong : Theme.line, lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.28), radius: 16, y: 8)
         }

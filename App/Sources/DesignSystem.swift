@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 extension Color {
@@ -12,30 +13,57 @@ extension Color {
     }
 }
 
-/// Design tokens for the SwiftNVR macOS app (dark, video-first).
+extension Color {
+    /// A color that resolves differently in light and dark appearances.
+    init(light: UInt32, dark: UInt32, lightOpacity: Double = 1, darkOpacity: Double = 1) {
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            let alpha = isDark ? darkOpacity : lightOpacity
+            return NSColor(
+                srgbRed: CGFloat((hex >> 16) & 0xFF) / 255.0,
+                green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+                blue: CGFloat(hex & 0xFF) / 255.0,
+                alpha: CGFloat(alpha)
+            )
+        })
+    }
+}
+
+/// Design tokens for the SwiftNVR macOS app. Surfaces and text adapt to light / dark appearance.
 enum Theme {
-    static let bg = Color(hex: 0x05060A)
-    static let window = Color(hex: 0x0B0E14)
-    static let card = Color(hex: 0x141922)
-    static let card2 = Color(hex: 0x1A2130)
+    static let bg = Color(light: 0xF2F4F8, dark: 0x05060A)
+    static let window = Color(light: 0xEDF0F5, dark: 0x0B0E14)
+    static let card = Color(light: 0xFFFFFF, dark: 0x141922)
+    static let card2 = Color(light: 0xF0F3F8, dark: 0x1A2130)
 
-    static let line = Color.white.opacity(0.07)
-    static let lineStrong = Color.white.opacity(0.12)
+    static let line = Color(light: 0x000000, dark: 0xFFFFFF, lightOpacity: 0.10, darkOpacity: 0.07)
+    static let lineStrong = Color(light: 0x000000, dark: 0xFFFFFF, lightOpacity: 0.18, darkOpacity: 0.12)
 
-    static let text = Color(hex: 0xF2F5F9)
-    static let text2 = Color(hex: 0x9AA4B2)
-    static let text3 = Color(hex: 0x687384)
+    static let text = Color(light: 0x121722, dark: 0xF2F5F9)
+    static let text2 = Color(light: 0x4F5968, dark: 0x9AA4B2)
+    static let text3 = Color(light: 0x76808F, dark: 0x687384)
 
-    static let blue = Color(hex: 0x0A84FF)
-    static let blue2 = Color(hex: 0x4DA3FF)
-    static let red = Color(hex: 0xFF453A)
-    static let green = Color(hex: 0x32D74B)
-    static let amber = Color(hex: 0xFF9F0A)
-    static let lime = Color(hex: 0xB9F24C)
-    static let purple = Color(hex: 0xBF5AF2)
+    static let blue = Color(light: 0x0A6FE8, dark: 0x0A84FF)
+    static let blue2 = Color(light: 0x0A6FE8, dark: 0x4DA3FF)
+    static let red = Color(light: 0xD93025, dark: 0xFF453A)
+    static let green = Color(light: 0x1DA84A, dark: 0x32D74B)
+    static let amber = Color(light: 0xC97A00, dark: 0xFF9F0A)
+    static let lime = Color(light: 0x5A8A00, dark: 0xB9F24C)
+    static let purple = Color(light: 0x8E44CC, dark: 0xBF5AF2)
 
-    static let sidebarTop = Color(hex: 0x161B26)
-    static let sidebarBottom = Color(hex: 0x0D1119)
+    static let sidebarTop = Color(light: 0xF7F8FB, dark: 0x161B26)
+    static let sidebarBottom = Color(light: 0xECEFF5, dark: 0x0D1119)
+
+    /// Subtle overlay/fill color that stays visible on both light and dark surfaces.
+    static func fill(_ opacity: Double) -> Color {
+        Color(
+            light: 0x000000,
+            dark: 0xFFFFFF,
+            lightOpacity: min(opacity * 1.15, 0.35),
+            darkOpacity: opacity
+        )
+    }
 }
 
 // MARK: - Button style
@@ -63,7 +91,7 @@ struct ChromeButtonStyle: ButtonStyle {
         switch kind {
         case .primary: .white
         case .ghost: Theme.text2
-        case .danger: Color(hex: 0xFFB4AE)
+        case .danger: Color(light: 0xB3261E, dark: 0xFFB4AE)
         case .standard: Theme.text
         }
     }
@@ -73,7 +101,7 @@ struct ChromeButtonStyle: ButtonStyle {
         case .primary: Theme.blue
         case .ghost: .white.opacity(0.001)
         case .danger: Theme.red.opacity(0.18)
-        case .standard: .white.opacity(0.06)
+        case .standard: Theme.fill(0.06)
         }
     }
 
@@ -109,20 +137,20 @@ struct Tag: View {
     private var foreground: Color {
         switch kind {
         case .plain: Theme.text2
-        case .green: Color(hex: 0x8EE89B)
-        case .amber: Color(hex: 0xFFC266)
-        case .blue: Color(hex: 0xD6E9FF)
+        case .green: Theme.green
+        case .amber: Theme.amber
+        case .blue: Theme.blue2
         case .calm: Theme.text3
         }
     }
 
     private var background: Color {
         switch kind {
-        case .plain: .white.opacity(0.06)
+        case .plain: Theme.fill(0.06)
         case .green: Theme.green.opacity(0.14)
         case .amber: Theme.amber.opacity(0.14)
         case .blue: Theme.blue.opacity(0.2)
-        case .calm: .white.opacity(0.04)
+        case .calm: Theme.fill(0.04)
         }
     }
 
@@ -148,10 +176,10 @@ struct ChipButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(isOn ? Color(hex: 0xD6E9FF) : Theme.text2)
+                .foregroundStyle(isOn ? Theme.blue2 : Theme.text2)
                 .padding(.horizontal, 11)
                 .frame(height: 28)
-                .background(isOn ? Theme.blue.opacity(0.2) : Color.white.opacity(0.05), in: Capsule())
+                .background(isOn ? Theme.blue.opacity(0.2) : Theme.fill(0.05), in: Capsule())
                 .overlay(Capsule().strokeBorder(isOn ? Theme.blue.opacity(0.5) : Theme.line, lineWidth: 1))
         }
         .buttonStyle(.plain)
@@ -175,14 +203,14 @@ struct SegmentedPicker: View {
                         .foregroundStyle(selection == index ? Theme.text : Theme.text2)
                         .padding(.horizontal, 9)
                         .frame(height: 24)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(selection == index ? Color.white.opacity(0.13) : .clear))
+                        .background(RoundedRectangle(cornerRadius: 7).fill(selection == index ? Theme.fill(0.13) : .clear))
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(2)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.04), lineWidth: 1))
+        .background(Theme.fill(0.05), in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line, lineWidth: 1))
     }
 }
 
@@ -197,7 +225,7 @@ struct ToggleSwitch: View {
             withAnimation(.easeOut(duration: 0.15)) { isOn.toggle() }
         } label: {
             ZStack(alignment: .leading) {
-                Capsule().fill(isOn ? tint : Color.white.opacity(0.14)).frame(width: 32, height: 19)
+                Capsule().fill(isOn ? tint : Theme.fill(0.18)).frame(width: 32, height: 19)
                 Circle()
                     .fill(.white)
                     .frame(width: 15, height: 15)
@@ -235,7 +263,7 @@ struct ProgressBar: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
+                Capsule().fill(Theme.fill(0.08))
                 Capsule().fill(tint).frame(width: max(0, geo.size.width * min(max(fraction, 0), 1)))
             }
         }

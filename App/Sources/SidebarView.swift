@@ -143,7 +143,7 @@ struct SidebarView: View {
             }
         }
         .padding(10)
-        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+        .background(Theme.fill(0.035), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
     }
 }
@@ -171,17 +171,17 @@ struct SidebarNavButton: View {
                 if let badge {
                     Text(badge)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color(hex: 0xCFE4FF))
+                        .foregroundStyle(.white)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
-                        .background(Theme.blue.opacity(0.32), in: Capsule())
+                        .background(Theme.blue.opacity(0.85), in: Capsule())
                 }
             }
             .padding(.horizontal, 9)
             .frame(height: 32)
             .background(
                 RoundedRectangle(cornerRadius: 8).fill(
-                    isActive ? Color.white.opacity(0.085) : (hovering ? Color.white.opacity(0.05) : Color.clear)
+                    isActive ? Theme.fill(0.085) : (hovering ? Theme.fill(0.05) : Color.clear)
                 )
             )
             .contentShape(Rectangle())
@@ -221,7 +221,7 @@ struct SidebarCameraRow: View {
             .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: 8).fill(
-                    isActive ? Color.white.opacity(0.085) : (hovering ? Color.white.opacity(0.05) : Color.clear)
+                    isActive ? Theme.fill(0.085) : (hovering ? Theme.fill(0.05) : Color.clear)
                 )
             )
             .contentShape(Rectangle())

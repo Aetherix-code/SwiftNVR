@@ -421,7 +421,7 @@ struct HistoryEventRow: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .contentShape(Rectangle())
-            .background(hovering ? Color.white.opacity(0.035) : Color.clear)
+            .background(hovering ? Theme.fill(0.035) : Color.clear)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

@@ -116,8 +116,8 @@ struct TimelineTrackView: View {
         GeometryReader { geo in
             let width = geo.size.width
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.028))
-                RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.04), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 8).fill(Theme.fill(0.028))
+                RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1)
 
                 let hasRecordings = !data.recordingSegments.isEmpty
                 ForEach(data.segments) { segment in
@@ -139,14 +139,14 @@ struct TimelineTrackView: View {
 
                 if showsPlayhead, let playhead = data.playhead {
                     ZStack(alignment: .topLeading) {
-                        Rectangle().fill(.white.opacity(0.85)).frame(width: 1.5, height: geo.size.height - 2)
+                        Rectangle().fill(Theme.text.opacity(0.85)).frame(width: 1.5, height: geo.size.height - 2)
                         if let label = data.playheadLabel {
                             Text(label)
                                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(Color(hex: 0x080A0E))
+                                .foregroundStyle(Theme.card)
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
-                                .background(.white, in: RoundedRectangle(cornerRadius: 4))
+                                .background(Theme.text, in: RoundedRectangle(cornerRadius: 4))
                                 .offset(x: 5, y: 5)
                                 .fixedSize()
                         }

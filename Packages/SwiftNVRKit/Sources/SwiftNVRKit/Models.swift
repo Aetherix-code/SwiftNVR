@@ -42,6 +42,18 @@ public enum RegionKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public enum AppAppearance: String, Codable, Sendable, CaseIterable {
+    case system, light, dark
+
+    public var title: String {
+        switch self {
+        case .system: "System"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
+}
+
 public enum RecordingMode: String, Codable, Sendable, CaseIterable {
     case off, continuous, events
 
@@ -348,6 +360,8 @@ public struct AppSettings: Codable, Sendable, Hashable {
     public var recordingRetentionDays: Int = 30
     /// Maximum disk space SwiftNVR may use (recordings, snapshots and database) in gigabytes.
     public var storageLimitGB: Int = 50
+    /// Light / dark / follow the system appearance.
+    public var appearance: AppAppearance = .system
 
     public init() {}
 

@@ -202,7 +202,7 @@ struct EventDetailPanel: View {
                                 .foregroundStyle(Theme.text2)
                                 .padding(.horizontal, 7)
                                 .frame(height: 20)
-                                .background(Color.white.opacity(0.07), in: Capsule())
+                                .background(Theme.fill(0.07), in: Capsule())
                                 .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
                         }
                     }
@@ -292,7 +292,7 @@ struct DetCell: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
+        .background(Theme.fill(0.035), in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line, lineWidth: 1))
     }
 }

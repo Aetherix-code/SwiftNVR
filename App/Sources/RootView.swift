@@ -24,7 +24,7 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.18), value: model.fullscreenCameraID)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(model.preferredColorScheme)
         .font(.system(size: 13))
         .foregroundStyle(Theme.text)
         .sheet(

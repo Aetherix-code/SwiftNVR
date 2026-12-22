@@ -33,6 +33,8 @@ struct SettingsScreen: View {
                             ZonesSettingsPanel()
                         case .recording:
                             SettingsRecordingPanel()
+                        case .appearance:
+                            AppearanceSettingsPanel()
                         }
                     }
                     .padding(.bottom, 18)
@@ -69,7 +71,7 @@ struct SettingsNavButton: View {
             .frame(height: 30)
             .background(
                 RoundedRectangle(cornerRadius: 8).fill(
-                    isActive ? Color.white.opacity(0.085) : (hovering ? Color.white.opacity(0.05) : Color.clear)
+                    isActive ? Theme.fill(0.085) : (hovering ? Theme.fill(0.05) : Color.clear)
                 )
             )
             .contentShape(Rectangle())
@@ -289,6 +291,77 @@ struct DetectionSettingsPanel: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Appearance
+
+struct AppearanceSettingsPanel: View {
+    @Environment(AppModel.self) private var model
+
+    private var current: AppAppearance { model.settings.appearance }
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 12) {
+                CardHeader(
+                    title: "Appearance",
+                    subtitle: "Choose how SwiftNVR looks. System follows your Mac's light/dark setting."
+                )
+                HStack(spacing: 10) {
+                    ForEach(AppAppearance.allCases, id: \.self) { option in
+                        appearanceOption(option)
+                    }
+                }
+            }
+        }
+    }
+
+    private func appearanceOption(_ option: AppAppearance) -> some View {
+        let selected = current == option
+        let icon: String
+        let description: String
+        switch option {
+        case .system:
+            icon = "circle.lefthalf.filled"
+            description = "Match macOS"
+        case .light:
+            icon = "sun.max.fill"
+            description = "Bright surfaces"
+        case .dark:
+            icon = "moon.fill"
+            description = "Dark video-first UI"
+        }
+        return Button {
+            model.settings.appearance = option
+            model.saveSettings()
+        } label: {
+            VStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(selected ? Theme.blue.opacity(0.18) : Theme.fill(0.04))
+                    .frame(height: 62)
+                    .overlay {
+                        Image(systemName: icon)
+                            .font(.system(size: 22, weight: .medium))
+                            .foregroundStyle(selected ? Theme.blue2 : Theme.text2)
+                    }
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? Theme.blue.opacity(0.5) : Theme.line, lineWidth: 1))
+                VStack(spacing: 1) {
+                    Text(option.title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                    Text(description)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.text3)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 12).fill(selected ? Theme.fill(0.04) : Color.clear))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected ? Theme.blue.opacity(0.6) : Theme.line, lineWidth: selected ? 1.5 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -669,7 +742,7 @@ struct ZonesSettingsPanel: View {
             .font(.system(size: 12.5, weight: .medium))
             .padding(.horizontal, 7)
             .frame(height: 26)
-            .background(Color.white.opacity(selected ? 0.08 : 0.035), in: RoundedRectangle(cornerRadius: 6))
+            .background(Theme.fill(selected ? 0.08 : 0.035), in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? color.opacity(0.7) : Theme.line, lineWidth: 1))
 
             ToggleSwitch(
