@@ -1,5 +1,4 @@
 import CoreGraphics
-import CoreImage
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -696,7 +695,6 @@ public final class CameraPipeline: @unchecked Sendable {
             AACDecoder(sampleRate: $0.clockRate, channels: $0.channels, config: $0.config)
         } : nil
         var accessUnit: [Data] = []
-        let ciContext = CIContext(options: nil)
 
         var frameIndex = 0
         // Monotonic presentation clock derived from RTP timestamps (handles 32-bit wrap-around).
@@ -790,7 +788,7 @@ public final class CameraPipeline: @unchecked Sendable {
             // Emit a preview for every decoded frame. (A wall-clock throttle close to the
             // camera's frame rate aliases and halves the displayed FPS.)
             if generatePreview,
-               let image = Self.makeCGImage(from: pixelBuffer, context: ciContext) {
+               let image = Self.makeCGImage(from: pixelBuffer) {
                 emit(
                     continuation,
                     status: statusBox.current,
@@ -819,14 +817,52 @@ public final class CameraPipeline: @unchecked Sendable {
         return intersectionArea / smallerArea > 0.25
     }
 
-    private static func makeCGImage(from pixelBuffer: CVPixelBuffer, context: CIContext) -> CGImage? {
-        let image = CIImage(cvPixelBuffer: pixelBuffer)
-        let rect = CGRect(
-            x: 0,
-            y: 0,
-            width: CVPixelBufferGetWidth(pixelBuffer),
-            height: CVPixelBufferGetHeight(pixelBuffer)
+    private static let previewColorSpace = CGColorSpaceCreateDeviceRGB()
+
+    /// Converts a BGRA CVPixelBuffer into a CGImage by copying the pixels directly.
+    /// Avoids CoreImage's CIContext, whose cache retained preview frames and grew unbounded.
+    private static func makeCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return nil }
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width > 0, height > 0, bytesPerRow >= width * 4 else { return nil }
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+
+        let tightRow = width * 4
+        let dataSize = tightRow * height
+        var data = Data(count: dataSize)
+        data.withUnsafeMutableBytes { destination in
+            guard let destinationBase = destination.baseAddress else { return }
+            if bytesPerRow == tightRow {
+                memcpy(destinationBase, base, dataSize)
+            } else {
+                for row in 0..<height {
+                    memcpy(
+                        destinationBase.advanced(by: row * tightRow),
+                        base.advanced(by: row * bytesPerRow),
+                        tightRow
+                    )
+                }
+            }
+        }
+
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: tightRow,
+            space: previewColorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
         )
-        return context.createCGImage(image, from: rect)
     }
 }
