@@ -114,7 +114,7 @@ final class AppModel {
         didSet {
             if oldValue != route {
                 refreshAudioPlayback()
-                updatePreviewStrides()
+                updatePreviewIntervals()
             }
         }
     }
@@ -145,7 +145,7 @@ final class AppModel {
         didSet {
             if oldValue != fullscreenCameraID {
                 refreshAudioPlayback()
-                updatePreviewStrides()
+                updatePreviewIntervals()
             }
         }
     }
@@ -703,7 +703,7 @@ final class AppModel {
                 self.handlePipelineUpdate(update, cameraID: camera.id)
             }
         }
-        pipeline.setPreviewStride(previewStride(for: camera.id))
+        pipeline.setPreviewInterval(previewInterval(for: camera.id))
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
 
         if separateDetection {
@@ -1541,24 +1541,25 @@ final class AppModel {
 
     // MARK: - Preview rates
 
-    /// 1 = every frame (camera page / fullscreen), 2 = Live wall tiles, 20 = sidebar thumbnails.
-    private func previewStride(for cameraID: String) -> Int {
+    /// Minimum interval between preview frames: 0 = every frame (camera page / fullscreen),
+    /// 1/3 s = ~3 fps on the Live wall, 1 s = background sidebar thumbnails.
+    private func previewInterval(for cameraID: String) -> TimeInterval {
         if let fullscreenCameraID {
-            return fullscreenCameraID == cameraID ? 1 : 20
+            return fullscreenCameraID == cameraID ? 0 : 1.0
         }
         switch route {
         case .camera(let id):
-            return id == cameraID ? 1 : 20
+            return id == cameraID ? 0 : 1.0
         case .live:
-            return 2
+            return 1.0 / 3.0
         default:
-            return 20
+            return 1.0
         }
     }
 
-    private func updatePreviewStrides() {
+    private func updatePreviewIntervals() {
         for (id, handle) in pipelines {
-            handle.pipeline.setPreviewStride(previewStride(for: id))
+            handle.pipeline.setPreviewInterval(previewInterval(for: id))
         }
     }
 

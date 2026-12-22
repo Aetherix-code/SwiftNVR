@@ -370,18 +370,18 @@ private final class ActivityFlag: @unchecked Sendable {
     }
 }
 
-/// Thread-safe preview frame stride (1 = every frame, higher = fewer preview conversions).
-private final class PreviewStrideBox: @unchecked Sendable {
+/// Thread-safe minimum interval between UI preview frames (0 = every decoded frame).
+private final class PreviewIntervalBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var value = 1
+    private var value: TimeInterval = 0
 
-    func set(_ newValue: Int) {
+    func set(_ newValue: TimeInterval) {
         lock.lock()
-        value = max(1, newValue)
+        value = max(0, newValue)
         lock.unlock()
     }
 
-    var current: Int {
+    var current: TimeInterval {
         lock.lock()
         defer { lock.unlock() }
         return value
@@ -491,7 +491,7 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Optional stream-copy recorder that receives the compressed H.264 access units.
     public let recorder: StreamRecorder?
     private let externalObjectsActive = ActivityFlag()
-    private let previewStrideBox = PreviewStrideBox()
+    private let previewIntervalBox = PreviewIntervalBox()
     /// When false the stream is decoded for live preview/recording but no Vision detection runs
     /// (used for the main stream when a separate low-resolution detection stream is configured).
     public let enableDetection: Bool
@@ -552,9 +552,9 @@ public final class CameraPipeline: @unchecked Sendable {
         }
     }
 
-    /// Controls how often UI preview images are generated (1 = every decoded frame).
-    public func setPreviewStride(_ stride: Int) {
-        previewStrideBox.set(stride)
+    /// Minimum wall-clock interval between UI preview images (0 = every decoded frame).
+    public func setPreviewInterval(_ interval: TimeInterval) {
+        previewIntervalBox.set(interval)
     }
 
     /// Used when detection runs on a separate pipeline: tells this pipeline's event-mode
@@ -722,6 +722,7 @@ public final class CameraPipeline: @unchecked Sendable {
         var accessUnit: [Data] = []
 
         var frameIndex = 0
+        var lastPreviewDate = Date.distantPast
         // Monotonic presentation clock derived from RTP timestamps (handles 32-bit wrap-around).
         var elapsedTicks: Int64 = 0
         var lastRTPTimestamp: UInt32?
@@ -823,16 +824,18 @@ public final class CameraPipeline: @unchecked Sendable {
                 wakeContinuation.yield()
             }
 
-            // Emit preview frames according to the current consumer (full rate on the camera
-            // page / fullscreen, reduced on the Live wall, ~1 fps for background thumbnails).
-            let previewStride = previewStrideBox.current
+            // Emit preview frames according to the current consumer (every frame on the camera
+            // page / fullscreen, ~3 fps on the Live wall, ~1 fps for background thumbnails).
+            let previewInterval = previewIntervalBox.current
+            let previewNow = Date()
             if generatePreview,
-               frameIndex % previewStride == 0,
+               previewInterval == 0 || previewNow.timeIntervalSince(lastPreviewDate) >= previewInterval,
                let image = Self.makeCGImage(from: pixelBuffer) {
+                lastPreviewDate = previewNow
                 emit(
                     continuation,
                     status: statusBox.current,
-                    frame: VideoFrame(image: image, timestamp: Date()),
+                    frame: VideoFrame(image: image, timestamp: previewNow),
                     active: trackerBox.active,
                     events: [],
                     index: frameIndex,
