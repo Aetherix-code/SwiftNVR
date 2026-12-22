@@ -101,9 +101,14 @@ struct CameraScreen: View {
                     if streaming {
                         FeedPill(text: camera.resolution.isEmpty ? "H.264" : "\(camera.resolution) · H.264")
                     }
+                    LiveFeedControls(
+                        cameraID: camera.id,
+                        showsFullScreen: true,
+                        onFullScreen: { model.fullscreenCameraID = camera.id }
+                    )
                 }
                 .padding(.horizontal, 10)
-                .padding(.top, 9)
+                .padding(.top, 7)
 
                 if frame == nil {
                     Spacer(minLength: 0)

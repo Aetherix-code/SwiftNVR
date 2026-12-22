@@ -94,6 +94,8 @@ public struct PipelineUpdate: Sendable {
     public let frameIndex: Int
     /// Time spent in Apple Vision for the detection run on this frame, in milliseconds.
     public let detectionLatencyMs: Double?
+    /// Decoded PCM audio for one AAC access unit, when the camera has an audio track.
+    public let audio: AudioChunk?
 
     public init(
         status: PipelineStatus,
@@ -101,7 +103,8 @@ public struct PipelineUpdate: Sendable {
         activeTracks: [TrackedDetection] = [],
         trackerEvents: [TrackerEvent] = [],
         frameIndex: Int = 0,
-        detectionLatencyMs: Double? = nil
+        detectionLatencyMs: Double? = nil,
+        audio: AudioChunk? = nil
     ) {
         self.status = status
         self.frame = frame
@@ -109,6 +112,7 @@ public struct PipelineUpdate: Sendable {
         self.trackerEvents = trackerEvents
         self.frameIndex = frameIndex
         self.detectionLatencyMs = detectionLatencyMs
+        self.audio = audio
     }
 }
 
@@ -469,7 +473,8 @@ public final class CameraPipeline: @unchecked Sendable {
         active: [TrackedDetection] = [],
         events: [TrackerEvent] = [],
         index: Int = 0,
-        latency: Double? = nil
+        latency: Double? = nil,
+        audio: AudioChunk? = nil
     ) {
         continuation.yield(PipelineUpdate(
             status: status,
@@ -477,7 +482,8 @@ public final class CameraPipeline: @unchecked Sendable {
             activeTracks: active,
             trackerEvents: events,
             frameIndex: index,
-            detectionLatencyMs: latency
+            detectionLatencyMs: latency,
+            audio: audio
         ))
     }
 
@@ -586,6 +592,17 @@ public final class CameraPipeline: @unchecked Sendable {
         }
 
         var depacketizer = H264Depacketizer()
+        var audioDepacketizer: AACDepacketizer? = info.audio.map {
+            AACDepacketizer(
+                payloadType: $0.payloadType,
+                sizeLength: $0.sizeLength,
+                indexLength: $0.indexLength,
+                indexDeltaLength: $0.indexDeltaLength
+            )
+        }
+        let audioDecoder: AACDecoder? = info.audio.flatMap {
+            AACDecoder(sampleRate: $0.clockRate, channels: $0.channels, config: $0.config)
+        }
         var accessUnit: [Data] = []
         let ciContext = CIContext(options: nil)
 
@@ -596,10 +613,24 @@ public final class CameraPipeline: @unchecked Sendable {
         var lastRTPTimestamp: UInt32?
         var seededRecorderParameterSets = false
 
-        while let packet = try await client.nextPacket() {
+        while let media = try await client.nextMediaPacket() {
             if Task.isCancelled { break }
+
+            if media.channel == 2 {
+                // AAC audio track. Decode each access unit to PCM and forward it to the app.
+                if let result = audioDepacketizer?.push(media.payload), let audioDecoder {
+                    for frame in result.frames {
+                        if let chunk = audioDecoder.decode(frame), !chunk.isEmpty {
+                            emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                        }
+                    }
+                }
+                continue
+            }
+
+            guard media.channel == 0 else { continue }
             activity.touch()
-            guard let result = depacketizer.push(packet) else { continue }
+            guard let result = depacketizer.push(media.payload) else { continue }
             accessUnit.append(contentsOf: result.nalUnits)
             guard result.endOfAccessUnit else { continue }
 

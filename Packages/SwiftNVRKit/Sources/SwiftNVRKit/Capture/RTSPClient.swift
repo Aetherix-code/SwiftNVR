@@ -10,13 +10,23 @@ import Network
 /// let info = try await client.start()
 /// while let packet = try await client.nextPacket() { ... }
 /// ```
+public struct RTSPMediaPacket: Sendable, Hashable {
+    public let channel: Int
+    public let payload: Data
+
+    public init(channel: Int, payload: Data) {
+        self.channel = channel
+        self.payload = payload
+    }
+}
+
 public final class RTSPClient: @unchecked Sendable {
     public let url: RTSPURL
 
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "app.swiftnvr.rtsp")
     private var buffer = Data()
-    private var queuedRTP: [Data] = []
+    private var queuedRTP: [RTSPMediaPacket] = []
     private var cseq = 0
     private var sessionID: String?
     private var isConnected = false
@@ -55,14 +65,27 @@ public final class RTSPClient: @unchecked Sendable {
 
         let describe = try await request("DESCRIBE", headers: ["Accept": "application/sdp"])
         guard describe.statusCode == 200 else { throw CaptureError.rtspError(method: "DESCRIBE", status: describe.statusCode) }
-        guard let info = SDPParser.parse(String(decoding: describe.body, as: UTF8.self)) else {
+        guard var info = SDPParser.parse(String(decoding: describe.body, as: UTF8.self)) else {
             throw CaptureError.unsupportedStream("The camera's SDP has no H.264 video track.")
         }
 
-        let setup = try await request("SETUP", url: setupURL(for: info), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"])
+        let setup = try await request("SETUP", url: resolveControl(info.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"])
         guard setup.statusCode == 200 else { throw CaptureError.rtspError(method: "SETUP", status: setup.statusCode) }
         if let header = setup.headers["session"] {
             sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+
+        // Optional AAC audio track on interleaved channels 2-3. If the camera rejects the
+        // audio SETUP the video still plays, just without sound.
+        if let audio = info.audio {
+            let audioSetup = try await request("SETUP", url: resolveControl(audio.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=2-3"])
+            if audioSetup.statusCode == 200 {
+                if let header = audioSetup.headers["session"], sessionID == nil {
+                    sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+                }
+            } else {
+                info.audio = nil
+            }
         }
 
         let play = try await request("PLAY", headers: ["Range": "npt=0.000-"])
@@ -70,23 +93,35 @@ public final class RTSPClient: @unchecked Sendable {
         return info
     }
 
-    private func setupURL(for info: RTSPStreamInfo) -> String {
+    private func resolveControl(_ control: String?) -> String {
         let base = url.baseURL
-        guard let control = info.control, !control.isEmpty else { return base }
+        guard let control, !control.isEmpty, control != "*" else { return base }
         if control.lowercased().hasPrefix("rtsp://") || control.lowercased().hasPrefix("rtsps://") { return control }
         return base.hasSuffix("/") ? base + control : base + "/" + control
     }
 
     // MARK: - Streaming
 
-    /// Returns the next RTP packet (interleaved channel 0), or `nil` when the connection closes.
+    /// Returns the next video RTP packet (interleaved channel 0), skipping audio packets, or
+    /// `nil` when the connection closes.
     public func nextPacket() async throws -> Data? {
+        while let packet = try await nextMediaPacket() {
+            if packet.channel == 0 { return packet.payload }
+        }
+        return nil
+    }
+
+    /// Returns the next media RTP packet from channel 0 (video) or channel 2 (audio), or `nil`
+    /// when the connection closes.
+    public func nextMediaPacket() async throws -> RTSPMediaPacket? {
         while true {
             if !queuedRTP.isEmpty {
                 return queuedRTP.removeFirst()
             }
             if let frame = parseInterleaved() {
-                if frame.channel == 0 { return frame.payload }
+                if frame.channel == 0 || frame.channel == 2 {
+                    return RTSPMediaPacket(channel: frame.channel, payload: frame.payload)
+                }
                 continue
             }
             if buffer.first == 0x24 {
@@ -301,7 +336,9 @@ public final class RTSPClient: @unchecked Sendable {
     private func readResponse() async throws -> RTSPResponse {
         while true {
             if let frame = parseInterleaved() {
-                if frame.channel == 0 { queuedRTP.append(frame.payload) }
+                if frame.channel == 0 || frame.channel == 2 {
+                    queuedRTP.append(RTSPMediaPacket(channel: frame.channel, payload: frame.payload))
+                }
                 continue
             }
             if let range = buffer.range(of: Data("\r\n\r\n".utf8)) {

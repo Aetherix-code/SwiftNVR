@@ -83,7 +83,11 @@ final class AppModel {
     var recordings: [CameraRecording] = []
     var settings = AppSettings()
 
-    var route: Route = .live
+    var route: Route = .live {
+        didSet {
+            if oldValue != route { refreshAudioPlayback() }
+        }
+    }
     var settingsPanel: SettingsPanel = .detection
     var inboxFilter: String = "All"
     var selectedEventID: String?
@@ -99,6 +103,15 @@ final class AppModel {
     var editingCameraID: String?
     /// Camera currently shown in the Zones & Masks editor.
     var zonesCameraID: String?
+    /// Camera currently shown in the full-window live view, if any.
+    var fullscreenCameraID: String? {
+        didSet {
+            if oldValue != fullscreenCameraID { refreshAudioPlayback() }
+        }
+    }
+    /// Live audio is muted per camera; volume is shared and applies immediately.
+    var mutedCameraIDs: Set<String> = []
+    var liveVolume: Double = 0.8
 
     @ObservationIgnored private var pipelines: [String: PipelineHandle] = [:]
     @ObservationIgnored private var openEvents: [String: [Int: OpenEvent]] = [:]
@@ -107,6 +120,7 @@ final class AppModel {
     @ObservationIgnored private var streamingSince: [String: Date] = [:]
     @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
     @ObservationIgnored private var snapshotRepairTask: Task<Void, Never>?
+    @ObservationIgnored private var audioPlayers: [String: LiveAudioPlayer] = [:]
 
     init() {
         var loaded: AppDatabase
@@ -153,6 +167,9 @@ final class AppModel {
             zonesCameraID = zonesCamera
             if route == .settings { settingsPanel = .zones }
         }
+        if let fullscreenID = env["SWIFTNVR_FULLSCREEN"], cameras.contains(where: { $0.id == fullscreenID }) {
+            fullscreenCameraID = fullscreenID
+        }
 
         refreshRecordings()
         enforceRetention()
@@ -166,6 +183,8 @@ final class AppModel {
     func shutdown() {
         recordingsTask?.cancel()
         snapshotRepairTask?.cancel()
+        for player in audioPlayers.values { player.reset() }
+        audioPlayers.removeAll()
         let handles = pipelines
         pipelines.removeAll()
         for handle in handles.values {
@@ -481,6 +500,7 @@ final class AppModel {
 
     func stopPipeline(for cameraID: String) {
         pipelines.removeValue(forKey: cameraID)?.task.cancel()
+        audioPlayers.removeValue(forKey: cameraID)?.reset()
         finalizeOpenEvents(for: cameraID)
         liveFrames[cameraID] = nil
         liveTracks[cameraID] = nil
@@ -496,6 +516,15 @@ final class AppModel {
     }
 
     private func handlePipelineUpdate(_ update: PipelineUpdate, cameraID: String) {
+        if let audio = update.audio, isAudioActive(for: cameraID) {
+            if audioPlayers[cameraID] == nil {
+                audioPlayers[cameraID] = LiveAudioPlayer(
+                    muted: mutedCameraIDs.contains(cameraID),
+                    volume: Float(liveVolume)
+                )
+            }
+            audioPlayers[cameraID]?.enqueue(audio)
+        }
         cameraStatus[cameraID] = update.status
         if let frame = update.frame {
             liveFrames[cameraID] = frame
@@ -867,6 +896,42 @@ final class AppModel {
                 self.refreshRecordings()
                 self.enforceRetention()
             }
+        }
+    }
+
+    // MARK: - Live audio
+
+    func isAudioMuted(for cameraID: String) -> Bool {
+        mutedCameraIDs.contains(cameraID)
+    }
+
+    func setAudioMuted(_ muted: Bool, for cameraID: String) {
+        if muted {
+            mutedCameraIDs.insert(cameraID)
+        } else {
+            mutedCameraIDs.remove(cameraID)
+        }
+        audioPlayers[cameraID]?.setMuted(muted)
+    }
+
+    func setLiveVolume(_ volume: Double) {
+        let clamped = min(max(volume, 0), 1)
+        liveVolume = clamped
+        for player in audioPlayers.values {
+            player.setVolume(Float(clamped))
+        }
+    }
+
+    /// Audio only plays for the camera currently on screen (camera page or full-screen view).
+    private func isAudioActive(for cameraID: String) -> Bool {
+        if fullscreenCameraID == cameraID { return true }
+        if case .camera(let id) = route, id == cameraID { return true }
+        return false
+    }
+
+    private func refreshAudioPlayback() {
+        for (id, player) in audioPlayers where !isAudioActive(for: id) {
+            player.reset()
         }
     }
 

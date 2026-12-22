@@ -16,12 +16,14 @@
 		582590ACB630C842DB7A6C5C /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = D987CC75D33061264A1C6FB2 /* DesignSystem.swift */; };
 		58A8BFB0756FC8F8059F2D63 /* CameraEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4EE23748B89B4623420D07F /* CameraEditorView.swift */; };
 		5D531E8B365A73D8F862C8AE /* CameraTimelineSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D691FC3DC16E83C05FD3927 /* CameraTimelineSection.swift */; };
+		67C16058D9AB962AD374FBF9 /* FullScreenCameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */; };
 		68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */; };
 		6E4CCF4655F8DA53BC7EBCA8 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC84F3E9817027E21A34CFF9 /* RootView.swift */; };
 		BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */; };
 		C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E995143A18497DC53D380C /* LiveScreen.swift */; };
 		D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */; };
 		E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */; };
+		ECAD7BEB5610D51FB8FE9074 /* LiveAudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */; };
 		F44A8ED911D1C8C0645A1E1A /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D41B944948585B227FFF0424 /* AppModel.swift */; };
 		F9D9B4190D46C11478131614 /* Timeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85E406263E31C50B4394E750 /* Timeline.swift */; };
 		FE58AC5131C5D929B4A20DF5 /* SwiftNVRApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */; };
@@ -34,8 +36,10 @@
 		2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreen.swift; sourceTree = "<group>"; };
 		3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftNVRApp.swift; sourceTree = "<group>"; };
+		5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenCameraView.swift; sourceTree = "<group>"; };
 		72680C73EEB002CD78DFEAA2 /* SwiftNVRKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SwiftNVRKit; path = Packages/SwiftNVRKit; sourceTree = SOURCE_ROOT; };
 		85E406263E31C50B4394E750 /* Timeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timeline.swift; sourceTree = "<group>"; };
+		8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveAudioPlayer.swift; sourceTree = "<group>"; };
 		A28060989C7BDA6453F7FFE1 /* SettingsRecordingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRecordingPanel.swift; sourceTree = "<group>"; };
 		AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingScreen.swift; sourceTree = "<group>"; };
 		B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSnapshot.swift; sourceTree = "<group>"; };
@@ -86,6 +90,8 @@
 				B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */,
 				D987CC75D33061264A1C6FB2 /* DesignSystem.swift */,
 				E82C2E7B8D28ADD979EF7309 /* FeedView.swift */,
+				5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */,
+				8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */,
 				DC84F3E9817027E21A34CFF9 /* RootView.swift */,
 				2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */,
 				3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */,
@@ -197,8 +203,10 @@
 				E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */,
 				582590ACB630C842DB7A6C5C /* DesignSystem.swift in Sources */,
 				200760EDA8134768A351512F /* FeedView.swift in Sources */,
+				67C16058D9AB962AD374FBF9 /* FullScreenCameraView.swift in Sources */,
 				68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */,
 				4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */,
+				ECAD7BEB5610D51FB8FE9074 /* LiveAudioPlayer.swift in Sources */,
 				C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */,
 				4E2F3547A41BB6B176072E5E /* OnboardingScreen.swift in Sources */,
 				6E4CCF4655F8DA53BC7EBCA8 /* RootView.swift in Sources */,

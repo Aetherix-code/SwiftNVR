@@ -16,7 +16,14 @@ struct RootView: View {
                     MainArea()
                 }
             }
+
+            if let cameraID = model.fullscreenCameraID, let camera = model.camera(withID: cameraID) {
+                FullScreenCameraView(camera: camera)
+                    .transition(.opacity)
+                    .zIndex(10)
+            }
         }
+        .animation(.easeInOut(duration: 0.18), value: model.fullscreenCameraID)
         .preferredColorScheme(.dark)
         .font(.system(size: 13))
         .foregroundStyle(Theme.text)

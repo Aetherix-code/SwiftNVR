@@ -35,6 +35,10 @@ cd Packages/SwiftNVRKit && swift test
   (MD5 / SHA-256, `qop=auth`, stale-nonce retry), lenient credential parsing and SDP parsing.
 - **Live view** — H.264 depacketizer (single NAL / STAP-A / FU-A), VideoToolbox decode to
   `CVPixelBuffer`, frames and detection boxes rendered on the Live wall, camera page and sidebar.
+  When the camera has an AAC audio track (RTP MPEG4-GENERIC/AAC-hbr on interleaved channels
+  2-3), SwiftNVR decodes it with AVAudioConverter and plays it through AVAudioEngine with
+  mute/volume controls; a full-screen live view (Esc or the button to exit) is available from
+  the camera page with the same sound controls.
 - **Detection** — Apple Vision built-in models: person (`DetectHumanRectanglesRequest`), animal
   (`RecognizeAnimalsRequest`), face (`DetectFaceRectanglesRequest`) and text
   (`RecognizeTextRequest`). Object classes, confidence, minimum object size and detection rate

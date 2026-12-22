@@ -648,9 +648,65 @@ struct CaptureTests {
         #expect(info.height == 360)
         #expect(info.sps == [sps])
         #expect(info.pps == [pps])
+        #expect(info.audio?.payloadType == 97)
+        #expect(info.audio?.clockRate == 16000)
+        #expect(info.audio?.control == "trackID=1")
 
         let audioOnly = "v=0\r\nm=audio 0 RTP/AVP 97\r\na=rtpmap:97 MPEG4-GENERIC/16000\r\n"
         #expect(SDPParser.parse(audioOnly) == nil)
+    }
+
+    @Test("SDP parser extracts AAC-hbr audio config, channels and control URL")
+    func sdpAudioParsing() throws {
+        let sdp = [
+            "v=0",
+            "m=video 0 RTP/AVP 96",
+            "a=rtpmap:96 H264/90000",
+            "a=control:track1",
+            "m=audio 0 RTP/AVP 97",
+            "a=rtpmap:97 MPEG4-GENERIC/16000",
+            "a=fmtp:97 streamtype=5;profile-level-id=1;mode=AAC-hbr;sizelength=13;indexlength=3;indexdeltalength=3;config=1408",
+            "a=control:track2",
+            "",
+        ].joined(separator: "\r\n")
+
+        let info = try #require(SDPParser.parse(sdp))
+        let audio = try #require(info.audio)
+        #expect(audio.control == "track2")
+        #expect(audio.payloadType == 97)
+        #expect(audio.clockRate == 16000)
+        #expect(audio.channels == 1)
+        #expect(audio.config == Data([0x14, 0x08]))
+        #expect(audio.sizeLength == 13)
+        #expect(audio.indexLength == 3)
+        #expect(audio.indexDeltaLength == 3)
+        #expect(AACDecoder(sampleRate: 16000, channels: 1, config: audio.config) != nil)
+    }
+
+    @Test("AAC depacketizer splits RFC 3640 AAC-hbr access units")
+    func aacDepacketization() throws {
+        let first = Data([0x11, 0x22, 0x33])
+        let second = Data([0x44, 0x55])
+        // AU-headers-length = 32 bits (two 16-bit AU headers: 13-bit size + 3-bit index 0).
+        var payload = Data([0x00, 0x20])
+        let size1 = UInt16(first.count) << 3
+        let size2 = UInt16(second.count) << 3
+        payload.append(UInt8(size1 >> 8)); payload.append(UInt8(size1 & 0xFF))
+        payload.append(UInt8(size2 >> 8)); payload.append(UInt8(size2 & 0xFF))
+        payload.append(first)
+        payload.append(second)
+
+        let packet = RTPTestPacketizer.packet(payload: payload, marker: true, timestamp: 48000, sequence: 1, payloadType: 97)
+        var depacketizer = AACDepacketizer(payloadType: 97)
+        let pushed = depacketizer.push(packet)
+        let result = try #require(pushed)
+        #expect(result.frames == [first, second])
+        #expect(result.timestamp == 48000)
+
+        // Wrong payload type / truncated packets are ignored.
+        var otherType = AACDepacketizer(payloadType: 96)
+        #expect(otherType.push(packet) == nil)
+        #expect(depacketizer.push(Data([0x80, 0x60, 0x00, 0x01])) == nil)
     }
 
     @Test("depacketizer reassembles STAP-A, single NAL and FU-A packets")

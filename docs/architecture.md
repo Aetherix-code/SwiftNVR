@@ -67,6 +67,13 @@ detection overrides (objects, minimum object size, detection rate) alongside con
   classes (e.g. text on a 5 MP stream) can't stall the RTSP reader. Keep-alive requests
   (`GET_PARAMETER`, 15 s) maintain the camera session; a watchdog stops the connection after
   12 s without RTP packets and the app reconnects after a drop.
+- **Live audio:** the SDP's optional AAC track (MPEG4-GENERIC / AAC-hbr, fmtp `config=` →
+  AudioSpecificConfig) is SETUP on interleaved channels 2-3. `AACDepacketizer` extracts RFC 3640
+  access units, `AACDecoder` (AVAudioConverter) decodes them to non-interleaved Float32 PCM
+  `AudioChunk`s carried in `PipelineUpdate.audio`, and `LiveAudioPlayer` (AVAudioEngine +
+  AVAudioPlayerNode) plays them. Audio is only scheduled for the camera currently on the camera
+  page or full-screen overlay; mute is per camera and volume is shared. The full-screen overlay
+  (`AppModel.fullscreenCameraID`) covers the window and exits on Esc.
 - The app rescans the recordings folder every 4 s, deletes files older than the retention
   period, and shows clips with an AVKit player. On the camera screen, the full-width Timeline
   card has a multi-day horizontal timeline strip (class-colored event segments) with a cursor

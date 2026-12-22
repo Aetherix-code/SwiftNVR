@@ -31,22 +31,48 @@ struct NVRProbe {
             print("✓ RTSP handshake succeeded — authentication accepted")
             print("  Video: payload type \(info.payloadType), clock \(info.clockRate), control \(info.control ?? "-")")
             print("  Size: \(info.width.map(String.init) ?? "?")×\(info.height.map(String.init) ?? "?") · SPS/PPS in SDP: \(info.sps.count)/\(info.pps.count)")
+            if let audio = info.audio {
+                print("  Audio: AAC payload type \(audio.payloadType), \(audio.clockRate) Hz, \(audio.channels) ch, control \(audio.control ?? "-"), config \(audio.config?.count ?? 0) byte(s)")
+            } else {
+                print("  Audio: none in SDP (or audio SETUP was rejected)")
+            }
 
             var depacketizer = H264Depacketizer()
             let decoder = H264Decoder()
             if !info.sps.isEmpty || !info.pps.isEmpty {
                 _ = try? decoder.decode(accessUnit: info.sps + info.pps)
             }
+            var audioDepacketizer = info.audio.map {
+                AACDepacketizer(payloadType: $0.payloadType, sizeLength: $0.sizeLength, indexLength: $0.indexLength, indexDeltaLength: $0.indexDeltaLength)
+            }
+            let audioDecoder = info.audio.flatMap {
+                AACDecoder(sampleRate: $0.clockRate, channels: $0.channels, config: $0.config)
+            }
 
             var packets = 0
             var accessUnits = 0
             var frames = 0
+            var audioPackets = 0
+            var audioFrames = 0
+            var pcmSamples = 0
             var currentUnit: [Data] = []
             let deadline = Date().addingTimeInterval(5)
 
-            while Date() < deadline, packets < 600, let packet = try await client.nextPacket() {
+            while Date() < deadline, packets < 600, let media = try await client.nextMediaPacket() {
+                if media.channel == 2 {
+                    audioPackets += 1
+                    if let result = audioDepacketizer?.push(media.payload), let audioDecoder {
+                        for frame in result.frames {
+                            if let chunk = audioDecoder.decode(frame) {
+                                audioFrames += 1
+                                pcmSamples += chunk.frameCount
+                            }
+                        }
+                    }
+                    continue
+                }
                 packets += 1
-                guard let result = depacketizer.push(packet) else { continue }
+                guard let result = depacketizer.push(media.payload) else { continue }
                 currentUnit += result.nalUnits
                 guard result.endOfAccessUnit else { continue }
                 accessUnits += 1
@@ -54,10 +80,13 @@ struct NVRProbe {
                     frames += decoded.count
                 }
                 currentUnit = []
-                if frames >= 3 { break }
+                if frames >= 3 && (info.audio == nil || audioFrames >= 3) { break }
             }
 
-            print("  Received \(packets) RTP packets → \(accessUnits) access units → decoded \(frames) frame(s)")
+            print("  Received \(packets) video RTP packets → \(accessUnits) access units → decoded \(frames) frame(s)")
+            if info.audio != nil {
+                print("  Received \(audioPackets) audio RTP packets → \(audioFrames) AAC frame(s) → \(pcmSamples) PCM samples")
+            }
             if let dimensions = decoder.dimensions {
                 print("  Decoded video: \(dimensions.width)×\(dimensions.height) H.264")
             }

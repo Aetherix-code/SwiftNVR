@@ -113,7 +113,40 @@ public struct RTSPURL: Sendable, Hashable {
     }
 }
 
-/// Video stream details parsed from an SDP description.
+/// AAC audio track details parsed from an SDP description.
+public struct RTSPAudioInfo: Sendable, Hashable {
+    public var control: String?
+    public var payloadType: Int
+    public var clockRate: Int
+    public var channels: Int
+    /// AudioSpecificConfig bytes from `config=` in the MPEG4-GENERIC fmtp line.
+    public var config: Data?
+    public var sizeLength: Int
+    public var indexLength: Int
+    public var indexDeltaLength: Int
+
+    public init(
+        control: String? = nil,
+        payloadType: Int,
+        clockRate: Int = 16000,
+        channels: Int = 1,
+        config: Data? = nil,
+        sizeLength: Int = 13,
+        indexLength: Int = 3,
+        indexDeltaLength: Int = 3
+    ) {
+        self.control = control
+        self.payloadType = payloadType
+        self.clockRate = clockRate
+        self.channels = channels
+        self.config = config
+        self.sizeLength = sizeLength
+        self.indexLength = indexLength
+        self.indexDeltaLength = indexDeltaLength
+    }
+}
+
+/// Video stream details parsed from an SDP description (plus the AAC audio track, if present).
 public struct RTSPStreamInfo: Sendable, Hashable {
     public var control: String?
     public var payloadType: Int
@@ -122,6 +155,7 @@ public struct RTSPStreamInfo: Sendable, Hashable {
     public var pps: [Data]
     public var width: Int?
     public var height: Int?
+    public var audio: RTSPAudioInfo?
 
     public init(
         control: String? = nil,
@@ -130,7 +164,8 @@ public struct RTSPStreamInfo: Sendable, Hashable {
         sps: [Data] = [],
         pps: [Data] = [],
         width: Int? = nil,
-        height: Int? = nil
+        height: Int? = nil,
+        audio: RTSPAudioInfo? = nil
     ) {
         self.control = control
         self.payloadType = payloadType
@@ -139,13 +174,16 @@ public struct RTSPStreamInfo: Sendable, Hashable {
         self.pps = pps
         self.width = width
         self.height = height
+        self.audio = audio
     }
 }
 
 enum SDPParser {
-    /// Finds the first H.264 video track and extracts its control URL and parameter sets.
+    /// Finds the first H.264 video track and (when present) the AAC audio track.
     static func parse(_ sdp: String) -> RTSPStreamInfo? {
-        var inVideo = false
+        enum Section { case none, video, audio }
+
+        var section: Section = .none
         var payloadType: Int?
         var clockRate = 90000
         var control: String?
@@ -154,52 +192,170 @@ enum SDPParser {
         var width: Int?
         var height: Int?
 
+        var audioPayloadType: Int?
+        var audioClockRate = 16000
+        var audioChannels: Int?
+        var audioControl: String?
+        var audioConfig: Data?
+        var audioSizeLength = 13
+        var audioIndexLength = 3
+        var audioIndexDeltaLength = 3
+
         for rawLine in sdp.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.hasPrefix("m=") {
-                inVideo = line.hasPrefix("m=video")
-                if inVideo, let last = line.split(separator: " ").last, let pt = Int(last) {
-                    payloadType = pt
+                if line.hasPrefix("m=video") {
+                    section = .video
+                    if let last = line.split(separator: " ").last, let pt = Int(last) { payloadType = pt }
+                } else if line.hasPrefix("m=audio") {
+                    section = .audio
+                    if let last = line.split(separator: " ").last, let pt = Int(last) { audioPayloadType = pt }
+                } else {
+                    section = .none
                 }
                 continue
             }
-            guard inVideo else { continue }
 
-            if line.hasPrefix("a=control:") {
-                control = String(line.dropFirst("a=control:".count))
-            } else if line.hasPrefix("a=rtpmap:") {
-                // a=rtpmap:96 H264/90000
-                let value = String(line.dropFirst("a=rtpmap:".count))
-                let parts = value.split(separator: " ")
-                guard parts.count >= 2, let pt = Int(parts[0]) else { continue }
-                let codec = parts[1].split(separator: "/")
-                guard codec.first?.uppercased().hasPrefix("H264") == true else { continue }
-                payloadType = pt
-                if codec.count >= 2, let rate = Int(codec[1]) { clockRate = rate }
-            } else if line.hasPrefix("a=fmtp:") {
-                let value = String(line.dropFirst("a=fmtp:".count))
-                let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
-                guard parts.count == 2 else { continue }
-                for rawParameter in parts[1].split(separator: ";") {
-                    let parameter = rawParameter.trimmingCharacters(in: .whitespaces)
-                    let kv = parameter.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                    guard kv.count == 2, kv[0] == "sprop-parameter-sets" else { continue }
-                    let sets = kv[1].split(separator: ",").compactMap { Data(base64Encoded: String($0)) }
-                    if let first = sets.first { sps = [first] }
-                    if sets.count > 1 { pps = Array(sets[1...]) }
+            switch section {
+            case .video:
+                if line.hasPrefix("a=control:") {
+                    control = String(line.dropFirst("a=control:".count))
+                } else if line.hasPrefix("a=rtpmap:") {
+                    // a=rtpmap:96 H264/90000
+                    let value = String(line.dropFirst("a=rtpmap:".count))
+                    let parts = value.split(separator: " ")
+                    guard parts.count >= 2, let pt = Int(parts[0]) else { continue }
+                    let codec = parts[1].split(separator: "/")
+                    guard codec.first?.uppercased().hasPrefix("H264") == true else { continue }
+                    payloadType = pt
+                    if codec.count >= 2, let rate = Int(codec[1]) { clockRate = rate }
+                } else if line.hasPrefix("a=fmtp:") {
+                    let value = String(line.dropFirst("a=fmtp:".count))
+                    let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
+                    guard parts.count == 2 else { continue }
+                    for rawParameter in parts[1].split(separator: ";") {
+                        let parameter = rawParameter.trimmingCharacters(in: .whitespaces)
+                        let kv = parameter.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                        guard kv.count == 2, kv[0] == "sprop-parameter-sets" else { continue }
+                        let sets = kv[1].split(separator: ",").compactMap { Data(base64Encoded: String($0)) }
+                        if let first = sets.first { sps = [first] }
+                        if sets.count > 1 { pps = Array(sets[1...]) }
+                    }
+                } else if line.hasPrefix("a=framesize:") {
+                    // a=framesize:96 1920-1080
+                    if let size = line.split(separator: " ").last?.split(separator: "-"), size.count == 2,
+                       let w = Int(size[0]), let h = Int(size[1]) {
+                        width = w
+                        height = h
+                    }
                 }
-            } else if line.hasPrefix("a=framesize:") {
-                // a=framesize:96 1920-1080
-                if let size = line.split(separator: " ").last?.split(separator: "-"), size.count == 2,
-                   let w = Int(size[0]), let h = Int(size[1]) {
-                    width = w
-                    height = h
+
+            case .audio:
+                if line.hasPrefix("a=control:") {
+                    audioControl = String(line.dropFirst("a=control:".count))
+                } else if line.hasPrefix("a=rtpmap:") {
+                    // a=rtpmap:97 MPEG4-GENERIC/16000[/1]
+                    let value = String(line.dropFirst("a=rtpmap:".count))
+                    let parts = value.split(separator: " ")
+                    guard parts.count >= 2, let pt = Int(parts[0]) else { continue }
+                    let codec = parts[1].split(separator: "/")
+                    guard let name = codec.first?.uppercased(),
+                          name == "MPEG4-GENERIC" || name == "AAC-HBR" else { continue }
+                    audioPayloadType = pt
+                    if codec.count >= 2, let rate = Int(codec[1]) { audioClockRate = rate }
+                    if codec.count >= 3, let ch = Int(codec[2]) { audioChannels = ch }
+                } else if line.hasPrefix("a=fmtp:") {
+                    let value = String(line.dropFirst("a=fmtp:".count))
+                    let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
+                    guard parts.count == 2 else { continue }
+                    for rawParameter in parts[1].split(separator: ";") {
+                        let parameter = rawParameter.trimmingCharacters(in: .whitespaces)
+                        let kv = parameter.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                        guard kv.count == 2 else { continue }
+                        switch kv[0].lowercased() {
+                        case "config": audioConfig = Data(hexString: kv[1])
+                        case "sizelength": audioSizeLength = Int(kv[1]) ?? audioSizeLength
+                        case "indexlength": audioIndexLength = Int(kv[1]) ?? audioIndexLength
+                        case "indexdeltalength": audioIndexDeltaLength = Int(kv[1]) ?? audioIndexDeltaLength
+                        default: break
+                        }
+                    }
                 }
+
+            case .none:
+                break
             }
         }
 
         guard let payloadType else { return nil }
-        return RTSPStreamInfo(control: control, payloadType: payloadType, clockRate: clockRate, sps: sps, pps: pps, width: width, height: height)
+
+        var audio: RTSPAudioInfo?
+        if let audioPayloadType {
+            let channels = audioChannels ?? audioConfig.flatMap(Self.channelCount(fromAudioSpecificConfig:)) ?? 1
+            audio = RTSPAudioInfo(
+                control: audioControl,
+                payloadType: audioPayloadType,
+                clockRate: audioClockRate,
+                channels: channels,
+                config: audioConfig,
+                sizeLength: audioSizeLength,
+                indexLength: audioIndexLength,
+                indexDeltaLength: audioIndexDeltaLength
+            )
+        }
+        return RTSPStreamInfo(
+            control: control,
+            payloadType: payloadType,
+            clockRate: clockRate,
+            sps: sps,
+            pps: pps,
+            width: width,
+            height: height,
+            audio: audio
+        )
+    }
+
+    /// Reads the channel configuration from an AudioSpecificConfig (ISO 14496-3).
+    static func channelCount(fromAudioSpecificConfig config: Data) -> Int? {
+        let bytes = [UInt8](config)
+        guard bytes.count >= 2 else { return nil }
+        let bits = Int(bytes[0]) << 8 | Int(bytes[1])
+        var objectType = (bits >> 11) & 0x1F
+        var channelConfig: Int
+        if objectType == 31 {
+            guard bytes.count >= 3 else { return nil }
+            let bits24 = bits << 8 | Int(bytes[2])
+            objectType = 32 + ((bits24 >> 17) & 0x1F)
+            channelConfig = (bits24 >> 11) & 0x0F
+        } else {
+            channelConfig = (bits >> 7) & 0x0F
+        }
+        switch channelConfig {
+        case 1: return 1
+        case 2: return 2
+        case 3: return 3
+        case 4: return 4
+        case 5: return 5
+        case 6: return 6
+        case 7: return 8
+        default: return nil
+        }
+    }
+}
+
+extension Data {
+    init?(hexString: String) {
+        let trimmed = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count % 2 == 0 else { return nil }
+        var data = Data(capacity: trimmed.count / 2)
+        var index = trimmed.startIndex
+        while index < trimmed.endIndex {
+            let next = trimmed.index(index, offsetBy: 2)
+            guard let byte = UInt8(trimmed[index..<next], radix: 16) else { return nil }
+            data.append(byte)
+            index = next
+        }
+        self = data
     }
 }
 
