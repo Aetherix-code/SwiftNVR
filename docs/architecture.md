@@ -62,9 +62,12 @@ detection overrides (objects, minimum object size, detection rate) alongside con
   (`GET_PARAMETER`, 15 s) maintain the camera session; a watchdog stops the connection after
   12 s without RTP packets and the app reconnects after a drop.
 - The app rescans the recordings folder every 4 s, deletes files older than the retention
-  period, and shows clips per camera with an AVKit player. On the camera screen, events and
-  clips are merged into one chronological Timeline card (grouped by day) and the Today track
-  overlays recording spans (red) on detection segments (class colors).
+  period, and shows clips per camera with an AVKit player. On the camera screen, the full-width
+  Timeline card shows a 24-hour Today track (recording spans in red over class-colored
+  detection segments) and a scrollable vertical timeline grouped by day. A clip is tied to
+  every event it overlaps (clips are 60 s long); clips with no overlapping event are standalone.
+  The same overlap rule links recordings in the Inbox event detail panel. History filters by
+  date range, specific day, camera, object class and review state.
 - `DetectionOverride` resolves each camera's detection settings (objects, confidence, minimum
   object size, rate) over the global defaults; the editor's single "custom detection settings"
   switch writes all four override columns or clears them.

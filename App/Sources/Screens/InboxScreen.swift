@@ -153,7 +153,10 @@ struct EventDetailPanel: View {
     @Environment(AppModel.self) private var model
     let event: DetectionEvent
 
+    @State private var playing: CameraRecording?
+
     var body: some View {
+        let linkedRecordings = model.recordings(forEvent: event)
         VStack(alignment: .leading, spacing: 10) {
             FeedView(image: model.snapshotImage(for: event), boxes: event.boxes)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -184,6 +187,40 @@ struct EventDetailPanel: View {
                 DetCell(title: "Duration", value: model.durationText(for: event))
             }
 
+            if !linkedRecordings.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Recordings")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(Theme.text3)
+                    ForEach(linkedRecordings) { clip in
+                        Button {
+                            playing = clip
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "play.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Color(hex: 0xFF9A92))
+                                Text("Recording \(RecordingTime.clock(for: clip.startedAt))")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                Text(clip.sizeText)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(Theme.text3)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Play recording")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
             Button {
                 model.toggleReviewed(event.id)
             } label: {
@@ -199,6 +236,9 @@ struct EventDetailPanel: View {
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
+        .sheet(item: $playing) { recording in
+            RecordingPlayerView(recording: recording)
+        }
     }
 }
 

@@ -9,22 +9,27 @@ struct CameraScreen: View {
 
     var body: some View {
         if let camera {
-            VStack(spacing: 0) {
-                header(camera)
-                HStack(alignment: .top, spacing: 14) {
-                    VStack(spacing: 12) {
+            GeometryReader { geo in
+                let heroHeight = max(220, min(geo.size.height * 0.40, 440))
+                VStack(spacing: 0) {
+                    header(camera)
+                    HStack(alignment: .top, spacing: 14) {
                         hero(camera)
-                        CameraDetectionsPanel(camera: camera)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-                    CameraRail(camera: camera)
+                            .frame(height: heroHeight)
+                        VStack(spacing: 12) {
+                            cameraCard(camera)
+                            detectionCard(camera)
+                        }
                         .frame(width: 312)
-                        .frame(maxHeight: .infinity, alignment: .top)
+                    }
+                    .padding(.horizontal, 22)
+
+                    CameraTimelinePanel(camera: camera)
+                        .padding(.horizontal, 22)
+                        .padding(.top, 12)
+                        .padding(.bottom, 18)
+                        .frame(maxHeight: .infinity)
                 }
-                .padding(.horizontal, 22)
-                .padding(.bottom, 18)
-                .frame(maxHeight: .infinity, alignment: .top)
             }
         } else {
             VStack(spacing: 10) {
@@ -130,61 +135,10 @@ struct CameraScreen: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.4), radius: 20, y: 10)
     }
-}
 
-/// Today's timeline for one camera, built from real events and recordings.
-struct CameraDetectionsPanel: View {
-    @Environment(AppModel.self) private var model
-    let camera: Camera
+    // MARK: - Rail cards
 
-    var body: some View {
-        let events = model.eventsToday(forCamera: camera.id)
-        let calendar = Calendar.current
-        let recordings = model.recordings(forCamera: camera.id).filter { calendar.isDateInToday($0.startedAt) }
-        let data = TimelineData.day(events: events, recordings: recordings)
-
-        VStack(spacing: 9) {
-            HStack(spacing: 12) {
-                Text("Today").font(.system(size: 12.5, weight: .semibold))
-                ClassLegend()
-                if !recordings.isEmpty {
-                    MiniLegend(color: Theme.red, title: "Recordings")
-                }
-                Spacer(minLength: 8)
-                Text(todaySummary(events: events.count, clips: recordings.count))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Theme.text3)
-            }
-            TimelineTrackView(data: data)
-            TimelineTicksRow(labels: ["00:00", "03:00", "06:00", "09:00", "12:00", "15:00", "18:00", "21:00", "24:00"])
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 11)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
-    }
-
-    private func todaySummary(events: Int, clips: Int) -> String {
-        let eventText = "\(events) event\(events == 1 ? "" : "s")"
-        guard clips > 0 else { return eventText }
-        return "\(eventText) · \(clips) clip\(clips == 1 ? "" : "s")"
-    }
-}
-
-// MARK: - Rail
-
-struct CameraRail: View {
-    @Environment(AppModel.self) private var model
-    let camera: Camera
-
-    var body: some View {
-        VStack(spacing: 12) {
-            cameraCard
-            CameraTimelineSection(cameraID: camera.id)
-        }
-    }
-
-    private var cameraCard: some View {
+    private func cameraCard(_ camera: Camera) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text("Camera").font(.system(size: 12, weight: .semibold))
@@ -216,6 +170,62 @@ struct CameraRail: View {
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
     }
+
+    private func detectionCard(_ camera: Camera) -> some View {
+        let resolved = camera.resolvedDetectionOverride(global: model.settings)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("Detection").font(.system(size: 12, weight: .semibold))
+                Spacer()
+                Tag(
+                    text: camera.hasCustomDetection ? "Custom" : "Global",
+                    kind: camera.hasCustomDetection ? .blue : .calm
+                )
+            }
+            .padding(.horizontal, 2)
+
+            if !camera.isDetecting {
+                Text("Detection is off for this camera.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.text3)
+                    .padding(.horizontal, 2)
+            } else {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Objects").font(.system(size: 10.5)).foregroundStyle(Theme.text3)
+                    Text(resolved.enabledObjects.isEmpty ? "None" : resolved.enabledObjects.map(\.title).joined(separator: " · "))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 2)
+
+                HStack(spacing: 0) {
+                    miniStat("Confidence", String(format: "%.2f", resolved.confidence))
+                    miniStat("Min size", String(format: "%.1f%%", resolved.minObjectSize))
+                    miniStat("Rate", "\(resolved.detectionFPS) fps")
+                }
+
+                Button {
+                    model.beginEditingCamera(camera.id)
+                } label: {
+                    Label("Edit Detection…", systemImage: "slider.horizontal.3")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(ChromeButtonStyle(small: true))
+                .padding(.top, 2)
+            }
+        }
+        .padding(11)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    private func miniStat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.system(size: 10)).foregroundStyle(Theme.text3)
+            Text(value).font(.system(size: 12, weight: .medium, design: .monospaced))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 struct SwitchRow: View {
@@ -236,40 +246,5 @@ struct SwitchRow: View {
         }
         .padding(.vertical, 5)
         .padding(.horizontal, 2)
-    }
-}
-
-struct CameraEventRow: View {
-    @Environment(AppModel.self) private var model
-    let event: DetectionEvent
-    let isActive: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                EventThumbnail(event: event)
-                    .frame(width: 58, height: 37)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(event.title)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .lineLimit(1)
-                    Text("\(model.timeText(for: event.startedAt)) · \(model.durationText(for: event)) · \(event.confidenceText)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.text3)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(6)
-            .background(RoundedRectangle(cornerRadius: 10).fill(isActive ? Color.white.opacity(0.075) : .clear))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(isActive ? Color.white.opacity(0.05) : .clear, lineWidth: 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }

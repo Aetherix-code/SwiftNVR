@@ -724,6 +724,18 @@ final class AppModel {
         recordings.filter { $0.cameraID == cameraID }
     }
 
+    /// Clips recorded while an event was happening (a clip covers its start time for 60 s).
+    func recordings(forEvent event: DetectionEvent) -> [CameraRecording] {
+        let start = event.startedAt
+        let end = start.addingTimeInterval(max(event.duration, 1))
+        return recordings.filter { clip in
+            guard clip.cameraID == event.cameraID else { return false }
+            let clipStart = clip.startedAt
+            let clipEnd = clipStart.addingTimeInterval(60)
+            return clipStart < end && clipEnd > start
+        }.sorted { $0.startedAt < $1.startedAt }
+    }
+
     /// Rescans the recordings directory.
     func refreshRecordings() {
         let base = AppPaths.recordingsDirectory()
