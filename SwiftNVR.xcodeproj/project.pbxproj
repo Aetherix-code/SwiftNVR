@@ -1,0 +1,427 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		00F79DC6027E9F347C0C26B6 /* SwiftNVRKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5BE8DAC4AF874D2A3E26786D /* SwiftNVRKit */; };
+		027C96074C5E8AED5D0F6D6C /* SceneArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39045BE203D122F82E3F8862 /* SceneArt.swift */; };
+		0B105EFE5F622C8B4507B2BA /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */; };
+		200760EDA8134768A351512F /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E82C2E7B8D28ADD979EF7309 /* FeedView.swift */; };
+		4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 194F227E25508FB258D89120 /* InboxScreen.swift */; };
+		4E2F3547A41BB6B176072E5E /* OnboardingScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */; };
+		582590ACB630C842DB7A6C5C /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = D987CC75D33061264A1C6FB2 /* DesignSystem.swift */; };
+		68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */; };
+		6E4CCF4655F8DA53BC7EBCA8 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC84F3E9817027E21A34CFF9 /* RootView.swift */; };
+		AC464D96D6B1F547655E4871 /* AskScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C271EE3FD62572AA23C0B7 /* AskScreen.swift */; };
+		BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */; };
+		C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E995143A18497DC53D380C /* LiveScreen.swift */; };
+		D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */; };
+		E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */; };
+		F44A8ED911D1C8C0645A1E1A /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D41B944948585B227FFF0424 /* AppModel.swift */; };
+		F9D9B4190D46C11478131614 /* Timeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85E406263E31C50B4394E750 /* Timeline.swift */; };
+		FE58AC5131C5D929B4A20DF5 /* SwiftNVRApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryScreen.swift; sourceTree = "<group>"; };
+		194F227E25508FB258D89120 /* InboxScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxScreen.swift; sourceTree = "<group>"; };
+		2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
+		38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraScreen.swift; sourceTree = "<group>"; };
+		39045BE203D122F82E3F8862 /* SceneArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneArt.swift; sourceTree = "<group>"; };
+		3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftNVRApp.swift; sourceTree = "<group>"; };
+		72680C73EEB002CD78DFEAA2 /* SwiftNVRKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SwiftNVRKit; path = Packages/SwiftNVRKit; sourceTree = SOURCE_ROOT; };
+		85E406263E31C50B4394E750 /* Timeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timeline.swift; sourceTree = "<group>"; };
+		A9C271EE3FD62572AA23C0B7 /* AskScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AskScreen.swift; sourceTree = "<group>"; };
+		AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingScreen.swift; sourceTree = "<group>"; };
+		B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSnapshot.swift; sourceTree = "<group>"; };
+		B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsScreen.swift; sourceTree = "<group>"; };
+		B8E995143A18497DC53D380C /* LiveScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScreen.swift; sourceTree = "<group>"; };
+		D41B944948585B227FFF0424 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		D987CC75D33061264A1C6FB2 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
+		DC84F3E9817027E21A34CFF9 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
+		E82C2E7B8D28ADD979EF7309 /* FeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
+		EAF67FB7441C3050D6A60198 /* SwiftNVR.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SwiftNVR.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		3164889569A25BF1D7B81E45 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				00F79DC6027E9F347C0C26B6 /* SwiftNVRKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		22EE3CA6C6D2820C0423C4DA /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				EAF67FB7441C3050D6A60198 /* SwiftNVR.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		2444A1FA8671F00DB7894358 = {
+			isa = PBXGroup;
+			children = (
+				F053BF2F4F7EBD4D2BEB3A77 /* App */,
+				D9EA373BDEF30B23104F9066 /* Packages */,
+				22EE3CA6C6D2820C0423C4DA /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		3CC0DEB64AC9A2588C3FDBF8 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				5FBE98E25058B16D5CF2E660 /* Screens */,
+				D41B944948585B227FFF0424 /* AppModel.swift */,
+				B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */,
+				D987CC75D33061264A1C6FB2 /* DesignSystem.swift */,
+				E82C2E7B8D28ADD979EF7309 /* FeedView.swift */,
+				DC84F3E9817027E21A34CFF9 /* RootView.swift */,
+				39045BE203D122F82E3F8862 /* SceneArt.swift */,
+				2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */,
+				3EED0466CDD0008AC8C5650B /* SwiftNVRApp.swift */,
+				85E406263E31C50B4394E750 /* Timeline.swift */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		5FBE98E25058B16D5CF2E660 /* Screens */ = {
+			isa = PBXGroup;
+			children = (
+				A9C271EE3FD62572AA23C0B7 /* AskScreen.swift */,
+				38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */,
+				1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */,
+				194F227E25508FB258D89120 /* InboxScreen.swift */,
+				B8E995143A18497DC53D380C /* LiveScreen.swift */,
+				AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */,
+				B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */,
+			);
+			path = Screens;
+			sourceTree = "<group>";
+		};
+		D9EA373BDEF30B23104F9066 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				72680C73EEB002CD78DFEAA2 /* SwiftNVRKit */,
+			);
+			path = Packages;
+			sourceTree = "<group>";
+		};
+		F053BF2F4F7EBD4D2BEB3A77 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				3CC0DEB64AC9A2588C3FDBF8 /* Sources */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		F2E17F5C56A6C1247460FBE3 /* SwiftNVR */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E6C439729BBF85D3DED52B73 /* Build configuration list for PBXNativeTarget "SwiftNVR" */;
+			buildPhases = (
+				2F030FC34B6D11167E8F8AF9 /* Sources */,
+				3164889569A25BF1D7B81E45 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = SwiftNVR;
+			packageProductDependencies = (
+				5BE8DAC4AF874D2A3E26786D /* SwiftNVRKit */,
+			);
+			productName = SwiftNVR;
+			productReference = EAF67FB7441C3050D6A60198 /* SwiftNVR.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		2F8C8B4A2D8D0B42912D2D05 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+					F2E17F5C56A6C1247460FBE3 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 08754705D4480F21282E4AE8 /* Build configuration list for PBXProject "SwiftNVR" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 2444A1FA8671F00DB7894358;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				BD5DDBB7958C827E90FBB7AE /* XCLocalSwiftPackageReference "Packages/SwiftNVRKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 22EE3CA6C6D2820C0423C4DA /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F2E17F5C56A6C1247460FBE3 /* SwiftNVR */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2F030FC34B6D11167E8F8AF9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F44A8ED911D1C8C0645A1E1A /* AppModel.swift in Sources */,
+				AC464D96D6B1F547655E4871 /* AskScreen.swift in Sources */,
+				D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */,
+				E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */,
+				582590ACB630C842DB7A6C5C /* DesignSystem.swift in Sources */,
+				200760EDA8134768A351512F /* FeedView.swift in Sources */,
+				68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */,
+				4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */,
+				C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */,
+				4E2F3547A41BB6B176072E5E /* OnboardingScreen.swift in Sources */,
+				6E4CCF4655F8DA53BC7EBCA8 /* RootView.swift in Sources */,
+				027C96074C5E8AED5D0F6D6C /* SceneArt.swift in Sources */,
+				BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */,
+				0B105EFE5F622C8B4507B2BA /* SidebarView.swift in Sources */,
+				FE58AC5131C5D929B4A20DF5 /* SwiftNVRApp.swift in Sources */,
+				F9D9B4190D46C11478131614 /* Timeline.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		23EC4B8A98CBF71F174AFC58 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		55595E36E3BF1069BC503B16 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = SwiftNVR;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 SwiftNVR";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.swiftnvr.SwiftNVR;
+				PRODUCT_NAME = SwiftNVR;
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		6E3C9F90A10481A3398AB31B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = SwiftNVR;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 SwiftNVR";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.swiftnvr.SwiftNVR;
+				PRODUCT_NAME = SwiftNVR;
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		B34E82F59173B73A7BF1C7DD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 27.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		08754705D4480F21282E4AE8 /* Build configuration list for PBXProject "SwiftNVR" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				23EC4B8A98CBF71F174AFC58 /* Debug */,
+				B34E82F59173B73A7BF1C7DD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		E6C439729BBF85D3DED52B73 /* Build configuration list for PBXNativeTarget "SwiftNVR" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				55595E36E3BF1069BC503B16 /* Debug */,
+				6E3C9F90A10481A3398AB31B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		BD5DDBB7958C827E90FBB7AE /* XCLocalSwiftPackageReference "Packages/SwiftNVRKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/SwiftNVRKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		5BE8DAC4AF874D2A3E26786D /* SwiftNVRKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftNVRKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 2F8C8B4A2D8D0B42912D2D05 /* Project object */;
+}

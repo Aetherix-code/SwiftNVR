@@ -1,0 +1,59 @@
+import SwiftUI
+import SwiftNVRKit
+
+struct RootView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            if model.route == .onboarding {
+                OnboardingScreen()
+            } else {
+                HStack(spacing: 0) {
+                    SidebarView()
+                    MainArea()
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .font(.system(size: 13))
+        .foregroundStyle(Theme.text)
+        .onAppear {
+            DebugSnapshot.runIfRequested()
+        }
+    }
+}
+
+struct MainArea: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ZStack {
+            Theme.window
+            RadialGradient(
+                colors: [Theme.blue.opacity(0.10), .clear],
+                center: UnitPoint(x: 0.9, y: -0.05),
+                startRadius: 0,
+                endRadius: 560
+            )
+            switch model.route {
+            case .live:
+                LiveScreen()
+            case .camera(let id):
+                CameraScreen(cameraID: id)
+            case .inbox:
+                InboxScreen()
+            case .history:
+                HistoryScreen()
+            case .ask:
+                AskScreen()
+            case .settings:
+                SettingsScreen()
+            case .onboarding:
+                EmptyView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
