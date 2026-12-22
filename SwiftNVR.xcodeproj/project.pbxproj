@@ -290,6 +290,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = SwiftNVR;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 SwiftNVR";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "SwiftNVR connects to your IP cameras on the local network.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -318,6 +319,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = SwiftNVR;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 SwiftNVR";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "SwiftNVR connects to your IP cameras on the local network.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

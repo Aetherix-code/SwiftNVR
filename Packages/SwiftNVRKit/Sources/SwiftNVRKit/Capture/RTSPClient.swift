@@ -147,11 +147,32 @@ public final class RTSPClient: @unchecked Sendable {
         }
     }
 
+    /// Network.framework can report a peer's graceful half-close as a POSIX error (e.g. ENODATA)
+    /// instead of a clean EOF. Treat those as the end of the stream.
+    private static let closedStreamCodes: Set<Int32> = [
+        Int32(ENODATA), Int32(ENOTCONN), Int32(ECONNRESET), Int32(ECONNABORTED),
+        Int32(EPIPE), Int32(ECANCELED), Int32(EBADF),
+    ]
+
+    private static func isClosedStreamError(_ error: Error) -> Bool {
+        if let nwError = error as? NWError, case .posix(let code) = nwError {
+            return closedStreamCodes.contains(code.rawValue)
+        }
+        if let posix = error as? POSIXError {
+            return closedStreamCodes.contains(posix.code.rawValue)
+        }
+        return false
+    }
+
     private func receiveOnce() async throws -> Data? {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
             connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
                 if let error {
-                    continuation.resume(throwing: error)
+                    if Self.isClosedStreamError(error) {
+                        continuation.resume(returning: nil)
+                    } else {
+                        continuation.resume(throwing: error)
+                    }
                 } else if let data, !data.isEmpty {
                     continuation.resume(returning: data)
                 } else if isComplete {

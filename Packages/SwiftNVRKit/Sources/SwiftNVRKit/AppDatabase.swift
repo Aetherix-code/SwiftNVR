@@ -47,8 +47,9 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v1") { return }
+            if applied.contains("v1") && applied.contains("v2") { return }
 
+            if !applied.contains("v1") {
             try connection.transaction {
                 try connection.execute("""
                     CREATE TABLE camera (
@@ -107,6 +108,17 @@ public final class AppDatabase: @unchecked Sendable {
                     [.text("v1"), .double(Date().timeIntervalSince1970)]
                 )
             }
+            }
+
+            if !applied.contains("v2") {
+                try connection.transaction {
+                    try connection.execute("ALTER TABLE camera ADD COLUMN rtspURL TEXT NOT NULL DEFAULT ''")
+                    try connection.run(
+                        "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v2"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -153,7 +165,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.query("""
                 SELECT id, name, model, host, scene, codec, resolution, isRecording, isDetecting, notify,
-                       recordMode, eventsToday, boxes, sortOrder, detectionConfidenceOverride
+                       recordMode, eventsToday, boxes, sortOrder, detectionConfidenceOverride, rtspURL
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let boxes: [BoundingBox] = try decode([BoundingBox].self, from: row.string(12))
@@ -172,7 +184,8 @@ public final class AppDatabase: @unchecked Sendable {
                     eventsToday: row.int(11),
                     boxes: boxes,
                     sortOrder: row.int(13),
-                    detectionConfidenceOverride: row.optionalDouble(14)
+                    detectionConfidenceOverride: row.optionalDouble(14),
+                    rtspURL: row.string(15)
                 )
             }
         }
@@ -181,14 +194,14 @@ public final class AppDatabase: @unchecked Sendable {
     private func insertCamera(_ camera: Camera) throws {
         try connection.run("""
             INSERT INTO camera (id, name, model, host, scene, codec, resolution, isRecording, isDetecting, notify,
-                                recordMode, eventsToday, boxes, sortOrder, detectionConfidenceOverride)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                recordMode, eventsToday, boxes, sortOrder, detectionConfidenceOverride, rtspURL)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, scene = excluded.scene,
                 codec = excluded.codec, resolution = excluded.resolution, isRecording = excluded.isRecording,
                 isDetecting = excluded.isDetecting, notify = excluded.notify, recordMode = excluded.recordMode,
                 eventsToday = excluded.eventsToday, boxes = excluded.boxes, sortOrder = excluded.sortOrder,
-                detectionConfidenceOverride = excluded.detectionConfidenceOverride
+                detectionConfidenceOverride = excluded.detectionConfidenceOverride, rtspURL = excluded.rtspURL
             """, cameraValues(camera))
     }
 
@@ -209,6 +222,7 @@ public final class AppDatabase: @unchecked Sendable {
             .text(try encode(camera.boxes)),
             .int(camera.sortOrder),
             camera.detectionConfidenceOverride.map { .double($0) } ?? .null,
+            .text(camera.rtspURL),
         ]
     }
 

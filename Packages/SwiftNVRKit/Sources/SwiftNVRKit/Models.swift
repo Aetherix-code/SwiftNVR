@@ -97,6 +97,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var boxes: [BoundingBox]
     public var sortOrder: Int
     public var detectionConfidenceOverride: Double?
+    /// RTSP URL for a live camera. Empty for the sample fixture cameras.
+    public var rtspURL: String
 
     public init(
         id: String,
@@ -113,7 +115,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         eventsToday: Int = 0,
         boxes: [BoundingBox] = [],
         sortOrder: Int = 0,
-        detectionConfidenceOverride: Double? = nil
+        detectionConfidenceOverride: Double? = nil,
+        rtspURL: String = ""
     ) {
         self.id = id
         self.name = name
@@ -130,7 +133,11 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.boxes = boxes
         self.sortOrder = sortOrder
         self.detectionConfidenceOverride = detectionConfidenceOverride
+        self.rtspURL = rtspURL
     }
+
+    /// True when this camera has an RTSP source and is driven by a live pipeline.
+    public var isLive: Bool { !rtspURL.isEmpty }
 
     /// Secondary line shown under the camera name in lists.
     public var statusLine: String {

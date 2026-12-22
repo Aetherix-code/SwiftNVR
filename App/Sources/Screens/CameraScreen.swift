@@ -50,8 +50,8 @@ struct CameraScreen: View {
                     .font(.system(size: 22, weight: .semibold))
                     .tracking(-0.4)
                 HStack(spacing: 6) {
-                    StatusDot(color: camera.isRecording ? Theme.green : Theme.text3)
-                    Text("\(recordingLine(camera)) · \(camera.resolution) main stream · ONVIF · \(camera.model)")
+                    StatusDot(color: camera.isLive ? model.statusDotColor(for: camera) : (camera.isRecording ? Theme.green : Theme.text3))
+                    Text(camera.isLive ? "\(model.statusText(for: camera)) · \(camera.model)" : "\(recordingLine(camera)) · \(camera.resolution) main stream · ONVIF · \(camera.model)")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.text2)
                         .lineLimit(1)
@@ -84,23 +84,41 @@ struct CameraScreen: View {
     }
 
     private func hero(_ camera: Camera) -> some View {
-        FeedView(scene: camera.scene, boxes: camera.boxes) {
+        let liveImage = model.liveFrame(for: camera.id)?.image
+        let boxes = model.displayBoxes(for: camera)
+        let streaming = model.cameraStatus[camera.id]?.isStreaming == true
+        let statusText = model.statusText(for: camera)
+
+        return FeedView(scene: camera.scene, boxes: boxes, liveImage: liveImage) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    if camera.isRecording {
+                    if camera.isLive {
+                        FeedPill(text: "LIVE", leadingDot: streaming)
+                    } else if camera.isRecording {
                         FeedPill(text: "LIVE", leadingDot: true)
                     }
                     FeedPill(text: "18:42:07", mono: true)
                     Spacer(minLength: 0)
-                    FeedPill(text: "\(camera.codec) · \(camera.resolution)")
-                    if let box = camera.boxes.first {
+                    FeedPill(text: camera.isLive ? "H.264" : "\(camera.codec) · \(camera.resolution)")
+                    if let box = boxes.first {
                         FeedPill(text: box.label.replacingOccurrences(of: " ", with: " · "))
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.top, 9)
 
-                Spacer(minLength: 0)
+                if camera.isLive && liveImage == nil {
+                    Spacer(minLength: 0)
+                    Text(statusText)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.text2)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                        .padding(.horizontal, 30)
+                    Spacer(minLength: 0)
+                } else {
+                    Spacer(minLength: 0)
+                }
 
                 ZStack {
                     LinearGradient(colors: [.clear, .black.opacity(0.78)], startPoint: .top, endPoint: .bottom)

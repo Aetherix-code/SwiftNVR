@@ -21,7 +21,8 @@ enum DebugSnapshot {
 
     static func runIfRequested() {
         guard let path = path else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+        let delay = Double(ProcessInfo.processInfo.environment["SWIFTNVR_SNAPSHOT_DELAY"] ?? "") ?? 1.4
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             captureWindow(to: path)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 NSApp.terminate(nil)

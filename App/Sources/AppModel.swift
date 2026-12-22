@@ -56,6 +56,14 @@ final class AppModel {
     var selectedEventID: String?
     var errorMessage: String?
 
+    // Live camera pipelines
+    var liveFrames: [String: VideoFrame] = [:]
+    var liveTracks: [String: [TrackedDetection]] = [:]
+    var cameraStatus: [String: PipelineStatus] = [:]
+
+    @ObservationIgnored private var pipelines: [String: PipelineHandle] = [:]
+    @ObservationIgnored private var openEvents: [String: [Int: OpenEvent]] = [:]
+
     init() {
         var loaded: AppDatabase
         var loadError: String?
@@ -91,6 +99,9 @@ final class AppModel {
         if let panelValue = env["SWIFTNVR_SETTINGS_PANEL"], let panel = SettingsPanel(rawValue: panelValue) {
             settingsPanel = panel
         }
+
+        // Start pipelines for cameras with an RTSP source (none for the sample fixtures).
+        startLivePipelines()
     }
 
     // MARK: - Loading
@@ -215,6 +226,10 @@ final class AppModel {
     func saveSettings() {
         do {
             try database.saveSettings(settings)
+            // Apply changes to running pipelines without restarting them.
+            for handle in pipelines.values {
+                handle.pipeline.settings.update(settings)
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -239,4 +254,217 @@ final class AppModel {
             }
         )
     }
+
+    // MARK: - Live cameras
+
+    /// Starts a pipeline for every camera that has an RTSP URL.
+    func startLivePipelines() {
+        for camera in cameras where camera.isLive {
+            startPipeline(for: camera)
+        }
+    }
+
+    private func startPipeline(for camera: Camera) {
+        stopPipeline(for: camera.id)
+        guard let url = try? RTSPURL(camera.rtspURL) else {
+            cameraStatus[camera.id] = .failed("Invalid RTSP URL")
+            return
+        }
+        let pipeline = CameraPipeline(name: camera.name, url: url, settings: settings)
+        let task = Task { [weak self] in
+            for await update in pipeline.updates() {
+                guard let self else { break }
+                self.handlePipelineUpdate(update, cameraID: camera.id)
+            }
+        }
+        pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
+    }
+
+    /// Stops a running pipeline and closes any events it still has open.
+    func stopPipeline(for cameraID: String) {
+        pipelines.removeValue(forKey: cameraID)?.task.cancel()
+        finalizeOpenEvents(for: cameraID)
+        liveFrames[cameraID] = nil
+        liveTracks[cameraID] = nil
+        cameraStatus[cameraID] = .idle
+    }
+
+    /// Adds a live RTSP camera, persists it and starts its pipeline. Throws if the URL is invalid.
+    @discardableResult
+    func addCamera(name: String, rtspURL: String) throws -> Camera {
+        let trimmedURL = rtspURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = try RTSPURL(trimmedURL)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmedName.isEmpty ? "RTSP Camera \(cameras.count + 1)" : trimmedName
+        let camera = Camera(
+            id: "cam-" + UUID().uuidString.prefix(8).lowercased(),
+            name: finalName,
+            model: "RTSP camera",
+            host: parsed.host,
+            scene: .porch,
+            codec: "H.264",
+            resolution: "Live",
+            isRecording: false,
+            isDetecting: true,
+            notify: true,
+            recordMode: .motion,
+            eventsToday: 0,
+            boxes: [],
+            sortOrder: (cameras.map(\.sortOrder).max() ?? -1) + 1,
+            rtspURL: trimmedURL
+        )
+        try database.saveCamera(camera)
+        reload()
+        startPipeline(for: camera)
+        return camera
+    }
+
+    private func handlePipelineUpdate(_ update: PipelineUpdate, cameraID: String) {
+        cameraStatus[cameraID] = update.status
+        if let frame = update.frame {
+            liveFrames[cameraID] = frame
+        }
+        liveTracks[cameraID] = update.activeTracks
+
+        for event in update.trackerEvents {
+            switch event.kind {
+            case .started:
+                createLiveEvent(from: event.track, cameraID: cameraID, at: event.timestamp)
+            case .ended:
+                finishLiveEvent(trackID: event.track.id, cameraID: cameraID, at: event.timestamp)
+            case .updated:
+                break
+            }
+        }
+
+        switch update.status {
+        case .idle, .failed:
+            finalizeOpenEvents(for: cameraID)
+            liveTracks[cameraID] = []
+        default:
+            break
+        }
+    }
+
+    private func createLiveEvent(from track: TrackedDetection, cameraID: String, at date: Date) {
+        guard let camera = camera(withID: cameraID) else { return }
+        if openEvents[cameraID]?[track.id] != nil { return }
+
+        let time = Self.timeFormatter.string(from: date)
+        let eventID = "evt-" + UUID().uuidString
+        let summary: String
+        if track.objectClass == .text, let text = track.text, !text.isEmpty {
+            summary = "Apple Vision recognized the text “\(text)” on \(camera.name)."
+        } else {
+            summary = "Apple Vision detected a \(track.objectClass.identifier) on \(camera.name)."
+        }
+        let event = DetectionEvent(
+            id: eventID,
+            title: "\(track.objectClass.title) at \(camera.name)",
+            objectClass: track.objectClass,
+            confidence: track.confidence,
+            cameraName: camera.name,
+            scene: camera.scene,
+            boxes: [track.asBoundingBox()],
+            timeLabel: time,
+            metaText: "Today \(time) · live · \(camera.name)",
+            durationLabel: "0:00",
+            zone: "Live",
+            reviewed: false,
+            summary: summary,
+            sortOrder: (events.map(\.sortOrder).min() ?? 0) - 1
+        )
+        events.insert(event, at: 0)
+        openEvents[cameraID, default: [:]][track.id] = OpenEvent(eventID: eventID, startedAt: date)
+        do {
+            try database.saveEvent(event)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func finishLiveEvent(trackID: Int, cameraID: String, at date: Date) {
+        guard let handle = openEvents[cameraID]?[trackID] else { return }
+        openEvents[cameraID]?[trackID] = nil
+        guard let index = events.firstIndex(where: { $0.id == handle.eventID }) else { return }
+        let duration = max(0, date.timeIntervalSince(handle.startedAt))
+        events[index].durationLabel = Self.durationLabel(duration)
+        do {
+            try database.saveEvent(events[index])
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func finalizeOpenEvents(for cameraID: String) {
+        guard let open = openEvents[cameraID], !open.isEmpty else { return }
+        let now = Date()
+        for (_, handle) in open {
+            guard let index = events.firstIndex(where: { $0.id == handle.eventID }) else { continue }
+            let duration = max(0, now.timeIntervalSince(handle.startedAt))
+            events[index].durationLabel = Self.durationLabel(duration)
+            try? database.saveEvent(events[index])
+        }
+        openEvents[cameraID] = [:]
+    }
+
+    // MARK: - Live display helpers
+
+    func liveFrame(for cameraID: String) -> VideoFrame? {
+        liveFrames[cameraID]
+    }
+
+    /// Boxes to draw on a camera feed: live tracked objects for RTSP cameras, fixture boxes otherwise.
+    func displayBoxes(for camera: Camera) -> [BoundingBox] {
+        guard camera.isLive else { return camera.boxes }
+        return (liveTracks[camera.id] ?? []).map { $0.asBoundingBox() }
+    }
+
+    func statusText(for camera: Camera) -> String {
+        guard camera.isLive else { return camera.statusLine }
+        switch cameraStatus[camera.id] {
+        case .streaming(let width, let height):
+            return width > 0 && height > 0 ? "Live · \(width)×\(height) · Apple Vision" : "Live · Apple Vision"
+        case .connecting:
+            return "Connecting to camera…"
+        case .failed(let message):
+            return "Offline · \(message)"
+        case .idle:
+            return "Stream ended"
+        case .none:
+            return "Starting…"
+        }
+    }
+
+    func statusDotColor(for camera: Camera) -> Color {
+        guard camera.isLive else {
+            return camera.isRecording ? Theme.red : Theme.text3
+        }
+        switch cameraStatus[camera.id] {
+        case .streaming: return Theme.green
+        case .connecting: return Theme.amber
+        default: return Theme.text3
+        }
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static func durationLabel(_ interval: TimeInterval) -> String {
+        let total = Int(interval.rounded())
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct PipelineHandle {
+    let pipeline: CameraPipeline
+    let task: Task<Void, Never>
+}
+
+private struct OpenEvent {
+    let eventID: String
+    let startedAt: Date
 }

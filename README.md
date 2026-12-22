@@ -6,10 +6,10 @@ SwiftNVR turns an Apple-silicon Mac into an always-on home recording appliance: 
 is the whole product, all AI runs on-device through Apple's own frameworks, and there are no
 configuration files.
 
-> Status: **M1 in progress** — the Apple-native core is in place. The app shell, store and screens
-> run against fixtures; the Swift RTSP → VideoToolbox capture stack and Apple Vision detection are
-> implemented and tested. Wiring a live camera pipeline, tracker and real events into the app is
-> next.
+> Status: **M1 in progress** — live RTSP cameras work end to end: Swift RTSP → VideoToolbox →
+> Apple Vision detection → tracker → live frames, boxes and persisted events in the app. The
+> sample fixture cameras remain for the screens that aren't backed by real data yet (recording,
+> playback, History timeline, Ask).
 
 ## Design
 
@@ -41,6 +41,13 @@ configuration files.
   confidence and minimum object size come from settings; results are normalized to top-left
   coordinates and ranked by confidence. Covered by tests (text OCR on rendered images and pixel
   buffers). 16 tests in 3 suites (`swift test`).
+- **Live cameras** — add an RTSP camera under **Add camera → Add manually…** (name + RTSP URL).
+  `CameraPipeline` connects, decodes, runs Vision at the configured detection rate, tracks
+  objects (IoU tracker, confirmed after 2 frames) and streams updates to `AppModel`: live frames
+  and detection boxes appear on the Live wall, Camera page and sidebar, and each confirmed track
+  becomes a `DetectionEvent` in SQLite (Inbox + camera rail). Detection settings (classes,
+  confidence, minimum size, FPS) apply to running pipelines without restarting them. Use the
+  camera's H.264 substream (640–1280 px).
 - **Screens** — Live wall, Camera (live view, 24 h timeline, event rail, live-applied toggles),
   Inbox (filters by class, review state, AI summary panel), History, Ask, Settings (Detection,
   Cameras, Recording & Storage, Zones & Masks, Access & Pairing) and the first-run onboarding
@@ -48,8 +55,21 @@ configuration files.
 - **Persisted changes** — camera Record/Detect/Notify toggles, review state, detection
   sensitivity/FPS/objects, retention, overwrite policy and Touch ID preference are written to
   SQLite immediately and survive relaunch.
-- **Placeholders** — camera feeds are drawn in SwiftUI Canvas; playback, exports, pairing and the
-  Ask answer are visual only. No camera capture yet.
+- **Still placeholders** — the six sample cameras use SwiftUI Canvas scenes; recording, playback,
+  the History timeline, exports, pairing and the Ask answer are visual only. Live events use the
+  camera's placeholder scene as their thumbnail and capped at H.264 (no H.265 yet); the
+  "Detect only on motion" switch is not enforced yet.
+
+## Testing without a camera
+
+```sh
+swift Tools/mock-camera.swift
+```
+
+This starts a local RTSP test camera (Apple-only: VideoToolbox + Network.framework) and prints an
+`rtsp://127.0.0.1:<port>/cam` URL. Add it in SwiftNVR via **Add camera → Add manually…** — the
+stream shows a test pattern with large "EXIT 42" text, so enable **Text** in Settings → Detection
+(default classes are Person and Animal) and you'll see a live box and a "Text at …" event appear.
 
 ## Development
 

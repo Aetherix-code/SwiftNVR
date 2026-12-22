@@ -5,12 +5,21 @@ import SwiftNVRKit
 struct FeedView<Overlay: View>: View {
     let scene: SceneKind
     let boxes: [BoundingBox]
+    /// When present, real decoded video is shown instead of the placeholder scene.
+    let liveImage: CGImage?
     var showBoxLabels: Bool = true
     let overlay: () -> Overlay
 
-    init(scene: SceneKind, boxes: [BoundingBox], showBoxLabels: Bool = true, @ViewBuilder overlay: @escaping () -> Overlay) {
+    init(
+        scene: SceneKind,
+        boxes: [BoundingBox],
+        liveImage: CGImage? = nil,
+        showBoxLabels: Bool = true,
+        @ViewBuilder overlay: @escaping () -> Overlay
+    ) {
         self.scene = scene
         self.boxes = boxes
+        self.liveImage = liveImage
         self.showBoxLabels = showBoxLabels
         self.overlay = overlay
     }
@@ -18,7 +27,15 @@ struct FeedView<Overlay: View>: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                SceneArt(kind: scene)
+                if let liveImage {
+                    Image(decorative: liveImage, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else {
+                    SceneArt(kind: scene)
+                }
                 RadialGradient(
                     colors: [.clear, .black.opacity(0.5)],
                     center: .center,
@@ -42,8 +59,8 @@ struct FeedView<Overlay: View>: View {
 }
 
 extension FeedView where Overlay == EmptyView {
-    init(scene: SceneKind, boxes: [BoundingBox], showBoxLabels: Bool = true) {
-        self.init(scene: scene, boxes: boxes, showBoxLabels: showBoxLabels) { EmptyView() }
+    init(scene: SceneKind, boxes: [BoundingBox], liveImage: CGImage? = nil, showBoxLabels: Bool = true) {
+        self.init(scene: scene, boxes: boxes, liveImage: liveImage, showBoxLabels: showBoxLabels) { EmptyView() }
     }
 }
 

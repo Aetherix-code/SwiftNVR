@@ -60,29 +60,51 @@ struct LiveScreen: View {
 }
 
 struct CameraTile: View {
+    @Environment(AppModel.self) private var model
     let camera: Camera
     let action: () -> Void
 
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
+        let liveImage = model.liveFrame(for: camera.id)?.image
+        let boxes = model.displayBoxes(for: camera)
+        let streaming = model.cameraStatus[camera.id]?.isStreaming == true
+
+        return Button(action: action) {
             VStack(spacing: 0) {
-                FeedView(scene: camera.scene, boxes: camera.boxes) {
+                FeedView(scene: camera.scene, boxes: boxes, liveImage: liveImage) {
                     VStack(spacing: 0) {
                         HStack(spacing: 6) {
-                            if camera.isRecording {
+                            if camera.isLive {
+                                FeedPill(text: "LIVE", leadingDot: streaming)
+                            } else if camera.isRecording {
                                 FeedPill(text: "REC", leadingDot: true)
                             }
                             FeedPill(text: camera.name)
                             Spacer(minLength: 0)
                             FeedPill(systemImage: "arrow.up.forward.app")
                         }
-                        Spacer(minLength: 0)
+                        if camera.isLive && liveImage == nil {
+                            Spacer(minLength: 0)
+                            Text(model.statusText(for: camera))
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.text2)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(3)
+                                .padding(.horizontal, 16)
+                            Spacer(minLength: 0)
+                        } else {
+                            Spacer(minLength: 0)
+                        }
                         HStack {
                             FeedTimestamp(text: "12 Dec 2026 · 18:42:07")
                             Spacer(minLength: 0)
-                            FeedPill(text: "LIVE · 0.3s", mono: true, foreground: Color(hex: 0xCFE0F6))
+                            FeedPill(
+                                text: camera.isLive ? (streaming ? "LIVE · H.264" : "RTSP") : "LIVE · 0.3s",
+                                mono: true,
+                                foreground: Color(hex: 0xCFE0F6)
+                            )
                         }
                     }
                     .padding(9)
@@ -96,13 +118,15 @@ struct CameraTile: View {
                         Text(camera.name)
                             .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
-                        Text(camera.statusLine)
+                        Text(model.statusText(for: camera))
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.text3)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    if camera.eventsToday == 0 && camera.boxes.isEmpty {
+                    if camera.isLive {
+                        Tag(text: streaming ? "Live" : "RTSP", kind: streaming ? .green : .calm)
+                    } else if camera.eventsToday == 0 && camera.boxes.isEmpty {
                         Tag(text: "Idle", kind: .calm)
                     } else {
                         Tag(text: camera.resolution)

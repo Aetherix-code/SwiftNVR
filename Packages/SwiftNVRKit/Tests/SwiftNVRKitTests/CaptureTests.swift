@@ -1,4 +1,5 @@
 import CoreMedia
+import CoreText
 import CoreVideo
 import Foundation
 import Network
@@ -20,11 +21,11 @@ final class H264TestEncoder: @unchecked Sendable {
     private let lock = NSLock()
     private var encoded: [CMSampleBuffer] = []
 
-    static func makeStream(width: Int = 640, height: Int = 360, frameCount: Int = 4) throws -> Stream {
-        try H264TestEncoder().encode(width: width, height: height, frameCount: frameCount)
+    static func makeStream(width: Int = 640, height: Int = 360, frameCount: Int = 4, drawText: Bool = false) throws -> Stream {
+        try H264TestEncoder().encode(width: width, height: height, frameCount: frameCount, drawText: drawText)
     }
 
-    private func encode(width: Int, height: Int, frameCount: Int) throws -> Stream {
+    private func encode(width: Int, height: Int, frameCount: Int, drawText: Bool) throws -> Stream {
         var session: VTCompressionSession?
         let createStatus = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault,
@@ -45,7 +46,7 @@ final class H264TestEncoder: @unchecked Sendable {
         VTCompressionSessionPrepareToEncodeFrames(session)
 
         for frameIndex in 0..<frameCount {
-            let pixelBuffer = try Self.makePixelBuffer(width: width, height: height, frameIndex: frameIndex)
+            let pixelBuffer = try Self.makePixelBuffer(width: width, height: height, frameIndex: frameIndex, drawText: drawText)
             let status = VTCompressionSessionEncodeFrame(
                 session,
                 imageBuffer: pixelBuffer,
@@ -90,7 +91,7 @@ final class H264TestEncoder: @unchecked Sendable {
         return Stream(sps: sps, pps: pps, accessUnits: accessUnits)
     }
 
-    private static func makePixelBuffer(width: Int, height: Int, frameIndex: Int) throws -> CVPixelBuffer {
+    private static func makePixelBuffer(width: Int, height: Int, frameIndex: Int, drawText: Bool) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let attributes: [CFString: Any] = [
             kCVPixelBufferCGImageCompatibilityKey: true,
@@ -117,7 +118,19 @@ final class H264TestEncoder: @unchecked Sendable {
         context.setFillColor(CGColor(red: shade, green: 0.28, blue: 0.48, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.setFillColor(CGColor(red: 0.95, green: 0.9, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 80 + 70 * (frameIndex % 4), y: 110, width: 170, height: 130))
+        context.fill(CGRect(x: 80 + 70 * (frameIndex % 4), y: 24, width: 170, height: 110))
+        if drawText {
+            context.setFillColor(CGColor(red: 0.93, green: 0.91, blue: 0.86, alpha: 1))
+            context.fill(CGRect(x: 90, y: 200, width: 460, height: 130))
+            let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 92, nil)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: CGColor(red: 0.02, green: 0.02, blue: 0.02, alpha: 1),
+            ]
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: "EXIT 42", attributes: attributes))
+            context.textPosition = CGPoint(x: 112, y: 228)
+            CTLineDraw(line, context)
+        }
         return buffer
     }
 
@@ -349,9 +362,7 @@ final class MockRTSPCamera: @unchecked Sendable {
             connection.send(content: frame, completion: .contentProcessed { _ in
                 if isLast {
                     DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
-                        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
-                            connection.cancel()
-                        })
+                        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
                     }
                 }
             })

@@ -186,6 +186,7 @@ struct SidebarNavButton: View {
 }
 
 struct SidebarCameraRow: View {
+    @Environment(AppModel.self) private var model
     let camera: Camera
     let isActive: Bool
     let action: () -> Void
@@ -195,15 +196,20 @@ struct SidebarCameraRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 9) {
-                FeedView(scene: camera.scene, boxes: [], showBoxLabels: false)
-                    .frame(width: 30, height: 20)
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                FeedView(
+                    scene: camera.scene,
+                    boxes: [],
+                    liveImage: model.liveFrame(for: camera.id)?.image,
+                    showBoxLabels: false
+                )
+                .frame(width: 30, height: 20)
+                .clipShape(RoundedRectangle(cornerRadius: 5))
                 Text(camera.name)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(isActive ? Theme.text : Theme.text2)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                StatusDot(color: camera.isRecording ? Theme.red : Theme.text3)
+                StatusDot(color: model.statusDotColor(for: camera))
             }
             .padding(.leading, 6)
             .padding(.trailing, 8)

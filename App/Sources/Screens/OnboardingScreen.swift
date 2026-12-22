@@ -22,8 +22,30 @@ struct OnboardingScreen: View {
         .init(id: "living-room", name: "Living Room", model: "Tapo C210 · 192.168.1.61", tags: ["ONVIF", "2K", "H.264"], scene: .living, isOn: false),
     ]
 
+    @State private var showManualForm = false
+    @State private var manualName = ""
+    @State private var manualURL = ""
+    @State private var manualError: String?
+
     private var selectedCount: Int {
         cameras.filter(\.isOn).count
+    }
+
+    private func addManualCamera() {
+        let url = manualURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else {
+            manualError = "Enter the camera's RTSP URL."
+            return
+        }
+        do {
+            let camera = try model.addCamera(name: manualName, rtspURL: url)
+            manualError = nil
+            manualURL = ""
+            manualName = ""
+            model.openCamera(camera.id)
+        } catch {
+            manualError = error.localizedDescription
+        }
     }
 
     var body: some View {
@@ -83,9 +105,17 @@ struct OnboardingScreen: View {
                             }
                         }
 
+                        if showManualForm {
+                            manualAddForm
+                        }
+
                         HStack(spacing: 10) {
-                            Button {} label: { Text("Add manually…") }
-                                .buttonStyle(ChromeButtonStyle(kind: .ghost, small: true))
+                            Button {
+                                withAnimation(.easeOut(duration: 0.15)) { showManualForm.toggle() }
+                            } label: {
+                                Text(showManualForm ? "Hide manual setup" : "Add manually…")
+                            }
+                            .buttonStyle(ChromeButtonStyle(kind: .ghost, small: true))
                             Spacer(minLength: 8)
                             Text("\(selectedCount) selected")
                                 .font(.system(size: 11.5))
@@ -110,6 +140,50 @@ struct OnboardingScreen: View {
                 .scrollIndicators(.hidden)
             }
         }
+    }
+
+    private var manualAddForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Add an RTSP camera").font(.system(size: 13.5, weight: .semibold))
+            Text("Paste the camera's RTSP URL (for example rtsp://user:pass@192.168.1.50/stream1). Use its H.264 substream, 640–1280 px wide, for detection.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.text3)
+                .lineSpacing(1)
+
+            HStack(spacing: 8) {
+                TextField("Name", text: $manualName)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .padding(.horizontal, 10)
+                    .frame(width: 160, height: 32)
+                    .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+
+                TextField("rtsp://user:pass@192.168.1.50/stream1", text: $manualURL)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+
+                Button {
+                    addManualCamera()
+                } label: {
+                    Text("Connect")
+                }
+                .buttonStyle(ChromeButtonStyle(kind: .primary))
+            }
+
+            if let manualError {
+                Text(manualError)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color(hex: 0xFF9A92))
+            }
+        }
+        .padding(14)
+        .background(Color.white.opacity(0.03), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
     }
 
     private var stepsRow: some View {
