@@ -301,9 +301,17 @@ final class CameraViewerModel {
             ensureComposition(for: day)
             return
         }
-        guard compositionTime(for: playheadDate) != nil else {
-            isPlaying = false
-            return
+        if compositionTime(for: playheadDate) == nil {
+            // Playhead is in a gap between recordings: jump to the next available recording.
+            if let next = segments
+                .filter({ $0.wallStart > playheadDate })
+                .min(by: { $0.wallStart < $1.wallStart }) {
+                playheadDate = next.wallStart
+                seekToPlayhead()
+            } else {
+                isPlaying = false
+                return
+            }
         }
         pendingPlay = false
         player.isMuted = isMuted
@@ -572,6 +580,49 @@ struct ViewerPlayerSurface: NSViewRepresentable {
     }
 }
 
+/// Captures scroll-wheel / trackpad scrolling over the detail timeline and consumes it so
+/// the bottom timeline can pan independently without scrolling anything else in the window.
+struct ScrollWheelCatcher: NSViewRepresentable {
+    let onScroll: (CGFloat, CGFloat) -> Void
+
+    final class Coordinator {
+        var monitor: Any?
+        weak var view: NSView?
+        var onScroll: ((CGFloat, CGFloat) -> Void)?
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        context.coordinator.view = view
+        context.coordinator.onScroll = onScroll
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak coordinator = context.coordinator] event in
+            guard let coordinator, let view = coordinator.view, let window = view.window, event.window === window else {
+                return event
+            }
+            let point = view.convert(event.locationInWindow, from: nil)
+            guard view.bounds.contains(point) else { return event }
+            coordinator.onScroll?(event.scrollingDeltaX, event.scrollingDeltaY)
+            return nil
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.onScroll = onScroll
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor {
+            NSEvent.removeMonitor(monitor)
+            coordinator.monitor = nil
+        }
+    }
+}
+
 // MARK: - Unified timeline view
 
 private struct TimelineEventBlock: Identifiable {
@@ -610,6 +661,10 @@ struct CameraTimelinePanel: View {
     let viewer: CameraViewerModel
 
     @State private var activeEvent: DetectionEvent?
+    @State private var detailWindowStart: TimeInterval = 0
+    @State private var detailWindowDay: Date?
+    @State private var detailWindowZoom: Double = 0
+    @State private var detailUserPanned = false
 
     private var calendar: Calendar { Calendar.current }
 
@@ -636,11 +691,52 @@ struct CameraTimelinePanel: View {
         .onAppear {
             viewer.setRecordings(model.recordings(forCamera: camera.id))
             revealPendingEvent()
+            syncDetailWindow(force: true)
             applyDebugViewerTime()
         }
         .onChange(of: model.pendingTimelineEventID) { _, _ in
             revealPendingEvent()
         }
+        .onChange(of: viewer.selectedDay) { _, _ in
+            syncDetailWindow(force: true)
+        }
+        .onChange(of: viewer.zoomHours) { _, _ in
+            syncDetailWindow(force: true)
+        }
+        .onChange(of: viewer.playheadDate) { _, _ in
+            syncDetailWindow(force: false)
+        }
+    }
+
+    private func syncDetailWindow(force: Bool) {
+        let now = Date()
+        let day = calendar.startOfDay(for: viewer.mode == .live ? now : viewer.selectedDay)
+        let daySpan: TimeInterval = 86_400
+        let zoomSpan = min(max(viewer.zoomHours, 1) * 3600, daySpan)
+        let rawPlayhead = viewer.mode == .live ? now : viewer.playheadDate
+        let playheadOffset = min(max(rawPlayhead.timeIntervalSince(day), 0), daySpan)
+        let maxStart = max(0, daySpan - zoomSpan)
+        let centered = min(max(playheadOffset - zoomSpan / 2, 0), maxStart)
+
+        if force || detailWindowDay != day || abs(detailWindowZoom - zoomSpan) > 1 {
+            detailWindowDay = day
+            detailWindowZoom = zoomSpan
+            detailWindowStart = centered
+            detailUserPanned = false
+            return
+        }
+        guard !detailUserPanned else { return }
+        if playheadOffset < detailWindowStart || playheadOffset > detailWindowStart + zoomSpan {
+            detailWindowStart = centered
+        }
+    }
+
+    private func panDetailWindow(by delta: TimeInterval, dayStart: Date, daySpan: TimeInterval, detailSpan: TimeInterval) {
+        let maxStart = max(0, daySpan - detailSpan)
+        detailWindowDay = dayStart
+        detailWindowZoom = detailSpan
+        detailWindowStart = min(max(detailWindowStart + delta, 0), maxStart)
+        detailUserPanned = true
     }
 
     private func applyDebugViewerTime() {
@@ -682,7 +778,11 @@ struct CameraTimelinePanel: View {
         let earliestDay = earliestTimelineDay(events: allEvents, clips: allClips, today: today)
         let zoom = min(max(viewer.zoomHours, 1), 24) * 3600
         let detailSpan = min(zoom, daySpan)
-        let detailStart = min(max(playheadOffset - detailSpan / 2, 0), max(0, daySpan - detailSpan))
+        let centeredDetail = min(max(playheadOffset - detailSpan / 2, 0), max(0, daySpan - detailSpan))
+        let rawDetailStart: TimeInterval = (detailWindowDay == dayStart && abs(detailWindowZoom - detailSpan) <= 1)
+            ? detailWindowStart
+            : centeredDetail
+        let detailStart = min(max(rawDetailStart, 0), max(0, daySpan - detailSpan))
         let detailEnd = detailStart + detailSpan
         let latestEvent = blocks.max { $0.event.startedAt < $1.event.startedAt }?.event
 
@@ -695,11 +795,11 @@ struct CameraTimelinePanel: View {
                 blocks: blocks,
                 recordings: recordingSpans,
                 playheadOffset: playheadOffset,
-                onBegin: { viewer.beginScrub(to: $0) },
+                onBegin: { detailUserPanned = false; viewer.beginScrub(to: $0) },
                 onUpdate: { viewer.updateScrub(to: $0) },
                 onEnd: { viewer.endScrub(at: $0) },
-                onTapEvent: { viewer.jump(to: $0.startedAt, autoplay: true) },
-                onTapEmpty: { viewer.jump(to: $0, autoplay: true) }
+                onTapEvent: { detailUserPanned = false; viewer.jump(to: $0.startedAt, autoplay: true) },
+                onTapEmpty: { detailUserPanned = false; viewer.jump(to: $0, autoplay: true) }
             )
             ViewerTimelineDetail(
                 dayStart: dayStart,
@@ -712,7 +812,10 @@ struct CameraTimelinePanel: View {
                 onUpdate: { viewer.updateScrub(to: $0) },
                 onEnd: { viewer.endScrub(at: $0) },
                 onTapEvent: { event in activeEvent = event },
-                onTapEmpty: { viewer.jump(to: $0, autoplay: true) }
+                onTapEmpty: { viewer.jump(to: $0, autoplay: true) },
+                onScrollBy: { delta in
+                    panDetailWindow(by: delta, dayStart: dayStart, daySpan: daySpan, detailSpan: detailSpan)
+                }
             )
             footer(playheadDate: playheadDate, playheadOffset: playheadOffset, recordingSpans: recordingSpans, blocks: blocks, latestEvent: latestEvent)
         }
@@ -1137,6 +1240,7 @@ private struct ViewerTimelineDetail: View {
     let onEnd: (Date) -> Void
     let onTapEvent: (DetectionEvent) -> Void
     let onTapEmpty: (Date) -> Void
+    let onScrollBy: (TimeInterval) -> Void
 
     @State private var dragStart: CGPoint?
     @State private var moved = false
@@ -1170,6 +1274,14 @@ private struct ViewerTimelineDetail: View {
                 Canvas { context, size in
                     draw(context: &context, size: size)
                 }
+                .background(
+                    ScrollWheelCatcher { deltaX, deltaY in
+                        let delta = abs(deltaX) > abs(deltaY) ? deltaX : deltaY
+                        guard abs(delta) > 0.01 else { return }
+                        let secondsPerPoint = span / Double(max(geo.size.width, 1))
+                        onScrollBy(-Double(delta) * secondsPerPoint)
+                    }
+                )
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)

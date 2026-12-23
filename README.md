@@ -88,8 +88,10 @@ cd Packages/SwiftNVRKit && swift test
   has a unified **Viewer timeline** card combining continuous recordings, event clips and
   detections: a 24-hour overview (recording band + colored event blocks) and a zoomed detail
   strip (default 6 h, with 1 h / 6 h / 24 h options) with Events, Recording and Motion lanes.
-  Dragging either timeline scrubs the main player, which stitches adjacent MP4 files into one
-  composition for smooth playback across file boundaries. The player shows **PLAYBACK** with
+  The detail strip has its own scroll/pan gesture (scroll wheel/trackpad pans that window
+  independently without scrolling the rest of the window). Dragging either timeline scrubs the
+  main player, which stitches adjacent MP4 files into one composition for smooth playback across
+  file boundaries; pressing Play while the playhead is in a gap jumps to the next recording. The player shows **PLAYBACK** with
   **Go Live** buttons (also Esc) to return to the live feed. Clicking an event block in the
   24-hour overview jumps to the event start; clicking an event block in the detail Events lane
   opens the in-page event modal (snapshot/video, tags and details) without leaving the camera.
