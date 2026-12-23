@@ -173,7 +173,7 @@ struct RecentEventsStrip: View {
                 Text("Recent events").font(.system(size: 12, weight: .semibold))
                 Spacer()
                 Button {
-                    model.route = .inbox
+                    model.route = .history
                 } label: {
                     Text("View all →").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.blue2)
                 }
