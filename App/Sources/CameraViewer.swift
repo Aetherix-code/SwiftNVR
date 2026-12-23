@@ -131,10 +131,6 @@ final class CameraViewerModel {
         return String(format: "%02d:%02d", m, s)
     }
 
-    var playerTimeText: String {
-        "\(Self.durationString(playerTime)) / \(Self.durationString(duration))"
-    }
-
     var playheadHasRecording: Bool {
         compositionTime(for: playheadDate) != nil
     }

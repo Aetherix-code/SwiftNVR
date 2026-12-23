@@ -169,11 +169,6 @@ struct CameraScreen: View {
 
                     Spacer(minLength: 0)
 
-                    Text(hasVideo ? viewer.playerTimeText : "—")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .fixedSize()
-
                     Button {
                         viewer.toggleMute()
                     } label: {

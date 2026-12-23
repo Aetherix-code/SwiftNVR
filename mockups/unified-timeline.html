@@ -340,7 +340,6 @@
           <div class="player-bottom" id="playerControls">
             <button class="play-btn" id="playBtn">❚❚</button>
             <div class="player-spacer"></div>
-            <div class="player-time" id="playerTime">00:05:32 / 02:14:08</div>
             <div class="icon-btn">🔊</div>
           </div>
         </div>
@@ -674,15 +673,7 @@
       document.getElementById('bbox').style.opacity = '1';
     }
 
-    // Progress fill/player time placeholder
-    const clipTotal = 2 * 3600 + 14 * 60 + 8;
-    const clipPos = Math.round(playheadHour * 3600) % clipTotal;
-    const fmtDur = (total) => {
-      const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), sec = total % 60;
-      return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
-    };
-    document.getElementById('playerTime').textContent = isLive ? `LIVE · ${fmtClock(currentNow)}` : `${fmtDur(clipPos)} / 02:14:08`;
-    renderDetail();
+      renderDetail();
   }
 
   function setPositionFromClientX(clientX, target) {
