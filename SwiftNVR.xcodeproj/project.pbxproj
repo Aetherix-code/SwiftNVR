@@ -22,6 +22,7 @@
 		BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */; };
 		BB3599FD3B856F3611EB1720 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7C64E7CF7B94CA97ACDE4D96 /* Assets.xcassets */; };
 		C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E995143A18497DC53D380C /* LiveScreen.swift */; };
+		D0CE447B1915E91FB3B54EF4 /* CameraViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6D42A458CDD37C330070524 /* CameraViewer.swift */; };
 		D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */; };
 		DB14B5BE61F28E9592929804 /* ResourceSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0BCA6D9B2DB6AC63CE01800 /* ResourceSampler.swift */; };
 		E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */; };
@@ -50,6 +51,7 @@
 		B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSnapshot.swift; sourceTree = "<group>"; };
 		B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsScreen.swift; sourceTree = "<group>"; };
 		B4EE23748B89B4623420D07F /* CameraEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraEditorView.swift; sourceTree = "<group>"; };
+		B6D42A458CDD37C330070524 /* CameraViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraViewer.swift; sourceTree = "<group>"; };
 		B8E995143A18497DC53D380C /* LiveScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScreen.swift; sourceTree = "<group>"; };
 		D41B944948585B227FFF0424 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		D987CC75D33061264A1C6FB2 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
@@ -93,6 +95,7 @@
 			children = (
 				5FBE98E25058B16D5CF2E660 /* Screens */,
 				D41B944948585B227FFF0424 /* AppModel.swift */,
+				B6D42A458CDD37C330070524 /* CameraViewer.swift */,
 				B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */,
 				D987CC75D33061264A1C6FB2 /* DesignSystem.swift */,
 				37A2E51EF0A4BA9129BA36D5 /* EventVideo.swift */,
@@ -229,6 +232,7 @@
 				58A8BFB0756FC8F8059F2D63 /* CameraEditorView.swift in Sources */,
 				D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */,
 				5D531E8B365A73D8F862C8AE /* CameraTimelineSection.swift in Sources */,
+				D0CE447B1915E91FB3B54EF4 /* CameraViewer.swift in Sources */,
 				E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */,
 				582590ACB630C842DB7A6C5C /* DesignSystem.swift in Sources */,
 				F48C589CB329680B9F62F295 /* EventVideo.swift in Sources */,

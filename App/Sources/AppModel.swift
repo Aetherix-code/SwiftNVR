@@ -87,6 +87,12 @@ private struct PipelineHandle {
     let task: Task<Void, Never>
 }
 
+private struct RecordingMetadata {
+    let duration: TimeInterval
+    let sizeBytes: Int64
+    let modifiedAt: Date
+}
+
 private struct ONVIFMonitorHandle {
     let monitor: ONVIFMotionMonitor
     let task: Task<Void, Never>
@@ -167,6 +173,8 @@ final class AppModel {
     @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
     @ObservationIgnored private var reconnectAttempts: [String: Int] = [:]
     @ObservationIgnored private var reconnectTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var recordingMetadata: [String: RecordingMetadata] = [:]
+    @ObservationIgnored private var recordingMetadataInFlight: Set<String> = []
     @ObservationIgnored private var snapshotRepairTask: Task<Void, Never>?
     @ObservationIgnored private var audioPlayers: [String: LiveAudioPlayer] = [:]
     @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
@@ -1428,6 +1436,7 @@ final class AppModel {
         let base = AppPaths.recordingsDirectory()
         let fileManager = FileManager.default
         var found: [CameraRecording] = []
+        var metadataCandidates: [(url: URL, size: Int64, modifiedAt: Date)] = []
 
         if let cameraDirectories = try? fileManager.contentsOfDirectory(
             at: base, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
@@ -1442,11 +1451,26 @@ final class AppModel {
                 ) else { continue }
                 for file in files where file.pathExtension.lowercased() == "mp4" {
                     let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
-                    let startedAt = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
-                    let endDate = values?.contentModificationDate ?? startedAt
-                    let duration = max(0, endDate.timeIntervalSince(startedAt))
+                    let creationDate = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
+                    let modificationDate = values?.contentModificationDate ?? creationDate
                     let size = Int64(values?.fileSize ?? 0)
                     guard size > 0 else { continue }
+
+                    // Prefer the actual media duration (cached per file size + mtime). The file's
+                    // creation-to-modification span misses event-mode pre-roll (writer starts at
+                    // the trigger, but the MP4 starts with earlier buffered frames).
+                    var duration = max(0, modificationDate.timeIntervalSince(creationDate))
+                    var startedAt = creationDate
+                    if let metadata = recordingMetadata[file.path],
+                       metadata.sizeBytes == size,
+                       abs(metadata.modifiedAt.timeIntervalSince(modificationDate)) < 0.5,
+                       metadata.duration > 0.05 {
+                        duration = metadata.duration
+                        startedAt = modificationDate.addingTimeInterval(-duration)
+                    } else {
+                        metadataCandidates.append((file, size, modificationDate))
+                    }
+
                     found.append(CameraRecording(
                         id: file.path,
                         url: file,
@@ -1459,9 +1483,37 @@ final class AppModel {
             }
         }
 
+        // Drop cache entries for files that no longer exist.
+        if !recordingMetadata.isEmpty {
+            let existing = Set(found.map(\.id))
+            recordingMetadata = recordingMetadata.filter { existing.contains($0.key) }
+        }
+
         found.sort { $0.startedAt > $1.startedAt }
         if found != recordings {
             recordings = found
+        }
+
+        // Resolve exact MP4 durations off the main thread (at most 4 concurrent loads).
+        for candidate in metadataCandidates {
+            let path = candidate.url.path
+            guard recordingMetadataInFlight.count < 4, !recordingMetadataInFlight.contains(path) else { continue }
+            recordingMetadataInFlight.insert(path)
+            let url = candidate.url
+            let size = candidate.size
+            let modifiedAt = candidate.modifiedAt
+            Task { [weak self] in
+                let asset = AVURLAsset(url: url)
+                let assetDuration = (try? await asset.load(.duration))?.seconds ?? 0
+                guard let self else { return }
+                self.recordingMetadataInFlight.remove(path)
+                guard assetDuration > 0.05 else { return }
+                let previous = self.recordingMetadata[path]
+                if previous == nil || previous?.sizeBytes != size || abs((previous?.modifiedAt.timeIntervalSince(modifiedAt)) ?? .greatestFiniteMagnitude) >= 0.5 {
+                    self.recordingMetadata[path] = RecordingMetadata(duration: assetDuration, sizeBytes: size, modifiedAt: modifiedAt)
+                    self.refreshRecordings()
+                }
+            }
         }
     }
 

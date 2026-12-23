@@ -85,15 +85,18 @@ cd Packages/SwiftNVRKit && swift test
   applies live to running recorders. Video is stream-copied H.264; when the camera has an AAC
   audio track the decoded live audio is muxed into the MP4 as an AAC track (aligned to the
   video timeline, including event pre/post-roll). Files are written to `recordings/<camera>/`. The camera page
-  has one full-width **Timeline** card: a multi-day colorful horizontal timeline with a cursor
-  that moves horizontally to follow the event row at the top of the scrolled list (the strip
-  pans across days when the cursor crosses a day boundary). From the user's perspective an
-  event *is* the recording: there are no separate recording rows or entities — events with
-  saved video show a play button and open their video inline in the event modal; clips that
-  cover no event stay hidden on disk. The event player plays exactly the event window (5 s
-  before the event through 5 s after its end), automatically stitching across file segments,
-  and **Save Video…** exports that trimmed range as a single MP4. Clicking an event opens an
-  in-page modal with its snapshot/video player, tags and details, without leaving the camera. **Settings → Recording**
+  has a unified **Viewer timeline** card combining continuous recordings, event clips and
+  detections: a 24-hour overview (recording band + colored event blocks) and a zoomed detail
+  strip (default 6 h, with 1 h / 6 h / 24 h options) with Events, Recording and Motion lanes.
+  Dragging either timeline scrubs the main player, which stitches adjacent MP4 files into one
+  composition for smooth playback across file boundaries. The player shows **PLAYBACK** with
+  **Go Live** buttons (also Esc) to return to the live feed. Clicking an event block in the
+  24-hour overview jumps to the event start; clicking an event block in the detail Events lane
+  opens the in-page event modal (snapshot/video, tags and details) without leaving the camera.
+  The event player plays exactly the event window (5 s before the event through 5 s after its
+  end), automatically stitching across file segments, and **Save Video…** exports that trimmed
+  range as a single MP4. File durations are measured from the actual MP4 media so event pre-roll
+  lines up with the timeline. **Settings → Recording**
   shows disk usage and lets you set the retention period (default 30 days), a **Disk Limit**
   (default 50 GB, 5 GB steps) — when total SwiftNVR storage (recordings, snapshots and
   database) exceeds it the oldest recordings are deleted automatically — or delete all
@@ -164,6 +167,8 @@ reports the video size.
 | `SWIFTNVR_SETTINGS_PANEL` | Open `detection`, `cameras` or `zones` in Settings |
 | `SWIFTNVR_EDIT_CAMERA=<id>` | Open the camera editor sheet for a camera |
 | `SWIFTNVR_ZONES_CAMERA=<id>` | Select a camera in the Zones & Masks editor |
-| `SWIFTNVR_FOCUS_EVENT=<event-id>` | Open the event's camera and scroll its timeline to the event |
+| `SWIFTNVR_FOCUS_EVENT=<event-id>` | Open the event's camera and jump its viewer timeline to the event |
+| `SWIFTNVR_VIEWER_TIME=HH:mm:ss` | On the camera page, open playback at that time of day |
+| `SWIFTNVR_VIEWER_AUTOPLAY=1` | Auto-play when opening playback via `SWIFTNVR_VIEWER_TIME` |
 | `SWIFTNVR_SNAPSHOT=/path/out.png` | Render the window to a PNG and quit |
 | `SWIFTNVR_SNAPSHOT_DELAY=<seconds>` | Delay before the snapshot is taken (default 1.4) |

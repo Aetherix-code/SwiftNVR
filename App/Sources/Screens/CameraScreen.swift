@@ -4,13 +4,14 @@ import SwiftNVRKit
 struct CameraScreen: View {
     @Environment(AppModel.self) private var model
     let cameraID: String
+    @State private var viewer = CameraViewerModel()
 
     private var camera: Camera? { model.camera(withID: cameraID) }
 
     var body: some View {
         if let camera {
             GeometryReader { geo in
-                let heroHeight = max(220, min(geo.size.height * 0.40, 440))
+                let heroHeight = max(220, min(geo.size.height * 0.38, 420))
                 VStack(spacing: 0) {
                     header(camera)
                     HStack(alignment: .top, spacing: 14) {
@@ -24,12 +25,16 @@ struct CameraScreen: View {
                     }
                     .padding(.horizontal, 22)
 
-                    CameraTimelinePanel(camera: camera)
+                    CameraTimelinePanel(camera: camera, viewer: viewer)
                         .padding(.horizontal, 22)
                         .padding(.top, 12)
                         .padding(.bottom, 18)
                         .frame(maxHeight: .infinity)
                 }
+            }
+            .onDisappear { viewer.tearDown() }
+            .onExitCommand {
+                if viewer.mode == .playback { viewer.goLive() }
             }
         } else {
             VStack(spacing: 10) {
@@ -55,7 +60,7 @@ struct CameraScreen: View {
                     .font(.system(size: 22, weight: .semibold))
                     .tracking(-0.4)
                 HStack(spacing: 6) {
-                    StatusDot(color: model.statusDotColor(for: camera))
+                    StatusDot(color: viewer.mode == .playback ? Theme.blue : model.statusDotColor(for: camera))
                     Text(subtitle(for: camera))
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.text2)
@@ -78,6 +83,12 @@ struct CameraScreen: View {
     }
 
     private func subtitle(for camera: Camera) -> String {
+        if viewer.mode == .playback {
+            var parts = ["Playing recording · \(CameraViewerModel.clockString(viewer.playheadDate))"]
+            if !camera.resolution.isEmpty { parts.append(camera.resolution) }
+            parts.append("H.264")
+            return parts.joined(separator: " · ")
+        }
         var parts = [model.statusText(for: camera)]
         if !camera.resolution.isEmpty { parts.append(camera.resolution) }
         parts.append("H.264")
@@ -85,7 +96,121 @@ struct CameraScreen: View {
         return parts.joined(separator: " · ")
     }
 
+    @ViewBuilder
     private func hero(_ camera: Camera) -> some View {
+        if viewer.mode == .live {
+            liveHero(camera)
+        } else {
+            playbackHero(camera)
+        }
+    }
+
+    private func playbackHero(_ camera: Camera) -> some View {
+        let hasVideo = viewer.hasPlayableVideo && viewer.playheadHasRecording
+        return ZStack {
+            Color(hex: 0x070B11)
+            if hasVideo {
+                ViewerPlayerSurface(player: viewer.player)
+            } else if viewer.isLoadingPlayback {
+                VStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Preparing playback…")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+            } else {
+                VStack(spacing: 7) {
+                    Image(systemName: "video.slash")
+                        .font(.system(size: 20, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.55))
+                    Text(viewer.playbackError ?? "No recording at this time")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.horizontal, 24)
+            }
+
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    FeedPill(text: "PLAYBACK", leadingDot: true, dotColor: Theme.blue)
+                    FeedPill(text: CameraViewerModel.shortDateClock(viewer.playheadDate))
+                    Spacer(minLength: 0)
+                    PlaybackChromeButton(
+                        title: "Go Live",
+                        systemImage: "dot.radiowaves.left.and.right",
+                        tint: Color(light: 0x168A4E, dark: 0x1B6A45)
+                    ) {
+                        viewer.goLive()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 7)
+
+                Spacer(minLength: 0)
+
+                LinearGradient(colors: [.clear, .black.opacity(0.62)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 64)
+                    .allowsHitTesting(false)
+
+                HStack(spacing: 10) {
+                    Button {
+                        viewer.togglePlayPause()
+                    } label: {
+                        Image(systemName: viewer.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewer.isPlaying ? "Pause" : "Play")
+
+                    GeometryReader { progressGeo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.2))
+                            Capsule()
+                                .fill(Theme.blue)
+                                .frame(width: max(0, progressGeo.size.width * viewer.progress))
+                        }
+                    }
+                    .frame(height: 4)
+
+                    Text(hasVideo ? viewer.playerTimeText : "—")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .fixedSize()
+
+                    Button {
+                        viewer.toggleMute()
+                    } label: {
+                        Image(systemName: viewer.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 26, height: 26)
+                            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewer.isMuted ? "Unmute" : "Mute")
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 9)
+                .opacity(hasVideo ? 1 : 0.45)
+            }
+        }
+        .overlay {
+            if viewer.isScrubbing {
+                FeedPill(text: "Scrubbing timeline — player follows", leadingDot: true, dotColor: Theme.blue)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line, lineWidth: 1))
+        .shadow(color: .black.opacity(0.4), radius: 20, y: 10)
+    }
+
+    private func liveHero(_ camera: Camera) -> some View {
         let frame = model.liveFrame(for: camera.id)
         let boxes = model.displayBoxes(for: camera)
         let streaming = model.cameraStatus[camera.id]?.isStreaming == true
