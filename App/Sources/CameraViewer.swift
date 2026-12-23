@@ -51,7 +51,7 @@ final class CameraViewerModel {
     @ObservationIgnored private var clips: [CameraRecording] = []
     @ObservationIgnored private var segments: [PlaybackSegment] = []
     @ObservationIgnored private var builtDay: Date?
-    @ObservationIgnored private var builtSignature: String?
+    @ObservationIgnored private var builtClipStarts: [String: Date] = [:]
     @ObservationIgnored private var buildTask: Task<Void, Never>?
     @ObservationIgnored private var buildGeneration = 0
     @ObservationIgnored private var pendingPlay = false
@@ -143,7 +143,7 @@ final class CameraViewerModel {
         clips = sorted
         if mode == .playback {
             let day = calendar.startOfDay(for: selectedDay)
-            if builtDay == day, signature(for: day) != builtSignature {
+            if builtDay == day, compositionNeedsRebuild(for: day) {
                 ensureComposition(for: day)
             }
         }
@@ -157,7 +157,7 @@ final class CameraViewerModel {
             buildGeneration += 1
             isLoadingPlayback = false
             builtDay = nil
-            builtSignature = nil
+            builtClipStarts = [:]
             segments = []
             hasPlayableVideo = false
             player.replaceCurrentItem(with: nil)
@@ -254,7 +254,7 @@ final class CameraViewerModel {
         guard mode == .playback else { return }
         playheadDate = date
         let day = calendar.startOfDay(for: date)
-        if builtDay == day, builtSignature == signature(for: day) {
+        if builtDay == day, !compositionNeedsRebuild(for: day) {
             seekToPlayhead()
         } else {
             ensureComposition(for: day)
@@ -267,7 +267,7 @@ final class CameraViewerModel {
         playheadDate = date
         let day = calendar.startOfDay(for: date)
         if selectedDay != day { selectedDay = day }
-        if builtDay == day, builtSignature == signature(for: day), hasPlayableVideo {
+        if builtDay == day, !compositionNeedsRebuild(for: day), hasPlayableVideo {
             seekToPlayhead()
             if autoplay, compositionTime(for: date) != nil {
                 wantsToPlay = true
@@ -291,10 +291,10 @@ final class CameraViewerModel {
     func play() {
         wantsToPlay = true
         guard mode == .playback else { return }
-        guard hasPlayableVideo, builtDay == calendar.startOfDay(for: selectedDay), builtSignature == signature(for: selectedDay) else {
+        let selectedStart = calendar.startOfDay(for: selectedDay)
+        guard hasPlayableVideo, builtDay == selectedStart, !compositionNeedsRebuild(for: selectedStart) else {
             pendingPlay = true
-            let day = calendar.startOfDay(for: selectedDay)
-            ensureComposition(for: day)
+            ensureComposition(for: selectedStart)
             return
         }
         if compositionTime(for: playheadDate) == nil {
@@ -331,38 +331,53 @@ final class CameraViewerModel {
 
     private func seekOrLoad(to date: Date) {
         let day = calendar.startOfDay(for: date)
-        let sig = signature(for: day)
-        if builtDay == day, builtSignature == sig, hasPlayableVideo {
+        if builtDay == day, !compositionNeedsRebuild(for: day), hasPlayableVideo {
             seekToPlayhead()
             if pendingPlay, !isScrubbing, compositionTime(for: playheadDate) != nil {
                 play()
             }
-        } else if !isLoadingPlayback || builtDay != day || builtSignature != sig {
+        } else if !isLoadingPlayback || builtDay != day {
             ensureComposition(for: day)
         }
     }
 
-    private func signature(for day: Date) -> String {
+    private func clips(forDay day: Date) -> [CameraRecording] {
         let start = calendar.startOfDay(for: day)
         let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
-        let clips = clips
+        return clips
             .filter { $0.startedAt.addingTimeInterval(max($0.duration, 0.5)) > start && $0.startedAt < end }
             .sorted { $0.startedAt < $1.startedAt }
-            .map { "\($0.url.path)@\(Int($0.startedAt.timeIntervalSince1970.rounded()))" }
-        return "\(start.timeIntervalSince1970)|" + clips.joined(separator: "|")
+    }
+
+    /// Rebuild only when the clip set changes or a clip's wall start moves significantly (e.g.
+    /// event pre-roll metadata arriving). Active continuous files update their size/duration
+    /// every few seconds — those changes must not tear down playback and cause flicker.
+    private func compositionNeedsRebuild(for day: Date) -> Bool {
+        let dayStart = calendar.startOfDay(for: day)
+        guard builtDay == dayStart else { return true }
+        let current = clips(forDay: dayStart)
+        let paths = Set(current.map(\.url.path))
+        if paths != Set(builtClipStarts.keys) { return true }
+        for clip in current {
+            if let existing = builtClipStarts[clip.url.path],
+               abs(clip.startedAt.timeIntervalSince(existing)) > 2.0 {
+                return true
+            }
+        }
+        return false
     }
 
     private func ensureComposition(for day: Date) {
         let dayStart = calendar.startOfDay(for: day)
         let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
-        let sig = signature(for: dayStart)
-        if builtDay == dayStart, builtSignature == sig {
+        if builtDay == dayStart, !compositionNeedsRebuild(for: dayStart) {
             if mode == .playback { seekToPlayhead() }
             if pendingPlay, !isScrubbing, hasPlayableVideo, mode == .playback { play() }
             return
         }
+        let dayClips = clips(forDay: dayStart)
         builtDay = dayStart
-        builtSignature = sig
+        builtClipStarts = Dictionary(uniqueKeysWithValues: dayClips.map { ($0.url.path, $0.startedAt) })
         let resumePlayback = pendingPlay || wantsToPlay || (isPlaying && !isScrubbing)
         buildGeneration += 1
         let generation = buildGeneration
@@ -377,9 +392,6 @@ final class CameraViewerModel {
         player.pause()
         player.replaceCurrentItem(with: nil)
 
-        let dayClips = clips.filter {
-            $0.startedAt.addingTimeInterval(max($0.duration, 0.5)) > dayStart && $0.startedAt < dayEnd
-        }
         buildTask = Task { [weak self] in
             let outcome = await Self.buildPlayback(dayStart: dayStart, dayEnd: dayEnd, clips: dayClips)
             guard !Task.isCancelled, let self, generation == self.buildGeneration else { return }

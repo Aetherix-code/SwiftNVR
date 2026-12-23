@@ -149,10 +149,6 @@ struct CameraScreen: View {
 
                 Spacer(minLength: 0)
 
-                LinearGradient(colors: [.clear, .black.opacity(0.62)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: 64)
-                    .allowsHitTesting(false)
-
                 HStack(spacing: 10) {
                     Button {
                         viewer.togglePlayPause()
