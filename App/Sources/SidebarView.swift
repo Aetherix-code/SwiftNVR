@@ -7,6 +7,7 @@ struct SidebarView: View {
     @State private var cpuPercent: Double = 0
     @State private var memoryBytes: UInt64 = 0
     @State private var diskBytes: Int64 = 0
+    @State private var helperNames: [String] = []
 
     private var liveActive: Bool {
         switch model.route {
@@ -112,6 +113,7 @@ struct SidebarView: View {
         var lastCPU = first.cpuSeconds
         var lastDate = Date()
         memoryBytes = first.memoryBytes
+        helperNames = first.helperNames
         diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
         var tick = 0
         while !Task.isCancelled {
@@ -122,6 +124,7 @@ struct SidebarView: View {
             let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
             cpuPercent = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
             memoryBytes = snapshot.memoryBytes
+            helperNames = snapshot.helperNames
             model.menuBarCPU = cpuText
             model.menuBarMemory = memoryText
             lastCPU = snapshot.cpuSeconds
@@ -187,7 +190,7 @@ struct SidebarView: View {
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.text2)
             }
-            .help("Share of total CPU capacity across \(ProcessInfo.processInfo.activeProcessorCount) cores")
+            .help(cpuHelpText)
             HStack {
                 Text("RAM").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
                 Spacer()
@@ -195,6 +198,7 @@ struct SidebarView: View {
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.text2)
             }
+            .help(helperHelpText)
             HStack {
                 Text("Disk").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
                 Spacer()
@@ -207,6 +211,19 @@ struct SidebarView: View {
         .padding(10)
         .background(Theme.fill(0.035), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
+    }
+
+    private var includedHelpersText: String {
+        helperNames.isEmpty ? "" : " Includes helpers: \(helperNames.joined(separator: ", "))."
+    }
+
+    private var cpuHelpText: String {
+        "Share of total CPU capacity across \(ProcessInfo.processInfo.activeProcessorCount) cores.\(includedHelpersText)"
+    }
+
+    private var helperHelpText: String {
+        "SwiftNVR memory footprint\(helperNames.isEmpty ? "." : " plus related helper processes.")"
+            + includedHelpersText
     }
 
     /// Process CPU usage normalized to total CPU capacity (100% = all cores busy).
