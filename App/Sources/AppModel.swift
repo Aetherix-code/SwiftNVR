@@ -165,6 +165,8 @@ final class AppModel {
     @ObservationIgnored private var recordingsTask: Task<Void, Never>?
     @ObservationIgnored private var streamingSince: [String: Date] = [:]
     @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
+    @ObservationIgnored private var reconnectAttempts: [String: Int] = [:]
+    @ObservationIgnored private var reconnectTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var snapshotRepairTask: Task<Void, Never>?
     @ObservationIgnored private var audioPlayers: [String: LiveAudioPlayer] = [:]
     @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
@@ -262,6 +264,8 @@ final class AppModel {
         onvifMonitors.removeAll()
         for task in onvifStopTasks.values { task.cancel() }
         onvifStopTasks.removeAll()
+        for task in reconnectTasks.values { task.cancel() }
+        reconnectTasks.removeAll()
     }
 
     // MARK: - Loading
@@ -699,7 +703,7 @@ final class AppModel {
         )
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
-                guard let self else { break }
+                guard !Task.isCancelled, let self else { break }
                 self.handlePipelineUpdate(update, cameraID: camera.id)
             }
         }
@@ -843,7 +847,7 @@ final class AppModel {
         )
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
-                guard let self else { break }
+                guard !Task.isCancelled, let self else { break }
                 self.handleDetectionUpdate(update, cameraID: camera.id)
             }
         }
@@ -903,9 +907,17 @@ final class AppModel {
         }
         let separateDetection = camera(withID: cameraID).map(hasSeparateDetection) ?? false
 
-        // Track how long a pipeline actually delivered video, so dropped streams can reconnect.
-        if update.status.isStreaming, update.frameIndex > 0, streamingSince[cameraID] == nil {
-            streamingSince[cameraID] = Date()
+        // Track streaming health: reset retry backoff on real video and retry dropped or
+        // failed cameras (including connection failures at startup) with increasing delays.
+        if update.status.isStreaming, update.frameIndex > 0 {
+            if streamingSince[cameraID] == nil {
+                streamingSince[cameraID] = Date()
+            }
+            if reconnectAttempts[cameraID] != nil || reconnectTasks[cameraID] != nil {
+                reconnectAttempts[cameraID] = nil
+                reconnectTasks[cameraID]?.cancel()
+                reconnectTasks[cameraID] = nil
+            }
         } else if case .idle = update.status {
             scheduleReconnectIfNeeded(cameraID: cameraID)
         } else if case .failed = update.status {
@@ -1025,15 +1037,25 @@ final class AppModel {
         }
     }
 
-    /// Reconnects a camera whose stream dropped after it had been running for a while.
-    /// Failures at startup (bad credentials, wrong URL) are not retried automatically.
+    /// Reconnects a camera whose stream dropped or failed to connect, with capped backoff.
+    /// Startup failures are retried too, so a camera that was rebooting or temporarily
+    /// unreachable when the app launched recovers on its own.
     private func scheduleReconnectIfNeeded(cameraID: String) {
-        let since = streamingSince.removeValue(forKey: cameraID)
-        guard let since, Date().timeIntervalSince(since) > 10 else { return }
+        streamingSince.removeValue(forKey: cameraID)
         guard camera(withID: cameraID) != nil else { return }
         let generation = pipelineGeneration[cameraID] ?? 0
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+        reconnectTasks[cameraID]?.cancel()
+        let attempt = (reconnectAttempts[cameraID] ?? 0) + 1
+        reconnectAttempts[cameraID] = attempt
+        let delay: TimeInterval
+        switch attempt {
+        case 1...3: delay = 3
+        case 4...6: delay = 10
+        case 7...10: delay = 30
+        default: delay = 60
+        }
+        reconnectTasks[cameraID] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
             guard let self, !Task.isCancelled else { return }
             guard self.camera(withID: cameraID) != nil, self.pipelineGeneration[cameraID] == generation else { return }
             self.reconnectCamera(cameraID)
@@ -1317,6 +1339,9 @@ final class AppModel {
     /// Removes a camera, stops its pipeline and deletes its events, regions and snapshots.
     func removeCamera(_ id: String) {
         guard cameras.contains(where: { $0.id == id }) else { return }
+        reconnectTasks.removeValue(forKey: id)?.cancel()
+        reconnectAttempts[id] = nil
+        streamingSince[id] = nil
         stopPipeline(for: id)
         for event in events where event.cameraID == id {
             if let path = event.snapshotPath { SnapshotStore.delete(path: path) }
