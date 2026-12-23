@@ -64,6 +64,9 @@ struct MainArea: View {
                 LiveScreen()
             case .camera(let id):
                 CameraScreen(cameraID: id)
+                    // Give each camera its own viewer/player state. Without this, switching
+                    // cameras reuses the previous camera's ViewerModel and its playback item.
+                    .id(id)
             case .inbox:
                 InboxScreen()
             case .history:
