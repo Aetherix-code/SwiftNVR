@@ -167,15 +167,7 @@ struct CameraScreen: View {
                     .buttonStyle(.plain)
                     .help(viewer.isPlaying ? "Pause" : "Play")
 
-                    GeometryReader { progressGeo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.2))
-                            Capsule()
-                                .fill(Theme.blue)
-                                .frame(width: max(0, progressGeo.size.width * viewer.progress))
-                        }
-                    }
-                    .frame(height: 4)
+                    Spacer(minLength: 0)
 
                     Text(hasVideo ? viewer.playerTimeText : "—")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))

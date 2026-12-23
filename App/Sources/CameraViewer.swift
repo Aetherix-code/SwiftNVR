@@ -135,11 +135,6 @@ final class CameraViewerModel {
         "\(Self.durationString(playerTime)) / \(Self.durationString(duration))"
     }
 
-    var progress: Double {
-        guard duration > 0 else { return 0 }
-        return min(max(playerTime / duration, 0), 1)
-    }
-
     var playheadHasRecording: Bool {
         compositionTime(for: playheadDate) != nil
     }
