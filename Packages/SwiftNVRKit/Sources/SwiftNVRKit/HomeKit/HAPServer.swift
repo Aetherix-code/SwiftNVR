@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import Network
+import os
 
 // MARK: - Delegate interface
 
@@ -657,9 +658,12 @@ public actor HAPServer {
         }
         let header = "EVENT/1.0 200 OK\r\nContent-Type: application/hap+json\r\nContent-Length: \(body.count)\r\n\r\n"
         let payload = Data(header.utf8) + body
+        var sent = 0
         for (connectionID, connection) in connections where subscriptions[connectionID]?.contains(reference) == true {
             await connection.sendEvent(payload)
+            sent += 1
         }
+        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP notify aid=\(aid, privacy: .public) iid=\(iid, privacy: .public) sent=\(sent, privacy: .public) connections=\(self.connections.count, privacy: .public)")
     }
 
     // MARK: Connections

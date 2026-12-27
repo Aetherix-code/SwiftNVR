@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Serves classic HomeKit Secure Video recording streams over HomeKit Data Stream (`dataSend`).
 ///
@@ -8,6 +9,8 @@ import Foundation
 /// prebuffer fragments and every subsequent fragment as `dataSend.data` events, chunked to the
 /// 256 KiB HDS chunk size. A hub `dataSend.close` / `dataSend.ack`, a closed HDS connection or
 /// `closeStream` ends the stream. One stream per camera is active at a time.
+private let hdsHandlerLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
+
 public actor HKSVRecordingDataStreamHandler {
     private struct ActiveStream {
         let cameraID: String
@@ -43,9 +46,11 @@ public actor HKSVRecordingDataStreamHandler {
     ) async {
         guard let requestID = message.id else { return }
         guard let cameraID = await connection.sessionContext else {
+            hdsHandlerLog.error("HDS open rejected: no camera session context")
             await reject(connection: connection, requestID: requestID, reason: .notAllowed)
             return
         }
+        hdsHandlerLog.notice("HDS open request camera=\(cameraID, privacy: .public) id=\(requestID, privacy: .public)")
         guard let open = HDSOpenRequest(message: message),
               open.target == HDSOpenRequest.controllerTarget || open.target == "home hub",
               open.type == HDSOpenRequest.cameraRecordingType else {
@@ -53,6 +58,7 @@ public actor HKSVRecordingDataStreamHandler {
             return
         }
         guard activeByCamera[cameraID] == nil, !pendingOpens.contains(cameraID) else {
+            hdsHandlerLog.notice("HDS open rejected busy camera=\(cameraID, privacy: .public)")
             await reject(connection: connection, requestID: requestID, reason: .busy)
             return
         }
@@ -60,6 +66,7 @@ public actor HKSVRecordingDataStreamHandler {
         defer { pendingOpens.remove(cameraID) }
 
         guard let pipeline = await pipelineProvider(cameraID) else {
+            hdsHandlerLog.error("HDS open rejected: no HKSV pipeline camera=\(cameraID, privacy: .public)")
             await reject(connection: connection, requestID: requestID, reason: .notAllowed)
             return
         }
@@ -71,6 +78,7 @@ public actor HKSVRecordingDataStreamHandler {
         let attachment = await pipeline.attachStream(
             prebufferDuration: pipeline.configuration.prebufferDuration
         )
+        hdsHandlerLog.notice("HDS open accepted camera=\(cameraID, privacy: .public) stream=\(open.streamID, privacy: .public) init=\(attachment.initializationSegment?.count ?? 0, privacy: .public) prebuffer=\(attachment.bufferedSegments.count, privacy: .public)")
         activeByCamera[cameraID] = ActiveStream(
             cameraID: cameraID,
             streamID: open.streamID,

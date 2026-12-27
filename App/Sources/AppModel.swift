@@ -4,6 +4,7 @@ import CryptoKit
 import ServiceManagement
 import Foundation
 import Observation
+import os
 import SwiftUI
 import SwiftNVRKit
 
@@ -135,6 +136,8 @@ private struct OpenEvent {
 
 /// The app's single source of truth. Cameras, events, regions and settings live in SQLite via
 /// `SwiftNVRKit`; views read and mutate them through this model and every change is persisted.
+private let homeKitLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
+
 @MainActor
 @Observable
 final class AppModel {
@@ -802,6 +805,7 @@ final class AppModel {
         for (cameraID, handle) in homeKitRecordingPipelines {
             guard desired[cameraID] != handle.configuration else { continue }
             homeKitRecordingPipelines.removeValue(forKey: cameraID)
+            homeKitLog.notice("HKSV pipeline removed camera=\(cameraID, privacy: .public) desired=\(desired[cameraID] != nil, privacy: .public)")
             Task { await handle.pipeline.stop() }
             if let handler = homeKitDataStreamHandler {
                 Task { await handler.closeStream(cameraID: cameraID, reason: .notAllowed) }
@@ -811,7 +815,11 @@ final class AppModel {
             }
         }
         for (cameraID, configuration) in desired where homeKitRecordingPipelines[cameraID] == nil {
-            guard let pipeline = try? HKSVRecordingPipeline(configuration: configuration) else { continue }
+            guard let pipeline = try? HKSVRecordingPipeline(configuration: configuration) else {
+                homeKitLog.error("HKSV pipeline create failed camera=\(cameraID, privacy: .public) \(configuration.videoWidth, privacy: .public)x\(configuration.videoHeight, privacy: .public)")
+                continue
+            }
+            homeKitLog.notice("HKSV pipeline created camera=\(cameraID, privacy: .public) \(configuration.videoWidth, privacy: .public)x\(configuration.videoHeight, privacy: .public) audio=\(configuration.audioEnabled, privacy: .public)")
             homeKitRecordingPipelines[cameraID] = HomeKitRecordingHandle(
                 pipeline: pipeline,
                 configuration: configuration
@@ -859,6 +867,7 @@ final class AppModel {
               let target = homeKitMotionIIDs[cameraID],
               homeKitMotionState[cameraID] != active else { return }
         homeKitMotionState[cameraID] = active
+        homeKitLog.notice("motion notify camera=\(cameraID, privacy: .public) aid=\(target.aid, privacy: .public) iid=\(target.iid, privacy: .public) active=\(active, privacy: .public)")
         homeKitDelegate?.setValue(.bool(active), aid: target.aid, iid: target.iid)
         Task {
             await server.notify(aid: target.aid, iid: target.iid, value: .bool(active))
@@ -1245,6 +1254,11 @@ final class AppModel {
         }
         pipeline.setPreviewInterval(previewInterval(for: camera.id))
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
+        // A camera that came online after the bridge started (or reconnected) needs its HKSV
+        // recording pipeline armed and its decoded frames tapped.
+        if homeKitDelegate != nil {
+            reconcileHomeKitRecordingPipelines()
+        }
 
         if separateDetection {
             if shouldUseONVIFMotionTrigger(for: camera) {

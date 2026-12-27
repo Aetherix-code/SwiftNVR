@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftNVRKit
 
 /// Connects SwiftNVR's accessory database, camera pipelines and characteristic state to the HAP
@@ -8,6 +9,8 @@ import SwiftNVRKit
 /// answers characteristic reads/writes, handles legacy RTP live-stream setup and `/resource`
 /// snapshots, and holds the HomeKit Secure Video recording state (selected recording
 /// configuration, recording/active switches, audio and snapshot toggles) per camera.
+private let homeKitDelegateLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
+
 @MainActor
 final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private struct PendingSetup {
@@ -381,8 +384,10 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 context: cameraID
             )
             overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(response)
+            homeKitDelegateLog.notice("HDS transport setup camera=\(cameraID, privacy: .public) bytes=\(response.count, privacy: .public)")
             return .success(.tlv8(response))
         } catch {
+            homeKitDelegateLog.error("HDS transport setup failed camera=\(cameraID, privacy: .public) \(String(describing: error), privacy: .public)")
             return .failure(.invalidValueInRequest)
         }
     }
