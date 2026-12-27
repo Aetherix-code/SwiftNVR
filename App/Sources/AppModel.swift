@@ -212,6 +212,7 @@ final class AppModel {
     @ObservationIgnored private var homeKitMotionState: [String: Bool] = [:]
     @ObservationIgnored private let homeKitMediaRouter = HomeKitMediaRouter()
     @ObservationIgnored private var homeKitDataStreamServer: HAPDataStreamServer?
+    @ObservationIgnored private var homeKitRecordingPipelines: [String: HKSVRecordingPipeline] = [:]
 
     init() {
         var loaded: AppDatabase
@@ -311,6 +312,11 @@ final class AppModel {
         homeKitTask?.cancel()
         homeKitMonitorTask?.cancel()
         homeKitAddresses = []
+        let recordingPipelines = homeKitRecordingPipelines
+        homeKitRecordingPipelines.removeAll()
+        for pipeline in recordingPipelines.values {
+            Task { await pipeline.stop() }
+        }
         homeKitDelegate?.shutdown()
         if let hds = homeKitDataStreamServer {
             homeKitDataStreamServer = nil
@@ -550,6 +556,7 @@ final class AppModel {
         homeKitMotionState = [:]
         homeKitMediaRouter.removeAll()
         guard generation == homeKitGeneration, homeKitBridge.enabled else {
+            clearHomeKitRecordingPipelines()
             if generation == homeKitGeneration {
                 homeKitRuntime = .stopped
                 homeKitAddresses = []
@@ -564,6 +571,7 @@ final class AppModel {
             if generation != homeKitGeneration || Task.isCancelled { return }
 
             let accessoryDatabase = makeHomeKitAccessoryDatabase(identity: identity)
+            reconcileHomeKitRecordingPipelines()
             let cameraIDs = Self.cameraIDByAID(in: accessoryDatabase)
             let mediaRouter = homeKitMediaRouter
             let hdsServer = HAPDataStreamServer()
@@ -577,6 +585,9 @@ final class AppModel {
                 cameraIDByAID: cameraIDs,
                 mediaRouter: mediaRouter,
                 dataStreamServer: hdsServer,
+                recordingPipelineProvider: { [weak self] cameraID in
+                    self?.homeKitRecordingPipelines[cameraID]
+                },
                 snapshotProvider: { [weak self] cameraID, width, height in
                     guard let self else { return nil }
                     return self.homeKitSnapshotJPEG(cameraID: cameraID, width: width, height: height)
@@ -691,6 +702,16 @@ final class AppModel {
             }) else { continue }
             let configuration = HKSV2CameraConfiguration(
                 sensorUUID: Self.stableSensorUUID(spec.id),
+                videoTiers: [
+                    HKSVVideoStreamTier(
+                        identifier: 1,
+                        quality: .high,
+                        targetAverageBitrateKbps: 2000,
+                        width: 1280,
+                        height: 720,
+                        frameRate: 30
+                    ),
+                ],
                 motionSensorName: spec.name
             )
             database.accessories[index] = HKSV2CameraAccessoryBuilder.appendHKSV2Services(
@@ -701,7 +722,7 @@ final class AppModel {
         return database
     }
 
-    private static func stableSensorUUID(_ seed: String) -> UUID {
+    static func stableSensorUUID(_ seed: String) -> UUID {
         let digest = SHA256.hash(data: Data(seed.utf8))
         var bytes = Array(digest.prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x40
@@ -754,12 +775,66 @@ final class AppModel {
         return SnapshotStore.jpegData(from: image, maxPixelSize: maxPixelSize, quality: 0.8)
     }
 
+    private func reconcileHomeKitRecordingPipelines() {
+        let desired = Set(cameras.filter { $0.homeKitMode == .hksv2 && $0.isLive }.map(\.id))
+        for (cameraID, pipeline) in homeKitRecordingPipelines where !desired.contains(cameraID) {
+            homeKitRecordingPipelines.removeValue(forKey: cameraID)
+            Task { await pipeline.stop() }
+        }
+        for cameraID in desired where homeKitRecordingPipelines[cameraID] == nil {
+            let configuration = HKSVRecordingConfiguration(validateClipsWithAVFoundation: false)
+            if let pipeline = try? HKSVRecordingPipeline(configuration: configuration) {
+                homeKitRecordingPipelines[cameraID] = pipeline
+            }
+        }
+        for (cameraID, handle) in pipelines {
+            installHomeKitTaps(on: handle.pipeline, cameraID: cameraID)
+        }
+        for cameraID in desired {
+            guard let pipeline = homeKitRecordingPipelines[cameraID], let since = streamingSince[cameraID] else { continue }
+            let anchor = HKSVWallClockAnchor(wallClock: since, mediaTime: .zero)
+            Task { await pipeline.updateWallClockAnchor(anchor) }
+        }
+    }
+
+    private func clearHomeKitRecordingPipelines() {
+        let existing = homeKitRecordingPipelines
+        homeKitRecordingPipelines.removeAll()
+        for pipeline in existing.values {
+            Task { await pipeline.stop() }
+        }
+        for (cameraID, handle) in pipelines {
+            installHomeKitTaps(on: handle.pipeline, cameraID: cameraID)
+        }
+    }
+
+    private func installHomeKitTaps(on pipeline: CameraPipeline, cameraID: String) {
+        let router = homeKitMediaRouter
+        pipeline.setVideoTap { frame in
+            router.handleVideo(cameraID: cameraID, frame: frame)
+        }
+        if let recorder = homeKitRecordingPipelines[cameraID] {
+            pipeline.setDecodedFrameTap(recorder.cameraDecodedFrameTap())
+            let recorderAudioTap = recorder.cameraAudioTap()
+            pipeline.setAudioTap { tap in
+                router.handleAudio(cameraID: cameraID, tap: tap)
+                recorderAudioTap(tap)
+            }
+        } else {
+            pipeline.setDecodedFrameTap(nil)
+            pipeline.setAudioTap { tap in
+                router.handleAudio(cameraID: cameraID, tap: tap)
+            }
+        }
+    }
+
     private func notifyHomeKitMotion(cameraID: String, active: Bool) {
         guard let server = homeKitServer,
               let target = homeKitMotionIIDs[cameraID],
               homeKitMotionState[cameraID] != active else { return }
         homeKitMotionState[cameraID] = active
         homeKitDelegate?.setValue(.bool(active), aid: target.aid, iid: target.iid)
+        homeKitDelegate?.handleHKSVMotion(cameraID: cameraID, active: active)
         Task {
             await server.notify(aid: target.aid, iid: target.iid, value: .bool(active))
         }
@@ -1136,14 +1211,7 @@ final class AppModel {
             generatePreview: true,
             includeAudio: true
         )
-        let mediaRouter = homeKitMediaRouter
-        let streamCameraID = camera.id
-        pipeline.setVideoTap { frame in
-            mediaRouter.handleVideo(cameraID: streamCameraID, frame: frame)
-        }
-        pipeline.setAudioTap { tap in
-            mediaRouter.handleAudio(cameraID: streamCameraID, tap: tap)
-        }
+        installHomeKitTaps(on: pipeline, cameraID: camera.id)
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
                 guard !Task.isCancelled, let self else { break }
@@ -1355,7 +1423,12 @@ final class AppModel {
         // failed cameras (including connection failures at startup) with increasing delays.
         if update.status.isStreaming, update.frameIndex > 0 {
             if streamingSince[cameraID] == nil {
-                streamingSince[cameraID] = Date()
+                let now = Date()
+                streamingSince[cameraID] = now
+                if let recorder = homeKitRecordingPipelines[cameraID] {
+                    let anchor = HKSVWallClockAnchor(wallClock: now, mediaTime: .zero)
+                    Task { await recorder.updateWallClockAnchor(anchor) }
+                }
             }
             if reconnectAttempts[cameraID] != nil || reconnectTasks[cameraID] != nil {
                 reconnectAttempts[cameraID] = nil

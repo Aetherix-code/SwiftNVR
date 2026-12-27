@@ -71,6 +71,19 @@ providers so surfaces, text and borders adapt automatically in light and dark mo
 New events get `inInbox = camera.sendToInbox`; the Inbox and its badge only count `inInbox`
 events, and the Inbox can mark all currently filtered events reviewed at once.
 
+## HomeKit bridge
+
+`SwiftNVRKit/HomeKit/` implements a HAP accessory server in pure Swift (Network.framework +
+CryptoKit): SRP Pair Setup/Verify, encrypted sessions, pairings, Bonjour `_hap._tcp`, accessory
+database and characteristic callbacks, legacy camera RTP/SRTP streaming (H.264 + Opus +
+snapshots), HKSV v2 (HAP 17.99) service profiles, HKSV Data Stream (HDS) transport, PKCS#10 CSR
+and mTLS CMAF uploader, HEVC encoder, fragmented-MP4 muxer and a per-camera HKSV recording
+buffer. `HAPSQLitePairingStore` persists bridge identity, pairings and failed-auth attempts in
+the `homekit_bridge`/`homekit_pairing` tables. The app (`HomeKitBridgeDelegate`,
+`HomeKitMediaStreaming`, `HomeKitSettingsPanel`) wires camera pipeline taps, live RTP streams,
+snapshots, motion notifications, provisioning and CMAF clip upload; per-camera `HomeKitMode`
+selects Off, Automatic, Legacy RTP or HKSV v2.
+
 ## Recording pipeline
 
 - `StreamRecorder` (SwiftNVRKit) receives the compressed H.264 access units from

@@ -119,9 +119,15 @@ cd Packages/SwiftNVRKit && swift test
   Information, camera streaming/recording service profiles and a Motion sensor driven by
   detection activity. Each camera has a **HomeKit** mode in its editor and in Settings →
   HomeKit: **Off**, **Automatic**, **Legacy RTP** or **HKSV v2**. Multiple camera modes can
-  coexist in one bridge. Pairing and accessory publication are implemented; native
-  legacy RTP live view (H.264 + Opus over SRTP) and camera snapshot `/resource` requests are
-  wired; HKSV recording/WebRTC/HDS/CMAF media transport is the next phase.
+  coexist in one bridge. Legacy RTP live view (H.264 + Opus over SRTP), camera snapshot
+  `/resource` requests, HomeKit Data Stream setup, and HKSV v2 (HAP 17.99) services are wired:
+  the v2 profile publishes Camera Capabilities, Global Operating Mode, Motion Zones, Buffer
+  Management, Multi-Tier RTP, WebRTC Stream Management, Recording Management, Key Management
+  and Client Certificate Management; the app handles CSR/certificate, Camera Key, publishing
+  point and buffer commands, and encodes a 720p HEVC + Opus buffer for CMAF clip upload.
+  Remaining HomeKit work: WebRTC live view and multi-tier RTP media, classic HDS dataSend
+  recording streams, multi-tier video ladder encoding, and validation against a real Apple
+  Home hub (certificate provisioning, CMAF ingest, HDS keys).
 - **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
   reconnects automatically after a drop. Detection runs in its own task so slow object classes
@@ -141,7 +147,7 @@ cd Packages/SwiftNVRKit && swift test
 ## Not implemented yet
 
 - H.265 streams (H.264 only)
-- HomeKit HKSV v2 recording/WebRTC media transport (pairing, accessory publication, legacy RTP live view, snapshots, per-camera modes and motion notifications are implemented)
+- HomeKit WebRTC live view / multi-tier RTP and real Apple Home hub validation (pairing, legacy RTP live view, snapshots, HKSV v2 services, provisioning and single-tier HKSV recording/CMAF upload are implemented)
 - Notifications and remote/pairing clients
 
 ## Building & distribution
