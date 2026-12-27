@@ -202,7 +202,7 @@ struct HAPCameraProfileTests {
 
         // Camera accessory (aid 2).
         let camera = database.accessories[1]
-        let expectedServices = ["3E"] + Array(repeating: "110", count: HAPCameraAccessorySpec.defaultStreamCount) + ["112", "21A", "85", "129", "204"]
+        let expectedServices = ["3E", "110", "112", "21A", "85", "129", "204"] + Array(repeating: "110", count: HAPCameraAccessorySpec.defaultStreamCount - 1)
         #expect(camera.services.map(\.type) == expectedServices)
         let rtpServices = camera.services.filter { $0.type == "110" }
         #expect(rtpServices.count == HAPCameraAccessorySpec.defaultStreamCount)
@@ -232,6 +232,23 @@ struct HAPCameraProfileTests {
                 #expect(next.iid > lastUsed, "service iids follow the previous service's characteristics")
             }
         }
+    }
+
+    @Test("extra stream slots do not shift existing camera service IIDs")
+    func stableIIDsWithMultipleStreams() throws {
+        let identity = makeTestIdentity()
+        let base = HAPCameraAccessorySpec(id: "cam-1", name: "Porch", streamCount: 1)
+        let multi = HAPCameraAccessorySpec(id: "cam-1", name: "Porch", streamCount: 8)
+        let single = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: [base]).accessories[1]
+        let expanded = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: [multi]).accessories[1]
+        func iid(_ accessory: HAPAccessory, serviceType: String, characteristicType: String) -> Int? {
+            accessory.services.first(where: { $0.type == serviceType })?
+                .characteristics.first(where: { $0.type == characteristicType })?.iid
+        }
+        #expect(iid(single, serviceType: "85", characteristicType: "22") == iid(expanded, serviceType: "85", characteristicType: "22"))
+        #expect(iid(single, serviceType: "204", characteristicType: "205") == iid(expanded, serviceType: "204", characteristicType: "205"))
+        #expect(iid(single, serviceType: "129", characteristicType: "131") == iid(expanded, serviceType: "129", characteristicType: "131"))
+        #expect(iid(single, serviceType: "110", characteristicType: "118") == iid(expanded, serviceType: "110", characteristicType: "118"))
     }
 
     @Test("camera services expose the expected characteristics, formats and permissions")

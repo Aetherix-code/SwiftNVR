@@ -258,8 +258,8 @@ public enum HAPCameraAccessoryBuilder {
         let audioConfigurationValue = supportedAudioStreamConfiguration(spec.streaming).base64EncodedString()
         let rtpConfigurationValue = supportedRTPConfiguration(cryptoSuites: spec.streaming.srtpCryptoSuites).base64EncodedString()
         let streamCount = max(1, min(spec.streamCount, 16))
-        for _ in 0..<streamCount {
-            let rtp = builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
+        func makeRTPStreamService() -> HAPService {
+            builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
                 [
                     node.characteristic(
                         HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
@@ -273,8 +273,12 @@ public enum HAPCameraAccessoryBuilder {
                     node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite], .tlv8),
                 ]
             }
-            services.append(rtp)
         }
+        // Keep the first stream service in the original position so the IIDs of the microphone,
+        // motion sensor, HDS transport and recording services remain stable for controllers that
+        // cached the earlier single-stream accessory database. Extra simultaneous stream slots
+        // are appended after the recording service.
+        services.append(makeRTPStreamService())
 
         // Microphone (HAP cameras expose audio input; live audio is carried in the RTP stream).
         let microphone = builder.service(HAPServiceType.microphone) { node in
@@ -367,6 +371,12 @@ public enum HAPCameraAccessoryBuilder {
             ]
         }
         services.append(recording)
+
+        if streamCount > 1 {
+            for _ in 1..<streamCount {
+                services.append(makeRTPStreamService())
+            }
+        }
 
         return HAPAccessory(aid: aid, services: services)
     }
