@@ -57,6 +57,12 @@ struct LiveScreen: View {
                 .scrollIndicators(.hidden)
             }
         }
+        .onAppear {
+            model.setLiveGridColumns(columns)
+        }
+        .onChange(of: columns) { _, newColumns in
+            model.setLiveGridColumns(newColumns)
+        }
     }
 
     private var emptyState: some View {

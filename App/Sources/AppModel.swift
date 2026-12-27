@@ -312,6 +312,7 @@ final class AppModel {
     @ObservationIgnored private var viewerPlaybackCameraID: String?
     @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
     @ObservationIgnored private var lastSidebarFrameUpdate: [String: Date] = [:]
+    @ObservationIgnored private var liveGridColumns = 3
     @ObservationIgnored private var onvifMonitors: [String: ONVIFMonitorHandle] = [:]
     @ObservationIgnored private var onvifMotionActive: [String: Bool] = [:]
     @ObservationIgnored private var onvifStopTasks: [String: Task<Void, Never>] = [:]
@@ -2441,7 +2442,7 @@ final class AppModel {
 
     /// Maximum preview-image dimension for a camera's current UI presentation. The active
     /// camera/fullscreen feed gets a crisp 2560px preview (native 1440p and 4K downscaled)
-    /// while thumbnails/live-wall tiles stay cheaper to convert.
+    /// while thumbnails/live-wall tiles stay sized to their actual grid layout.
     private func previewMaxDimension(for cameraID: String) -> Int {
         if let fullscreenCameraID {
             return fullscreenCameraID == cameraID ? 2560 : 1024
@@ -2450,9 +2451,24 @@ final class AppModel {
         case .camera(let id):
             return id == cameraID ? 2560 : 1024
         case .live:
-            return 1536
+            switch liveGridColumns {
+            case 1: return 2560
+            case 2: return 1280
+            default: return 1024
+            }
         default:
             return 1024
+        }
+    }
+
+    /// Updates the Live wall preview sizes when the user changes the grid layout so 3×3 tiles
+    /// don't pay for 1536px conversions while a 1-column view still stays crisp.
+    func setLiveGridColumns(_ columns: Int) {
+        let clamped = min(max(columns, 1), 4)
+        guard clamped != liveGridColumns else { return }
+        liveGridColumns = clamped
+        if route == .live {
+            updatePreviewIntervals()
         }
     }
 

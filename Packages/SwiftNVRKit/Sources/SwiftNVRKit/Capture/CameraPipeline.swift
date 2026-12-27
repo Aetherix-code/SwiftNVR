@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import VideoToolbox
 
 // MARK: - Public types
 
@@ -946,6 +947,7 @@ public final class CameraPipeline: @unchecked Sendable {
         }
 
         var depacketizer = H264Depacketizer()
+        let previewFrameScaler = PreviewFrameScaler()
         let audioCodec = info.audio?.codec ?? .aac
         let isG711 = audioCodec == .pcma || audioCodec == .pcmu
         var audioDepacketizer: AACDepacketizer? = includeAudio && !isG711 ? info.audio.map {
@@ -1127,7 +1129,7 @@ public final class CameraPipeline: @unchecked Sendable {
             let previewNow = Date()
             if generatePreview,
                previewSettings.interval == 0 || previewNow.timeIntervalSince(lastPreviewDate) >= previewSettings.interval,
-               let image = Self.makeCGImage(from: pixelBuffer, maxDimension: previewSettings.maxDimension) {
+               let image = Self.makeCGImage(from: pixelBuffer, maxDimension: previewSettings.maxDimension, scaler: previewFrameScaler) {
                 lastPreviewDate = previewNow
                 emit(
                     continuation,
@@ -1161,14 +1163,14 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Converts a decoded pixel buffer (BGRA, 420v or 420f) into a downscaled BGRA CGImage
     /// using vImage. `maxDimension` bounds the output size; active live views request a larger
     /// preview so 4K/1440p cameras stay sharp on Retina displays.
-    private static func makeCGImage(from pixelBuffer: CVPixelBuffer, maxDimension: Int) -> CGImage? {
+    private static func makeCGImage(from pixelBuffer: CVPixelBuffer, maxDimension: Int, scaler: PreviewFrameScaler?) -> CGImage? {
         switch CVPixelBufferGetPixelFormatType(pixelBuffer) {
         case kCVPixelFormatType_32BGRA:
             return makeCGImageFromBGRA(pixelBuffer, maxDimension: maxDimension)
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
-            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: true, maxDimension: maxDimension)
+            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: true, maxDimension: maxDimension, scaler: scaler)
         case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
-            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: false, maxDimension: maxDimension)
+            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: false, maxDimension: maxDimension, scaler: scaler)
         default:
             return nil
         }
@@ -1232,7 +1234,12 @@ public final class CameraPipeline: @unchecked Sendable {
         return makePreviewCGImage(data: data, width: outputWidth, height: outputHeight, bytesPerRow: tightRow)
     }
 
-    private static func makeCGImageFromBiPlanar420(_ pixelBuffer: CVPixelBuffer, videoRange: Bool, maxDimension: Int) -> CGImage? {
+    private static func makeCGImageFromBiPlanar420(
+        _ pixelBuffer: CVPixelBuffer,
+        videoRange: Bool,
+        maxDimension: Int,
+        scaler: PreviewFrameScaler?
+    ) -> CGImage? {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0 else { return nil }
@@ -1240,14 +1247,65 @@ public final class CameraPipeline: @unchecked Sendable {
         // Keep preview dimensions even so the 4:2:0 chroma planes stay aligned.
         let outputWidth = max(2, (Int((Double(width) * scale).rounded()) / 2) * 2)
         let outputHeight = max(2, (Int((Double(height) * scale).rounded()) / 2) * 2)
+
+        // Scale NV12 on the GPU/IOSurface accelerator first; only the (much smaller) color
+        // conversion remains on the CPU. Falls back to vImage scaling below if unavailable.
+        var working = pixelBuffer
+        if (outputWidth != width || outputHeight != height),
+           let scaler,
+           let scaled = scaler.scaledBuffer(
+               from: pixelBuffer,
+               format: CVPixelBufferGetPixelFormatType(pixelBuffer),
+               width: outputWidth,
+               height: outputHeight
+           ) {
+            working = scaled
+        }
+        let workWidth = CVPixelBufferGetWidth(working)
+        let workHeight = CVPixelBufferGetHeight(working)
+        guard workWidth > 0, workHeight > 0 else { return nil }
+
+        CVPixelBufferLockBaseAddress(working, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(working, .readOnly) }
+        guard let sourceY = CVPixelBufferGetBaseAddressOfPlane(working, 0),
+              let sourceCbCr = CVPixelBufferGetBaseAddressOfPlane(working, 1),
+              var info = PreviewColorConverter.shared.info(videoRange: videoRange) else { return nil }
+
+        if workWidth == outputWidth, workHeight == outputHeight {
+            let chromaWidth = outputWidth / 2
+            let chromaHeight = outputHeight / 2
+            let tightRow = outputWidth * 4
+            var bgra = Data(count: tightRow * outputHeight)
+            let convError: vImage_Error = bgra.withUnsafeMutableBytes { dRaw in
+                guard let dBase = dRaw.baseAddress else { return kvImageUnknownFlagsBit }
+                var srcY = vImage_Buffer(
+                    data: sourceY,
+                    height: vImagePixelCount(outputHeight),
+                    width: vImagePixelCount(outputWidth),
+                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(working, 0)
+                )
+                var srcC = vImage_Buffer(
+                    data: sourceCbCr,
+                    height: vImagePixelCount(chromaHeight),
+                    width: vImagePixelCount(chromaWidth),
+                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(working, 1)
+                )
+                var dst = vImage_Buffer(
+                    data: dBase,
+                    height: vImagePixelCount(outputHeight),
+                    width: vImagePixelCount(outputWidth),
+                    rowBytes: tightRow
+                )
+                let permute: [UInt8] = [3, 2, 1, 0] // ARGB -> BGRA (little-endian premultiplied-first CGImage)
+                return vImageConvert_420Yp8_CbCr8ToARGB8888(&srcY, &srcC, &dst, &info, permute, 255, vImage_Flags(kvImageNoFlags))
+            }
+            guard convError == kvImageNoError else { return nil }
+            return makePreviewCGImage(data: bgra, width: outputWidth, height: outputHeight, bytesPerRow: tightRow)
+        }
+
+        // Fallback: vImage scaling + conversion when hardware scaling is unavailable.
         let chromaWidth = outputWidth / 2
         let chromaHeight = outputHeight / 2
-
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-        guard let sourceY = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
-              let sourceCbCr = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1) else { return nil }
-
         var yData = Data(count: outputWidth * outputHeight)
         var cbCrData = Data(count: chromaWidth * 2 * chromaHeight)
         let scaled = yData.withUnsafeMutableBytes { yRaw -> Bool in
@@ -1255,9 +1313,9 @@ public final class CameraPipeline: @unchecked Sendable {
                 guard let yBase = yRaw.baseAddress, let cBase = cRaw.baseAddress else { return false }
                 var srcY = vImage_Buffer(
                     data: sourceY,
-                    height: vImagePixelCount(height),
-                    width: vImagePixelCount(width),
-                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+                    height: vImagePixelCount(workHeight),
+                    width: vImagePixelCount(workWidth),
+                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(working, 0)
                 )
                 var dstY = vImage_Buffer(
                     data: yBase,
@@ -1270,9 +1328,9 @@ public final class CameraPipeline: @unchecked Sendable {
 
                 var srcC = vImage_Buffer(
                     data: sourceCbCr,
-                    height: vImagePixelCount((height + 1) / 2),
-                    width: vImagePixelCount((width + 1) / 2),
-                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
+                    height: vImagePixelCount((workHeight + 1) / 2),
+                    width: vImagePixelCount((workWidth + 1) / 2),
+                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(working, 1)
                 )
                 var dstC = vImage_Buffer(
                     data: cBase,
@@ -1285,8 +1343,6 @@ public final class CameraPipeline: @unchecked Sendable {
             }
         }
         guard scaled else { return nil }
-
-        guard var info = PreviewColorConverter.shared.info(videoRange: videoRange) else { return nil }
 
         let tightRow = outputWidth * 4
         var bgra = Data(count: tightRow * outputHeight)
@@ -1325,6 +1381,51 @@ public final class CameraPipeline: @unchecked Sendable {
         )
     }
 
+}
+
+/// Hardware-accelerated NV12 preview downscaler backed by VTPixelTransferSession and pooled
+/// IOSurface pixel buffers. One instance lives on each pipeline's reader task.
+private final class PreviewFrameScaler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sessions: [OSType: VTPixelTransferSession] = [:]
+    private var pools: [String: CVPixelBufferPool] = [:]
+
+    func scaledBuffer(from source: CVPixelBuffer, format: OSType, width: Int, height: Int) -> CVPixelBuffer? {
+        lock.lock()
+        defer { lock.unlock() }
+        let session: VTPixelTransferSession
+        if let existing = sessions[format] {
+            session = existing
+        } else {
+            var created: VTPixelTransferSession?
+            guard VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &created) == noErr,
+                  let created else { return nil }
+            sessions[format] = created
+            session = created
+        }
+        let key = "\(format)-\(width)x\(height)"
+        let pool: CVPixelBufferPool
+        if let existing = pools[key] {
+            pool = existing
+        } else {
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: format,
+                kCVPixelBufferWidthKey: width,
+                kCVPixelBufferHeightKey: height,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            ]
+            var created: CVPixelBufferPool?
+            guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &created) == kCVReturnSuccess,
+                  let created else { return nil }
+            pools[key] = created
+            pool = created
+        }
+        var destination: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &destination) == kCVReturnSuccess,
+              let destination else { return nil }
+        guard VTPixelTransferSessionTransferImage(session, from: source, to: destination) == noErr else { return nil }
+        return destination
+    }
 }
 
 /// Caches the vImage Y'CbCr -> BGRA conversion descriptor used for UI preview frames so it is
