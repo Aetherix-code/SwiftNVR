@@ -1,0 +1,1761 @@
+import CoreMedia
+import Foundation
+
+// MARK: - NAL unit helpers
+
+/// Helpers for the two NAL unit framings used around ISO BMFF video samples.
+public enum MP4NALUnits {
+    /// Concatenates raw NAL units (without start codes or length prefixes) into 4-byte big-endian
+    /// length-prefixed sample data (AVCC/HVCC framing, as stored in `mdat` for `avc1`/`hvc1`).
+    public static func lengthPrefixedData(from nalUnits: [Data]) -> Data {
+        let total = nalUnits.reduce(0) { $0 + 4 + $1.count }
+        var data = Data(capacity: total)
+        for nal in nalUnits {
+            let length = UInt32(nal.count)
+            data.append(UInt8(truncatingIfNeeded: length >> 24))
+            data.append(UInt8(truncatingIfNeeded: length >> 16))
+            data.append(UInt8(truncatingIfNeeded: length >> 8))
+            data.append(UInt8(truncatingIfNeeded: length))
+            data.append(nal)
+        }
+        return data
+    }
+
+    /// Splits 4-byte big-endian length-prefixed sample data into NAL units. Returns an empty
+    /// array for empty input and nil when the data is malformed (truncated or zero-length NAL).
+    public static func splitLengthPrefixed(_ data: Data) -> [Data]? {
+        let bytes = [UInt8](data)
+        if bytes.isEmpty { return [] }
+        var units: [Data] = []
+        var offset = 0
+        while offset + 4 <= bytes.count {
+            let length = Int(bytes[offset]) << 24
+                | Int(bytes[offset + 1]) << 16
+                | Int(bytes[offset + 2]) << 8
+                | Int(bytes[offset + 3])
+            offset += 4
+            guard length > 0, length <= bytes.count - offset else { return nil }
+            units.append(Data(bytes[offset..<(offset + length)]))
+            offset += length
+        }
+        guard offset == bytes.count else { return nil }
+        return units
+    }
+
+    /// Joins NAL units with 4-byte Annex-B start codes (`00 00 00 01`).
+    public static func annexBData(from nalUnits: [Data]) -> Data {
+        var data = Data()
+        for nal in nalUnits {
+            data.append(contentsOf: [0, 0, 0, 1])
+            data.append(nal)
+        }
+        return data
+    }
+
+    /// Splits Annex-B byte-stream data (3- or 4-byte start codes) into NAL units, dropping
+    /// trailing zero padding bytes between start codes.
+    public static func splitAnnexB(_ data: Data) -> [Data] {
+        splitAnnexB([UInt8](data))
+    }
+
+    static func splitAnnexB(_ bytes: [UInt8]) -> [Data] {
+        var nalStarts: [Int] = []
+        var index = 0
+        while index + 2 < bytes.count {
+            if bytes[index] == 0, bytes[index + 1] == 0, bytes[index + 2] == 1 {
+                nalStarts.append(index + 3)
+                index += 3
+            } else {
+                index += 1
+            }
+        }
+        guard !nalStarts.isEmpty else { return [] }
+        var units: [Data] = []
+        for (offset, start) in nalStarts.enumerated() {
+            var end = offset + 1 < nalStarts.count ? nalStarts[offset + 1] - 3 : bytes.count
+            while end > start, bytes[end - 1] == 0 {
+                end -= 1
+            }
+            if end > start {
+                units.append(Data(bytes[start..<end]))
+            }
+        }
+        return units
+    }
+
+    /// Removes parameter-set NAL units (HEVC VPS/SPS/PPS = 32/33/34, H.264 SPS/PPS = 7/8) from
+    /// 4-byte length-prefixed sample data. Returns nil if `data` is malformed or only contains
+    /// parameter sets; returns `data` unchanged when no parameter sets are present.
+    static func stripParameterSets(fromLengthPrefixed data: Data, isHEVC: Bool) -> Data? {
+        let bytes = [UInt8](data)
+        guard !bytes.isEmpty else { return nil }
+        var ranges: [(start: Int, count: Int)] = []
+        var needsRewrite = false
+        var offset = 0
+        while offset + 4 <= bytes.count {
+            let length = Int(bytes[offset]) << 24
+                | Int(bytes[offset + 1]) << 16
+                | Int(bytes[offset + 2]) << 8
+                | Int(bytes[offset + 3])
+            let nalStart = offset + 4
+            guard length > 0, length <= bytes.count - nalStart else { return nil }
+            let type = isHEVC ? Int((bytes[nalStart] >> 1) & 0x3F) : Int(bytes[nalStart] & 0x1F)
+            let isParameterSet = isHEVC ? (type == 32 || type == 33 || type == 34) : (type == 7 || type == 8)
+            if isParameterSet {
+                needsRewrite = true
+            } else {
+                ranges.append((offset, 4 + length))
+            }
+            offset = nalStart + length
+        }
+        guard offset == bytes.count, !ranges.isEmpty else { return nil }
+        if !needsRewrite { return data }
+        var output = Data(capacity: ranges.reduce(0) { $0 + $1.count })
+        for range in ranges {
+            output.append(contentsOf: bytes[range.start..<(range.start + range.count)])
+        }
+        return output
+    }
+}
+
+// MARK: - Sample flags
+
+/// ISO/IEC 14496-12 `trun` sample flags used by the muxer.
+///
+/// Layout (MSB first): reserved(4) | is_leading(2) | sample_depends_on(2) |
+/// sample_is_depended_on(2) | sample_has_redundancy(2) | sample_padding_value(3) |
+/// sample_is_non_sync_sample(1) | sample_degradation_priority(16).
+public enum MP4SampleFlags {
+    /// Independent sync sample: sample_depends_on = 2, sample_is_non_sync_sample = 0.
+    public static let sync: UInt32 = 0x0200_0000
+    /// Delta sample: sample_depends_on = 1, sample_is_non_sync_sample = 1.
+    public static let nonSync: UInt32 = 0x0101_0000
+}
+
+// MARK: - Parameter sets / codec configuration
+
+/// H.264 decoder configuration: one or more SPS (NAL type 7) and PPS (NAL type 8) NAL units
+/// without start codes or length prefixes.
+public struct H264ParameterSets: Sendable, Equatable {
+    public let sps: [Data]
+    public let pps: [Data]
+
+    public init(sps: [Data], pps: [Data]) {
+        self.sps = sps
+        self.pps = pps
+    }
+
+    public init(sps: Data, pps: Data) {
+        self.init(sps: [sps], pps: [pps])
+    }
+
+    /// Extracts SPS/PPS from a CoreMedia H.264 format description.
+    public init(formatDescription: CMVideoFormatDescription) throws {
+        var count = 0
+        let countStatus = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+            formatDescription,
+            parameterSetIndex: 0,
+            parameterSetPointerOut: nil,
+            parameterSetSizeOut: nil,
+            parameterSetCountOut: &count,
+            nalUnitHeaderLengthOut: nil
+        )
+        guard countStatus == noErr, count > 0 else {
+            throw FragmentedMP4MuxerError.parameterSetExtractionFailed(countStatus)
+        }
+        var sps: [Data] = []
+        var pps: [Data] = []
+        for index in 0..<count {
+            var pointer: UnsafePointer<UInt8>?
+            var size = 0
+            let status = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                formatDescription,
+                parameterSetIndex: index,
+                parameterSetPointerOut: &pointer,
+                parameterSetSizeOut: &size,
+                parameterSetCountOut: nil,
+                nalUnitHeaderLengthOut: nil
+            )
+            guard status == noErr, let pointer, size > 0 else {
+                throw FragmentedMP4MuxerError.parameterSetExtractionFailed(status)
+            }
+            let data = Data(bytes: pointer, count: size)
+            guard let first = data.first else { continue }
+            switch first & 0x1F {
+            case 7: sps.append(data)
+            case 8: pps.append(data)
+            default: break
+            }
+        }
+        guard !sps.isEmpty, !pps.isEmpty else {
+            throw FragmentedMP4MuxerError.incompleteParameterSets("H.264 format description has no SPS/PPS")
+        }
+        self.init(sps: sps, pps: pps)
+    }
+
+    /// Collects SPS and PPS NAL units from a list of NAL units (for example the `nalUnits` of a
+    /// camera pipeline `EncodedVideoFrame`).
+    public init(nalUnits: [Data]) throws {
+        let sps = nalUnits.filter { nal in
+            guard let first = nal.first else { return false }
+            return (first & 0x1F) == 7
+        }
+        let pps = nalUnits.filter { nal in
+            guard let first = nal.first else { return false }
+            return (first & 0x1F) == 8
+        }
+        guard !sps.isEmpty, !pps.isEmpty else {
+            throw FragmentedMP4MuxerError.incompleteParameterSets("No H.264 SPS/PPS NAL units found")
+        }
+        self.init(sps: sps, pps: pps)
+    }
+
+    /// True when at least one SPS and one PPS are present and carry the right NAL unit types.
+    public var isValid: Bool {
+        guard !sps.isEmpty, !pps.isEmpty else { return false }
+        let spsValid = sps.allSatisfy { $0.count >= 4 && ($0[0] & 0x1F) == 7 }
+        let ppsValid = pps.allSatisfy { $0.count >= 2 && ($0[0] & 0x1F) == 8 }
+        return spsValid && ppsValid
+    }
+}
+
+/// Video sample entry four-character code for HEVC tracks.
+public enum HEVCSampleEntry: String, Sendable, Equatable, CaseIterable {
+    /// Parameter sets are stored out-of-band in `hvcC` only; the muxer strips VPS/SPS/PPS from
+    /// `mdat` samples. This is the default and the usual HKSV/CMAF choice.
+    case hvc1
+    /// Parameter sets may be carried in-band; the muxer keeps all NAL units in `mdat` samples.
+    case hev1
+}
+
+/// Video sample entry four-character code for H.264 tracks.
+public enum AVCSampleEntry: String, Sendable, Equatable, CaseIterable {
+    /// Parameter sets are stored out-of-band in `avcC` only; the muxer strips SPS/PPS from
+    /// `mdat` samples. This is the default and matches classic HKSV H.264 recordings.
+    case avc1
+    /// Parameter sets may be carried in-band; the muxer keeps all NAL units in `mdat` samples.
+    case avc3
+}
+
+/// Opus sample entry (`Opus` + `dOps`) configuration.
+///
+/// The Opus track media timescale is always 48000 (Opus decodes at 48 kHz; RFC 7845 / Opus in
+/// ISOBMFF). `preSkip` is expressed in 48 kHz samples. `inputSampleRate` is written to the
+/// `dOps` InputSampleRate field (for example 24000 when the packets come from
+/// `HAPAudioEncoder` configured for 24 kHz Opus, or 48000 for native 48 kHz Opus). For
+/// `channelMappingFamily == 0` only mono and stereo are allowed; non-zero mapping families
+/// write an identity channel mapping.
+public struct OpusAudioConfiguration: Sendable, Equatable {
+    /// Original encoder input sample rate written to `dOps` (not the track timescale).
+    public var inputSampleRate: Int
+    /// Output channel count (1 or 2 for mapping family 0).
+    public var channels: Int
+    /// Number of samples at 48 kHz to discard from the start of the stream (default 312,
+    /// matching the libopus encoder delay assumed by HAP RTP; AudioToolbox's exact pre-skip has
+    /// not been measured here).
+    public var preSkip: UInt16
+    /// Output gain in Q7.8 dB (default 0).
+    public var outputGain: UInt16
+    /// Channel mapping family (default 0 = mono/stereo).
+    public var channelMappingFamily: UInt8
+
+    public init(
+        inputSampleRate: Int = 48_000,
+        channels: Int = 1,
+        preSkip: UInt16 = 312,
+        outputGain: UInt16 = 0,
+        channelMappingFamily: UInt8 = 0
+    ) {
+        self.inputSampleRate = inputSampleRate
+        self.channels = channels
+        self.preSkip = preSkip
+        self.outputGain = outputGain
+        self.channelMappingFamily = channelMappingFamily
+    }
+}
+
+/// AAC-LC sample entry (`mp4a` + `esds`) configuration.
+///
+/// When `audioSpecificConfig` is nil, a 2-byte MPEG-4 AudioSpecificConfig is generated for AAC-LC
+/// (audio object type 2, 5-bit object type + 4-bit sampling frequency index + 4-bit channel
+/// configuration + 3-bit GASpecificConfig flags = 0). Supplying `audioSpecificConfig` explicitly
+/// allows other object types (for example AAC-ELD) to be signalled, but only AAC-LC has been
+/// exercised by the tests.
+public struct AACAudioConfiguration: Sendable, Equatable {
+    public var sampleRate: Int
+    public var channels: Int
+    public var averageBitRate: Int
+    /// Maximum bit rate written to `esds`; 0 means "same as averageBitRate".
+    public var maxBitRate: Int
+    /// Explicit MPEG-4 AudioSpecificConfig, or nil to derive an AAC-LC config.
+    public var audioSpecificConfig: Data?
+
+    public init(
+        sampleRate: Int = 48_000,
+        channels: Int = 1,
+        averageBitRate: Int = 64_000,
+        maxBitRate: Int = 0,
+        audioSpecificConfig: Data? = nil
+    ) {
+        self.sampleRate = sampleRate
+        self.channels = channels
+        self.averageBitRate = averageBitRate
+        self.maxBitRate = maxBitRate
+        self.audioSpecificConfig = audioSpecificConfig
+    }
+
+    public var resolvedMaxBitRate: Int {
+        maxBitRate > 0 ? maxBitRate : averageBitRate
+    }
+
+    /// Explicit `audioSpecificConfig`, or the derived 2-byte AAC-LC config. Nil when the sample
+    /// rate is not one of the 13 standard MPEG-4 sampling frequencies (or channels are out of the
+    /// 1...7 range) and no explicit config was supplied.
+    public var resolvedAudioSpecificConfig: Data? {
+        if let audioSpecificConfig, !audioSpecificConfig.isEmpty {
+            return audioSpecificConfig
+        }
+        guard let index = Self.samplingFrequencyIndex(for: sampleRate), channels >= 1, channels <= 7 else {
+            return nil
+        }
+        // audioObjectType(5) = 2 (AAC-LC), samplingFrequencyIndex(4), channelConfiguration(4),
+        // GASpecificConfig frameLengthFlag(1)=0, dependsOnCoreCoder(1)=0, extensionFlag(1)=0.
+        let value = UInt16((2 << 11) | (index << 7) | (channels << 3))
+        return Data([UInt8(value >> 8), UInt8(value & 0xFF)])
+    }
+
+    static func samplingFrequencyIndex(for sampleRate: Int) -> Int? {
+        switch sampleRate {
+        case 96_000: 0
+        case 88_200: 1
+        case 64_000: 2
+        case 48_000: 3
+        case 44_100: 4
+        case 32_000: 5
+        case 24_000: 6
+        case 22_050: 7
+        case 16_000: 8
+        case 12_000: 9
+        case 11_025: 10
+        case 8_000: 11
+        case 7_350: 12
+        default: nil
+        }
+    }
+}
+
+// MARK: - Track configuration
+
+public enum MP4VideoCodecConfiguration: Sendable, Equatable {
+    case hevc(HEVCParameterSets, sampleEntry: HEVCSampleEntry)
+    case h264(H264ParameterSets, sampleEntry: AVCSampleEntry)
+}
+
+public enum MP4AudioCodecConfiguration: Sendable, Equatable {
+    case opus(OpusAudioConfiguration)
+    case aac(AACAudioConfiguration)
+}
+
+/// Configuration of one track in the fragmented MP4 initialization segment.
+///
+/// Video tracks default to a 90 kHz media timescale. Opus audio tracks must use 48000 Hz.
+/// AAC audio tracks use `sampleRate` by default. Track IDs are assigned by the muxer in the
+/// order tracks are passed to `FragmentedMP4Muxer.init(tracks:configuration:)` (1, 2, ...).
+public enum MP4TrackConfiguration: Sendable, Equatable {
+    case video(codec: MP4VideoCodecConfiguration, width: Int, height: Int, timescale: Int)
+    case audio(codec: MP4AudioCodecConfiguration, timescale: Int)
+
+    /// HEVC video track (`hvc1` by default, 90000 timescale).
+    public static func hevc(
+        parameterSets: HEVCParameterSets,
+        width: Int,
+        height: Int,
+        sampleEntry: HEVCSampleEntry = .hvc1,
+        timescale: Int = 90_000
+    ) -> MP4TrackConfiguration {
+        .video(codec: .hevc(parameterSets, sampleEntry: sampleEntry), width: width, height: height, timescale: timescale)
+    }
+
+    /// H.264 video track (`avc1` by default, 90000 timescale).
+    public static func h264(
+        parameterSets: H264ParameterSets,
+        width: Int,
+        height: Int,
+        sampleEntry: AVCSampleEntry = .avc1,
+        timescale: Int = 90_000
+    ) -> MP4TrackConfiguration {
+        .video(codec: .h264(parameterSets, sampleEntry: sampleEntry), width: width, height: height, timescale: timescale)
+    }
+
+    /// Opus audio track (`Opus` + `dOps`). The timescale must be 48000.
+    public static func opus(
+        _ configuration: OpusAudioConfiguration = OpusAudioConfiguration(),
+        timescale: Int = 48_000
+    ) -> MP4TrackConfiguration {
+        .audio(codec: .opus(configuration), timescale: timescale)
+    }
+
+    /// AAC-LC audio track (`mp4a` + `esds`). Defaults to the codec sample rate as timescale.
+    public static func aac(
+        _ configuration: AACAudioConfiguration = AACAudioConfiguration(),
+        timescale: Int? = nil
+    ) -> MP4TrackConfiguration {
+        .audio(codec: .aac(configuration), timescale: timescale ?? configuration.sampleRate)
+    }
+
+    public var timescale: Int {
+        switch self {
+        case .video(_, _, _, let timescale): timescale
+        case .audio(_, let timescale): timescale
+        }
+    }
+
+    public var isVideo: Bool {
+        if case .video = self { return true }
+        return false
+    }
+}
+
+/// Public description of a track created by the muxer.
+public struct MP4TrackInfo: Sendable, Equatable {
+    public let trackID: UInt32
+    public let configuration: MP4TrackConfiguration
+
+    public var timescale: Int { configuration.timescale }
+    public var isVideo: Bool { configuration.isVideo }
+}
+
+// MARK: - Samples and segments
+
+/// One encoded media sample to be written into an `mdat` box.
+///
+/// - Video: `data` is an access unit of 4-byte big-endian length-prefixed NAL units (AVCC/HVCC
+///   framing, for example `EncodedHEVCFrame.data` or `MP4NALUnits.lengthPrefixedData(from:)`).
+///   For `hvc1`/`avc1` tracks parameter-set NAL units are stripped automatically; for
+///   `hev1`/`avc3` they are kept.
+/// - Audio: `data` is one raw codec packet (Opus packet or raw AAC access unit without ADTS).
+///   `isSyncSample` is ignored for audio (all audio samples use `MP4SampleFlags.sync`).
+public struct MP4Sample: Sendable, Equatable {
+    public let data: Data
+    /// Presentation timestamp on any timescale; converted to the track timescale by the muxer.
+    public let presentationTimeStamp: CMTime
+    /// Sample duration on any timescale; converted to the track timescale by the muxer.
+    public let duration: CMTime
+    /// True for keyframes (video) / sync samples. Defaults to true.
+    public let isSyncSample: Bool
+
+    public init(
+        data: Data,
+        presentationTimeStamp: CMTime,
+        duration: CMTime,
+        isSyncSample: Bool = true
+    ) {
+        self.data = data
+        self.presentationTimeStamp = presentationTimeStamp
+        self.duration = duration
+        self.isSyncSample = isSyncSample
+    }
+
+    /// Builds a video sample from raw NAL units by adding 4-byte length prefixes.
+    public static func video(
+        nalUnits: [Data],
+        presentationTimeStamp: CMTime,
+        duration: CMTime,
+        isSyncSample: Bool
+    ) -> MP4Sample {
+        MP4Sample(
+            data: MP4NALUnits.lengthPrefixedData(from: nalUnits),
+            presentationTimeStamp: presentationTimeStamp,
+            duration: duration,
+            isSyncSample: isSyncSample
+        )
+    }
+
+    /// Builds a video sample from an H.264 access unit tapped from `CameraPipeline`
+    /// (`EncodedVideoFrame`). Parameter-set NAL units are kept here and stripped by the muxer
+    /// for `avc1` tracks.
+    public static func h264(from frame: EncodedVideoFrame, duration: CMTime) -> MP4Sample {
+        MP4Sample(
+            data: MP4NALUnits.lengthPrefixedData(from: frame.nalUnits),
+            presentationTimeStamp: frame.timestamp,
+            duration: duration,
+            isSyncSample: frame.isKeyframe
+        )
+    }
+}
+
+/// Timing and size summary of one track fragment (`traf`) inside an emitted media segment.
+public struct HKSVTrackFragmentInfo: Sendable, Equatable {
+    public let trackID: UInt32
+    public let isVideo: Bool
+    public let sampleCount: Int
+    /// `tfdt` baseMediaDecodeTime in the track's media timescale: the first sample's
+    /// presentation timestamp minus the presentation origin (normally the earliest first
+    /// timestamp across tracks in the first segment).
+    public let baseMediaDecodeTime: UInt64
+    /// Sum of all sample durations in the track's media timescale.
+    public let duration: CMTime
+    /// Presentation timestamp of the first sample in the track's media timescale.
+    public let firstPresentationTimeStamp: CMTime
+    /// Exclusive end presentation timestamp (last sample timestamp + duration) in the track's
+    /// media timescale.
+    public let endPresentationTimeStamp: CMTime
+    /// Number of `mdat` payload bytes contributed by this track.
+    public let dataByteCount: Int
+    /// Number of samples flagged as sync samples.
+    public let syncSampleCount: Int
+}
+
+/// One media segment: optional `styp` + `moof` (`mfhd` + one `traf` per included track with
+/// `tfhd`/`tfdt`/`trun`) + `mdat`. Ready to attach to an HDS fragment or write to disk.
+public struct HKSVMediaSegment: Sendable, Equatable {
+    /// `mfhd` sequence number (starts at `FragmentedMP4Configuration.firstSequenceNumber`,
+    /// default 1, and increments by one per segment).
+    public let sequenceNumber: UInt32
+    /// Complete segment bytes (`styp` optional, `moof`, `mdat`).
+    public let data: Data
+    /// One entry per track that contributed samples to this segment, in `traf` order.
+    public let trackFragments: [HKSVTrackFragmentInfo]
+    /// Earliest sample presentation timestamp in this segment, in
+    /// `FragmentedMP4Configuration.presentationTimescale`.
+    public let presentationStartTime: CMTime
+    /// Latest exclusive end presentation timestamp in this segment, in
+    /// `FragmentedMP4Configuration.presentationTimescale`.
+    public let presentationEndTime: CMTime
+    /// Wall-clock time at which the muxer emitted the segment.
+    public let emittedAt: Date
+    /// True when at least one included track contributed less than the target segment
+    /// duration (explicit `flush()`/`finish()` or the hard `maximumSegmentDuration` cap).
+    public let isPartial: Bool
+
+    public var trackIDs: [UInt32] { trackFragments.map(\.trackID) }
+    public var byteCount: Int { data.count }
+    public var sampleCount: Int { trackFragments.reduce(0) { $0 + $1.sampleCount } }
+    public var containsVideo: Bool { trackFragments.contains { $0.isVideo } }
+    public var containsAudio: Bool { trackFragments.contains { !$0.isVideo } }
+}
+
+// MARK: - Muxer configuration and errors
+
+/// Configuration for `FragmentedMP4Muxer` / `HKSVSegmentBuilder`.
+public struct FragmentedMP4Configuration: Sendable, Equatable {
+    /// Target media segment duration in seconds (default 4.0, as used by HKSV/HDS fragments).
+    public var segmentDuration: TimeInterval
+    /// Hard upper bound on pending samples' duration before a segment is emitted even when
+    /// another track has not reached `segmentDuration` (bounds memory if a track stalls).
+    /// Nil selects `2 * segmentDuration`.
+    public var maximumSegmentDuration: TimeInterval?
+    /// Timescale used for segment-level `presentationStartTime` / `presentationEndTime`
+    /// (default 90000).
+    public var presentationTimescale: Int32
+    /// Movie timescale written to `mvhd` (default 1000).
+    public var movieTimescale: Int32
+    /// Emit an `styp` box at the start of every media segment (default true).
+    public var includeSegmentTypeBox: Bool
+    /// `ftyp` major brand (default "iso5").
+    public var ftypMajorBrand: String
+    public var ftypMinorVersion: UInt32
+    /// `ftyp` compatible brands. The video sample entry brand (`hvc1`/`hev1`/`avc1`/`avc3`) is
+    /// appended automatically when missing.
+    public var ftypCompatibleBrands: [String]
+    /// `styp` major brand for media segments (default "msdh").
+    public var segmentMajorBrand: String
+    public var segmentMinorVersion: UInt32
+    /// `styp` compatible brands (default ["msdh", "msix"]).
+    public var segmentCompatibleBrands: [String]
+    /// Creation/modification time written to `mvhd`/`tkhd`/`mdhd`, in seconds since
+    /// 1904-01-01 (default 0 for deterministic output).
+    public var creationTime: UInt32
+    /// Sequence number of the first emitted segment (default 1).
+    public var firstSequenceNumber: UInt32
+    /// Optional explicit presentation origin used for `tfdt`. When nil, the origin is the
+    /// earliest first-sample timestamp across tracks in the first emitted segment.
+    public var presentationOrigin: CMTime?
+
+    public init(
+        segmentDuration: TimeInterval = 4.0,
+        maximumSegmentDuration: TimeInterval? = nil,
+        presentationTimescale: Int32 = 90_000,
+        movieTimescale: Int32 = 1_000,
+        includeSegmentTypeBox: Bool = true,
+        ftypMajorBrand: String = "iso5",
+        ftypMinorVersion: UInt32 = 0,
+        ftypCompatibleBrands: [String] = ["iso5", "iso6", "mp41"],
+        segmentMajorBrand: String = "msdh",
+        segmentMinorVersion: UInt32 = 0,
+        segmentCompatibleBrands: [String] = ["msdh", "msix"],
+        creationTime: UInt32 = 0,
+        firstSequenceNumber: UInt32 = 1,
+        presentationOrigin: CMTime? = nil
+    ) {
+        self.segmentDuration = segmentDuration
+        self.maximumSegmentDuration = maximumSegmentDuration
+        self.presentationTimescale = presentationTimescale
+        self.movieTimescale = movieTimescale
+        self.includeSegmentTypeBox = includeSegmentTypeBox
+        self.ftypMajorBrand = ftypMajorBrand
+        self.ftypMinorVersion = ftypMinorVersion
+        self.ftypCompatibleBrands = ftypCompatibleBrands
+        self.segmentMajorBrand = segmentMajorBrand
+        self.segmentMinorVersion = segmentMinorVersion
+        self.segmentCompatibleBrands = segmentCompatibleBrands
+        self.creationTime = creationTime
+        self.firstSequenceNumber = firstSequenceNumber
+        self.presentationOrigin = presentationOrigin
+    }
+}
+
+public enum FragmentedMP4MuxerError: Error, LocalizedError, Sendable, Equatable {
+    case noTracks
+    case invalidConfiguration(String)
+    case invalidBrand(String)
+    case invalidTrackConfiguration(String)
+    case invalidParameterSets(String)
+    case invalidAudioConfiguration(String)
+    case parameterSetExtractionFailed(OSStatus)
+    case incompleteParameterSets(String)
+    case unknownTrack(UInt32)
+    case noVideoTrack
+    case noAudioTrack
+    case ambiguousTrack(String)
+    case finished
+    case emptySample
+    case malformedSampleData(String)
+    case invalidPresentationTime
+    case invalidDuration
+    case nonMonotonicPresentationTime
+    case samplePrecedesPresentationOrigin
+    case sampleTooLarge(Int)
+    case segmentTooLarge
+
+    public var errorDescription: String? {
+        switch self {
+        case .noTracks:
+            "At least one track is required for a fragmented MP4 initialization segment."
+        case .invalidConfiguration(let message):
+            "Invalid fragmented MP4 configuration: \(message)."
+        case .invalidBrand(let brand):
+            "ISO BMFF brands must be exactly four printable ASCII characters: \"\(brand)\"."
+        case .invalidTrackConfiguration(let message):
+            "Invalid MP4 track configuration: \(message)."
+        case .invalidParameterSets(let message):
+            "Invalid codec parameter sets: \(message)."
+        case .invalidAudioConfiguration(let message):
+            "Invalid audio track configuration: \(message)."
+        case .parameterSetExtractionFailed(let status):
+            "Could not read H.264 parameter sets from the format description (status \(status))."
+        case .incompleteParameterSets(let message):
+            "Incomplete codec parameter sets: \(message)."
+        case .unknownTrack(let trackID):
+            "No track with ID \(trackID)."
+        case .noVideoTrack:
+            "The muxer has no video track."
+        case .noAudioTrack:
+            "The muxer has no audio track."
+        case .ambiguousTrack(let kind):
+            "The muxer has more than one \(kind) track; use append(_:toTrack:) with an explicit track ID."
+        case .finished:
+            "The muxer has been finished; call reset() before appending more samples."
+        case .emptySample:
+            "Samples must contain at least one byte."
+        case .malformedSampleData(let message):
+            "Malformed sample data: \(message)."
+        case .invalidPresentationTime:
+            "Sample presentation timestamps must be valid and numeric."
+        case .invalidDuration:
+            "Sample duration must be valid, positive and at least one tick in the track timescale."
+        case .nonMonotonicPresentationTime:
+            "Sample presentation timestamps must increase strictly within a track."
+        case .samplePrecedesPresentationOrigin:
+            "A sample presentation timestamp precedes the presentation origin; tfdt cannot be negative."
+        case .sampleTooLarge(let count):
+            "Sample of \(count) bytes exceeds the 32-bit sample size of an ISO BMFF trun entry."
+        case .segmentTooLarge:
+            "Media segment exceeds the 32-bit ISO BMFF box size limit."
+        }
+    }
+}
+
+// MARK: - Muxer
+
+/// Pure Swift fragmented-MP4 (ISO BMFF / CMAF-style) muxer for HomeKit Secure Video.
+///
+/// The muxer owns the initialization segment (`ftyp` + `moov`) and accumulates encoded samples
+/// per track. It emits one media segment (`styp` + `moof` + `mdat`) whenever every track that
+/// has pending samples reaches `segmentDuration` (default 4 seconds), or when any track reaches
+/// the hard `maximumSegmentDuration` cap, or when `flush()`/`finish()` is called.
+///
+/// Track setup:
+/// - Video: `.hevc(parameterSets:width:height:)` → `hvc1` + `hvcC`; `.h264(parameterSets:width:height:)`
+///   → `avc1` + `avcC`. Both use a 90000 media timescale and `vmhd`.
+/// - Audio: `.opus(...)` → `Opus` + `dOps` with a 48000 media timescale and `smhd`;
+///   `.aac(...)` → `mp4a` + `esds` (AAC-LC AudioSpecificConfig) with `sampleRate` timescale.
+///
+/// Timing:
+/// - `tfdt` version 1 carries the 64-bit `baseMediaDecodeTime` = first sample PTS of the track
+///   in that segment minus the presentation origin, in the track's media timescale. The origin
+///   is `FragmentedMP4Configuration.presentationOrigin` when set, otherwise the earliest
+///   first-sample PTS across tracks in the first emitted segment. This keeps audio and video
+///   aligned even when their first timestamps differ, and makes the concatenated stream start
+///   at decode time 0.
+/// - Each `trun` carries per-sample duration, size and flags (sync = `0x02000000`, non-sync =
+///   `0x01010000`); decode time advances by sample durations and no composition offsets are
+///   needed because no frame reordering is assumed.
+/// - `tfhd` sets `default-base-is-moof`; the first `trun` data offset points to `moof start +
+///   moof size + 8` (mdat payload), later tracks follow their predecessors' payload bytes.
+///
+/// Format details:
+/// - Initialization segment: `ftyp` (major `iso5`, minor 0, compatible `iso5`, `iso6`, `mp41`
+///   plus the video sample entry brand and audio brands) and `moov` (`mvhd` version 0 with
+///   duration 0 and movie timescale 1000, one `trak` per track with `tkhd`/`mdhd`/`hdlr`/
+///   `minf`/`stbl` and empty `stts`/`stsc`/`stsz`/`stco` tables, then `mvex` with one `trex` per
+///   track). Codec configuration lives in the sample entry's `hvcC`, `avcC`, `dOps` or `esds`
+///   child box; ISO BMFF has no separate `mime` box here (the handler type `vide`/`soun` in
+///   `hdlr` and the sample entry four-character code carry the media/codec type).
+/// - Media segment: optional `styp` (major `msdh`, compatible `msdh`, `msix`) + `moof` +
+///   `mdat`; each `traf` has one `trun` with one contiguous run of samples. Sample data for all
+///   tracks is packed in `traf` order inside the single `mdat`.
+/// - Timescales: video 90000 (configurable), Opus 48000 (required by the Opus-in-ISOBMFF
+///   mapping), AAC `sampleRate` (default). `tfdt` is version 1 (64-bit).
+///
+/// Limitations (deliberately out of scope):
+/// - No edit lists (`elst`/`edts`), `mehd`, `sidx`, `mfra`, encryption, or negative composition
+///   offsets. Samples are assumed to be in decode order with DTS == PTS and strictly increasing
+///   PTS per track (no B-frame reordering).
+/// - This is a multi-track HDS/HKSV-style fMP4 emitter, not a strict CMAF chunk packager: CMAF
+///   chunks are single-track and use CMAF brands. For strict CMAF output, run one muxer per track
+///   and set the brand fields in `FragmentedMP4Configuration`.
+/// - `hvcC` is built from one VPS/SPS/PPS per track. `avcC` supports multiple SPS/PPS.
+/// - AAC-LC gets a generated 2-byte AudioSpecificConfig; AAC-ELD or other object types require
+///   an explicit `audioSpecificConfig` and are not covered by the AVFoundation tests here.
+///
+/// Thread safety: all public methods are serialized by an internal lock; the class is
+/// `@unchecked Sendable` and can be used from an actor or a recording pipeline thread.
+///
+/// `HKSVSegmentBuilder` is a type alias for this class.
+public final class FragmentedMP4Muxer: @unchecked Sendable {
+    public let configuration: FragmentedMP4Configuration
+    /// Tracks in initialization-segment order, with track IDs 1...n.
+    public let tracks: [MP4TrackInfo]
+    /// Complete initialization segment (`ftyp` + `moov`), built once at initialization.
+    public let initializationSegment: Data
+
+    private let lock = NSLock()
+    private var trackStates: [MuxerTrackState]
+    private var _nextSequenceNumber: UInt32
+    private var _presentationOrigin: CMTime?
+    private var isFinished = false
+
+    // MARK: Init
+
+    public init(
+        tracks: [MP4TrackConfiguration],
+        configuration: FragmentedMP4Configuration = FragmentedMP4Configuration()
+    ) throws {
+        guard !tracks.isEmpty else {
+            throw FragmentedMP4MuxerError.noTracks
+        }
+        guard configuration.segmentDuration.isFinite, configuration.segmentDuration > 0 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("segmentDuration must be greater than 0")
+        }
+        let resolvedMaximum = configuration.maximumSegmentDuration ?? configuration.segmentDuration * 2
+        guard resolvedMaximum.isFinite, resolvedMaximum >= configuration.segmentDuration else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("maximumSegmentDuration must be at least segmentDuration")
+        }
+        guard configuration.presentationTimescale > 0 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("presentationTimescale must be positive")
+        }
+        guard configuration.movieTimescale > 0 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("movieTimescale must be positive")
+        }
+        var brandsToValidate = [configuration.ftypMajorBrand] + configuration.ftypCompatibleBrands
+        if configuration.includeSegmentTypeBox {
+            brandsToValidate.append(configuration.segmentMajorBrand)
+            brandsToValidate.append(contentsOf: configuration.segmentCompatibleBrands)
+        }
+        for brand in brandsToValidate {
+            _ = try Self.validatedBrandBytes(brand)
+        }
+
+        var infos: [MP4TrackInfo] = []
+        infos.reserveCapacity(tracks.count)
+        for (index, track) in tracks.enumerated() {
+            let info = MP4TrackInfo(trackID: UInt32(index + 1), configuration: track)
+            try Self.validateTrack(info)
+            infos.append(info)
+        }
+        let initializationSegment = try Self.buildInitializationSegment(tracks: infos, configuration: configuration)
+        self.configuration = configuration
+        self.tracks = infos
+        self.initializationSegment = initializationSegment
+        self.trackStates = infos.map { MuxerTrackState(info: $0) }
+        self._nextSequenceNumber = configuration.firstSequenceNumber
+        self._presentationOrigin = configuration.presentationOrigin
+    }
+
+    // MARK: State
+
+    /// Sequence number that the next emitted segment will carry.
+    public var nextSequenceNumber: UInt32 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _nextSequenceNumber
+    }
+
+    /// Number of samples currently buffered for the next segment.
+    public var pendingSampleCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return trackStates.reduce(0) { $0 + $1.pending.count }
+    }
+
+    /// Bytes of sample payload currently buffered for the next segment.
+    public var pendingByteCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return trackStates.reduce(0) { $0 + $1.pendingBytes }
+    }
+
+    /// Presentation origin used for `tfdt`, or nil until fixed (first segment emission).
+    public var presentationOrigin: CMTime? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _presentationOrigin
+    }
+
+    // MARK: Appending
+
+    /// Appends one sample to `trackID`. Returns a media segment when this sample completes one,
+    /// otherwise nil.
+    public func append(_ sample: MP4Sample, toTrack trackID: UInt32) throws -> HKSVMediaSegment? {
+        lock.lock()
+        defer { lock.unlock() }
+        return try appendLocked(sample, trackID: trackID)
+    }
+
+    /// Appends one sample to the single video track (`append(_:toTrack:)` for multiple tracks).
+    public func appendVideo(_ sample: MP4Sample) throws -> HKSVMediaSegment? {
+        lock.lock()
+        defer { lock.unlock() }
+        let videoTracks = tracks.filter(\.isVideo)
+        guard let track = videoTracks.first else {
+            throw FragmentedMP4MuxerError.noVideoTrack
+        }
+        guard videoTracks.count == 1 else {
+            throw FragmentedMP4MuxerError.ambiguousTrack("video")
+        }
+        return try appendLocked(sample, trackID: track.trackID)
+    }
+
+    /// Appends one sample to the single audio track (`append(_:toTrack:)` for multiple tracks).
+    public func appendAudio(_ sample: MP4Sample) throws -> HKSVMediaSegment? {
+        lock.lock()
+        defer { lock.unlock() }
+        let audioTracks = tracks.filter { !$0.isVideo }
+        guard let track = audioTracks.first else {
+            throw FragmentedMP4MuxerError.noAudioTrack
+        }
+        guard audioTracks.count == 1 else {
+            throw FragmentedMP4MuxerError.ambiguousTrack("audio")
+        }
+        return try appendLocked(sample, trackID: track.trackID)
+    }
+
+    /// Emits a partial media segment from all currently pending samples, if any. Returns nil
+    /// when nothing is pending (or after `finish()`).
+    public func flush() throws -> HKSVMediaSegment? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isFinished, trackStates.contains(where: { !$0.pending.isEmpty }) else { return nil }
+        return try emitSegmentLocked()
+    }
+
+    /// Flushes any pending samples as a final (partial) segment and marks the muxer finished.
+    /// Subsequent `append` calls throw `FragmentedMP4MuxerError.finished` until `reset()`.
+    public func finish() throws -> HKSVMediaSegment? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isFinished else { return nil }
+        let segment = trackStates.contains(where: { !$0.pending.isEmpty }) ? try emitSegmentLocked() : nil
+        isFinished = true
+        return segment
+    }
+
+    /// Clears pending samples, resets the sequence number to `firstSequenceNumber`, clears the
+    /// presentation origin back to `configuration.presentationOrigin` and un-finishes the muxer.
+    /// The initialization segment and track list are unchanged, so the same init segment can be
+    /// reused for a new recording event.
+    public func reset() {
+        lock.lock()
+        defer { lock.unlock() }
+        for index in trackStates.indices {
+            trackStates[index].pending.removeAll(keepingCapacity: false)
+            trackStates[index].pendingDurationTicks = 0
+            trackStates[index].pendingBytes = 0
+            trackStates[index].lastPresentationTimeTicks = nil
+        }
+        _nextSequenceNumber = configuration.firstSequenceNumber
+        _presentationOrigin = configuration.presentationOrigin
+        isFinished = false
+    }
+
+    // MARK: Appending internals
+
+    private func appendLocked(_ sample: MP4Sample, trackID: UInt32) throws -> HKSVMediaSegment? {
+        guard !isFinished else {
+            throw FragmentedMP4MuxerError.finished
+        }
+        guard let index = trackStates.firstIndex(where: { $0.info.trackID == trackID }) else {
+            throw FragmentedMP4MuxerError.unknownTrack(trackID)
+        }
+        let prepared = try prepareLocked(sample: sample, trackIndex: index)
+        if let origin = _presentationOrigin, CMTimeCompare(prepared.presentationTime, origin) < 0 {
+            throw FragmentedMP4MuxerError.samplePrecedesPresentationOrigin
+        }
+        trackStates[index].pending.append(prepared)
+        trackStates[index].pendingDurationTicks += UInt64(prepared.durationTicks)
+        trackStates[index].pendingBytes += prepared.data.count
+        trackStates[index].lastPresentationTimeTicks = prepared.presentationTime.value
+
+        if shouldEmitSegmentLocked() {
+            return try emitSegmentLocked()
+        }
+        return nil
+    }
+
+    private func prepareLocked(sample: MP4Sample, trackIndex: Int) throws -> PendingSample {
+        let info = trackStates[trackIndex].info
+        guard !sample.data.isEmpty else {
+            throw FragmentedMP4MuxerError.emptySample
+        }
+        guard sample.data.count <= Int(UInt32.max) else {
+            throw FragmentedMP4MuxerError.sampleTooLarge(sample.data.count)
+        }
+        guard sample.presentationTimeStamp.isValid, sample.presentationTimeStamp.isNumeric else {
+            throw FragmentedMP4MuxerError.invalidPresentationTime
+        }
+        guard sample.duration.isValid, sample.duration.isNumeric, CMTimeCompare(sample.duration, .zero) > 0 else {
+            throw FragmentedMP4MuxerError.invalidDuration
+        }
+
+        let timescale = CMTimeScale(info.timescale)
+        let convertedPTS = CMTimeConvertScale(sample.presentationTimeStamp, timescale: timescale, method: .roundTowardZero)
+        guard convertedPTS.isValid, convertedPTS.isNumeric else {
+            throw FragmentedMP4MuxerError.invalidPresentationTime
+        }
+        let convertedDuration = CMTimeConvertScale(sample.duration, timescale: timescale, method: .roundHalfAwayFromZero)
+        guard convertedDuration.isValid, convertedDuration.isNumeric,
+              convertedDuration.value >= 1, convertedDuration.value <= CMTimeValue(UInt32.max) else {
+            throw FragmentedMP4MuxerError.invalidDuration
+        }
+        if let last = trackStates[trackIndex].lastPresentationTimeTicks, convertedPTS.value <= last {
+            throw FragmentedMP4MuxerError.nonMonotonicPresentationTime
+        }
+
+        let sampleFlags: UInt32
+        var data = sample.data
+        switch info.configuration {
+        case .video(let codec, _, _, _):
+            let isHEVC: Bool
+            let stripParameterSets: Bool
+            switch codec {
+            case .hevc(_, let entry):
+                isHEVC = true
+                stripParameterSets = entry == .hvc1
+            case .h264(_, let entry):
+                isHEVC = false
+                stripParameterSets = entry == .avc1
+            }
+            let codecName = isHEVC ? "HEVC" : "H.264"
+            if stripParameterSets {
+                guard let stripped = MP4NALUnits.stripParameterSets(fromLengthPrefixed: sample.data, isHEVC: isHEVC) else {
+                    throw FragmentedMP4MuxerError.malformedSampleData(
+                        "\(codecName) video samples must be non-empty 4-byte length-prefixed NAL units with at least one non-parameter-set NAL"
+                    )
+                }
+                data = stripped
+            } else {
+                guard let units = MP4NALUnits.splitLengthPrefixed(sample.data), !units.isEmpty else {
+                    throw FragmentedMP4MuxerError.malformedSampleData(
+                        "\(codecName) video samples must be non-empty 4-byte length-prefixed NAL units"
+                    )
+                }
+            }
+            sampleFlags = sample.isSyncSample ? MP4SampleFlags.sync : MP4SampleFlags.nonSync
+        case .audio:
+            // Every audio access unit is independently decodable.
+            sampleFlags = MP4SampleFlags.sync
+        }
+
+        return PendingSample(
+            data: data,
+            presentationTime: CMTime(value: convertedPTS.value, timescale: timescale),
+            durationTicks: UInt32(convertedDuration.value),
+            sampleFlags: sampleFlags
+        )
+    }
+
+    private var resolvedMaximumSegmentDuration: TimeInterval {
+        configuration.maximumSegmentDuration ?? configuration.segmentDuration * 2
+    }
+
+    private func shouldEmitSegmentLocked() -> Bool {
+        let active = trackStates.filter { !$0.pending.isEmpty }
+        guard !active.isEmpty else { return false }
+        let target = configuration.segmentDuration
+        let hardCap = resolvedMaximumSegmentDuration
+        let epsilon = 1e-9
+        var allReachedTarget = true
+        var anyReachedHardCap = false
+        for state in active {
+            let seconds = state.pendingSeconds
+            if seconds + epsilon < target {
+                allReachedTarget = false
+            }
+            if seconds + epsilon >= hardCap {
+                anyReachedHardCap = true
+            }
+        }
+        return allReachedTarget || anyReachedHardCap
+    }
+
+    private func emitSegmentLocked() throws -> HKSVMediaSegment {
+        let activeIndices = trackStates.indices.filter { !trackStates[$0].pending.isEmpty }
+        guard !activeIndices.isEmpty else {
+            throw FragmentedMP4MuxerError.emptySample
+        }
+
+        // Presentation origin: configured, or the earliest first-sample PTS in the first segment.
+        if _presentationOrigin == nil {
+            var earliest = trackStates[activeIndices[0]].pending[0].presentationTime
+            for index in activeIndices.dropFirst() {
+                let candidate = trackStates[index].pending[0].presentationTime
+                if CMTimeCompare(candidate, earliest) < 0 {
+                    earliest = candidate
+                }
+            }
+            _presentationOrigin = earliest
+        }
+        guard let origin = _presentationOrigin else {
+            throw FragmentedMP4MuxerError.samplePrecedesPresentationOrigin
+        }
+
+        var fragments: [FragmentBuild] = []
+        var fragmentInfos: [HKSVTrackFragmentInfo] = []
+        var totalPayloadBytes = 0
+        for index in activeIndices {
+            let state = trackStates[index]
+            guard let first = state.pending.first, let last = state.pending.last else { continue }
+            let timescale = CMTimeScale(state.info.timescale)
+            let delta = CMTimeSubtract(first.presentationTime, origin)
+            let decodeTicks = CMTimeConvertScale(delta, timescale: timescale, method: .roundTowardZero)
+            guard decodeTicks.isValid, decodeTicks.isNumeric, decodeTicks.value >= 0 else {
+                throw FragmentedMP4MuxerError.samplePrecedesPresentationOrigin
+            }
+            let baseMediaDecodeTime = UInt64(decodeTicks.value)
+            let byteCount = state.pending.reduce(0) { $0 + $1.data.count }
+            let syncCount = state.pending.reduce(0) { $0 + ($1.sampleFlags == MP4SampleFlags.sync ? 1 : 0) }
+            fragments.append(FragmentBuild(
+                trackID: state.info.trackID,
+                baseMediaDecodeTime: baseMediaDecodeTime,
+                samples: state.pending,
+                byteCount: byteCount
+            ))
+            fragmentInfos.append(HKSVTrackFragmentInfo(
+                trackID: state.info.trackID,
+                isVideo: state.info.isVideo,
+                sampleCount: state.pending.count,
+                baseMediaDecodeTime: baseMediaDecodeTime,
+                duration: CMTime(value: CMTimeValue(state.pendingDurationTicks), timescale: timescale),
+                firstPresentationTimeStamp: first.presentationTime,
+                endPresentationTimeStamp: last.endPresentationTime,
+                dataByteCount: byteCount,
+                syncSampleCount: syncCount
+            ))
+            totalPayloadBytes += byteCount
+        }
+
+        var payload = Data(capacity: totalPayloadBytes)
+        for fragment in fragments {
+            for sample in fragment.samples {
+                payload.append(sample.data)
+            }
+        }
+        let mdatSize = 8 + payload.count
+        guard mdatSize <= Int(UInt32.max), payload.count <= Int(Int32.max) else {
+            throw FragmentedMP4MuxerError.segmentTooLarge
+        }
+
+        // The moof size does not depend on the data-offset values (fixed 4-byte fields), so
+        // build once with placeholders to learn the size, then again with the real offsets.
+        let sequenceNumber = _nextSequenceNumber
+        let placeholderOffsets = [Int32](repeating: 0, count: fragments.count)
+        let moofSize = Self.buildMoof(sequenceNumber: sequenceNumber, fragments: fragments, dataOffsets: placeholderOffsets).count
+        guard moofSize + 8 + payload.count <= Int(Int32.max) else {
+            throw FragmentedMP4MuxerError.segmentTooLarge
+        }
+        var dataOffsets: [Int32] = []
+        dataOffsets.reserveCapacity(fragments.count)
+        var runningOffset = moofSize + 8 // first mdat payload byte (8-byte mdat header)
+        for fragment in fragments {
+            dataOffsets.append(Int32(runningOffset))
+            runningOffset += fragment.byteCount
+        }
+        let moof = Self.buildMoof(sequenceNumber: sequenceNumber, fragments: fragments, dataOffsets: dataOffsets)
+
+        var segmentData = Data(capacity: (configuration.includeSegmentTypeBox ? 32 : 0) + moof.count + mdatSize)
+        if configuration.includeSegmentTypeBox {
+            segmentData.append(Self.buildSegmentTypeBox(configuration: configuration))
+        }
+        segmentData.append(moof)
+        var mdatHeader = MP4BoxWriter(capacity: 8)
+        mdatHeader.writeUInt32(UInt32(mdatSize))
+        mdatHeader.writeFourCC("mdat")
+        segmentData.append(mdatHeader.data)
+        segmentData.append(payload)
+
+        // Segment-level presentation span in configuration.presentationTimescale.
+        var startTime = fragmentInfos[0].firstPresentationTimeStamp
+        var endTime = fragmentInfos[0].endPresentationTimeStamp
+        for info in fragmentInfos.dropFirst() {
+            if CMTimeCompare(info.firstPresentationTimeStamp, startTime) < 0 {
+                startTime = info.firstPresentationTimeStamp
+            }
+            if CMTimeCompare(info.endPresentationTimeStamp, endTime) > 0 {
+                endTime = info.endPresentationTimeStamp
+            }
+        }
+        let scaledStart = CMTimeConvertScale(startTime, timescale: configuration.presentationTimescale, method: .roundTowardZero)
+        let scaledEnd = CMTimeConvertScale(endTime, timescale: configuration.presentationTimescale, method: .roundTowardZero)
+
+        let epsilon = 1e-9
+        let isPartial = activeIndices.contains { trackStates[$0].pendingSeconds + epsilon < configuration.segmentDuration }
+
+        let segment = HKSVMediaSegment(
+            sequenceNumber: sequenceNumber,
+            data: segmentData,
+            trackFragments: fragmentInfos,
+            presentationStartTime: scaledStart,
+            presentationEndTime: scaledEnd,
+            emittedAt: Date(),
+            isPartial: isPartial
+        )
+
+        _nextSequenceNumber &+= 1
+        for index in activeIndices {
+            trackStates[index].pending.removeAll(keepingCapacity: false)
+            trackStates[index].pendingDurationTicks = 0
+            trackStates[index].pendingBytes = 0
+        }
+        return segment
+    }
+
+    // MARK: Validation
+
+    private static func validatedBrandBytes(_ brand: String) throws -> [UInt8] {
+        let bytes = Array(brand.utf8)
+        guard bytes.count == 4, bytes.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }) else {
+            throw FragmentedMP4MuxerError.invalidBrand(brand)
+        }
+        return bytes
+    }
+
+    private static func validateTrack(_ info: MP4TrackInfo) throws {
+        guard info.timescale > 0, info.timescale <= Int(Int32.max) else {
+            throw FragmentedMP4MuxerError.invalidTrackConfiguration("timescale must be between 1 and \(Int32.max)")
+        }
+        switch info.configuration {
+        case .video(let codec, let width, let height, _):
+            guard width > 0, width <= 65_535, height > 0, height <= 65_535 else {
+                throw FragmentedMP4MuxerError.invalidTrackConfiguration("video width and height must be between 1 and 65535")
+            }
+            switch codec {
+            case .hevc(let parameterSets, _):
+                guard parameterSets.isValid else {
+                    throw FragmentedMP4MuxerError.invalidParameterSets("HEVC VPS/SPS/PPS must be raw NAL units of type 32/33/34")
+                }
+                guard parameterSets.vps.count <= 65_535, parameterSets.sps.count <= 65_535, parameterSets.pps.count <= 65_535 else {
+                    throw FragmentedMP4MuxerError.invalidParameterSets("HEVC parameter set exceeds the 16-bit hvcC NAL length")
+                }
+                _ = try HEVCSPSParser.parse(sps: parameterSets.sps)
+            case .h264(let parameterSets, _):
+                guard parameterSets.isValid else {
+                    throw FragmentedMP4MuxerError.invalidParameterSets("H.264 SPS/PPS must be raw NAL units of type 7/8 with at least 4 bytes for SPS")
+                }
+                guard parameterSets.sps.count <= 31, parameterSets.pps.count <= 255 else {
+                    throw FragmentedMP4MuxerError.invalidParameterSets("H.264 avcC supports at most 31 SPS and 255 PPS entries")
+                }
+                guard parameterSets.sps.allSatisfy({ $0.count <= 65_535 }), parameterSets.pps.allSatisfy({ $0.count <= 65_535 }) else {
+                    throw FragmentedMP4MuxerError.invalidParameterSets("H.264 parameter set exceeds the 16-bit avcC NAL length")
+                }
+            }
+        case .audio(let codec, let timescale):
+            switch codec {
+            case .opus(let config):
+                guard timescale == 48_000 else {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("Opus media timescale must be 48000")
+                }
+                guard config.channels >= 1, config.channels <= 255 else {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("Opus channel count must be between 1 and 255")
+                }
+                if config.channelMappingFamily == 0, config.channels > 2 {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("Opus channel mapping family 0 allows only mono or stereo")
+                }
+                guard config.inputSampleRate > 0, config.inputSampleRate <= Int(UInt32.max) else {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("Opus inputSampleRate must be positive and fit in 32 bits")
+                }
+            case .aac(let config):
+                guard config.channels >= 1, config.channels <= 7 else {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("AAC channel count must be between 1 and 7")
+                }
+                guard config.sampleRate > 0, config.sampleRate <= 65_535 else {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("AAC sampleRate must be between 1 and 65535 Hz to fit the sample entry field")
+                }
+                guard config.averageBitRate >= 0, config.maxBitRate >= 0 else {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("AAC bit rates must not be negative")
+                }
+                guard config.resolvedAudioSpecificConfig != nil else {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("No AAC-LC AudioSpecificConfig for sample rate \(config.sampleRate); supply audioSpecificConfig explicitly")
+                }
+            }
+        }
+    }
+}
+
+/// `HKSVSegmentBuilder` is the HKSV-facing name for `FragmentedMP4Muxer`.
+public typealias HKSVSegmentBuilder = FragmentedMP4Muxer
+
+// MARK: - Internal muxer state
+
+private struct PendingSample {
+    let data: Data
+    /// Presentation timestamp in the track's media timescale.
+    let presentationTime: CMTime
+    let durationTicks: UInt32
+    let sampleFlags: UInt32
+
+    var duration: CMTime {
+        CMTime(value: CMTimeValue(durationTicks), timescale: presentationTime.timescale)
+    }
+
+    var endPresentationTime: CMTime {
+        CMTimeAdd(presentationTime, duration)
+    }
+}
+
+private struct FragmentBuild {
+    let trackID: UInt32
+    let baseMediaDecodeTime: UInt64
+    let samples: [PendingSample]
+    let byteCount: Int
+}
+
+private struct MuxerTrackState {
+    let info: MP4TrackInfo
+    var pending: [PendingSample] = []
+    var pendingDurationTicks: UInt64 = 0
+    var pendingBytes: Int = 0
+    var lastPresentationTimeTicks: Int64?
+
+    var pendingSeconds: Double {
+        Double(pendingDurationTicks) / Double(info.timescale)
+    }
+}
+
+// MARK: - ISO BMFF box construction
+
+private extension FragmentedMP4Muxer {
+    static let identityMatrix: [UInt32] = [
+        0x0001_0000, 0, 0,
+        0, 0x0001_0000, 0,
+        0, 0, 0x4000_0000,
+    ]
+
+    // MARK: Initialization segment
+
+    static func buildInitializationSegment(
+        tracks: [MP4TrackInfo],
+        configuration: FragmentedMP4Configuration
+    ) throws -> Data {
+        var compatibleBrands = configuration.ftypCompatibleBrands
+        for track in tracks {
+            switch track.configuration {
+            case .video(let codec, _, _, _):
+                switch codec {
+                case .hevc(_, let entry): appendBrandIfMissing(entry.rawValue, to: &compatibleBrands)
+                case .h264(_, let entry): appendBrandIfMissing(entry.rawValue, to: &compatibleBrands)
+                }
+            case .audio(let codec, _):
+                switch codec {
+                case .opus: appendBrandIfMissing("Opus", to: &compatibleBrands)
+                case .aac: appendBrandIfMissing("mp4a", to: &compatibleBrands)
+                }
+            }
+        }
+
+        let ftyp = MP4BoxWriter.box("ftyp") { writer in
+            writer.writeFourCC(configuration.ftypMajorBrand)
+            writer.writeUInt32(configuration.ftypMinorVersion)
+            for brand in compatibleBrands {
+                writer.writeFourCC(brand)
+            }
+        }
+
+        var moovBody = MP4BoxWriter()
+        moovBody.writeBytes(buildMovieHeader(tracks: tracks, configuration: configuration))
+        for track in tracks {
+            moovBody.writeBytes(try buildTrackBox(track: track, configuration: configuration))
+        }
+        moovBody.writeBytes(buildMovieExtendsBox(tracks: tracks))
+        let moov = MP4BoxWriter.box("moov") { $0.writeBytes(moovBody.data) }
+        return ftyp + moov
+    }
+
+    static func appendBrandIfMissing(_ brand: String, to brands: inout [String]) {
+        if !brands.contains(brand) {
+            brands.append(brand)
+        }
+    }
+
+    static func buildMovieHeader(tracks: [MP4TrackInfo], configuration: FragmentedMP4Configuration) -> Data {
+        MP4BoxWriter.fullBox("mvhd", version: 0, flags: 0) { writer in
+            writer.writeUInt32(configuration.creationTime) // creation_time
+            writer.writeUInt32(configuration.creationTime) // modification_time
+            writer.writeUInt32(UInt32(configuration.movieTimescale))
+            writer.writeUInt32(0) // duration (fragmented: unknown / signalled by fragments)
+            writer.writeUInt32(0x0001_0000) // rate 1.0
+            writer.writeUInt16(0x0100) // volume 1.0
+            writer.writeUInt16(0) // reserved
+            writer.writeUInt32(0) // reserved
+            writer.writeUInt32(0) // reserved
+            for value in identityMatrix {
+                writer.writeUInt32(value)
+            }
+            for _ in 0..<6 {
+                writer.writeUInt32(0) // pre_defined
+            }
+            writer.writeUInt32(UInt32(tracks.count) + 1) // next_track_ID
+        }
+    }
+
+    static func buildTrackBox(track: MP4TrackInfo, configuration: FragmentedMP4Configuration) throws -> Data {
+        let isVideo = track.isVideo
+        let handlerType = isVideo ? "vide" : "soun"
+        let handlerName = isVideo ? "VideoHandler" : "SoundHandler"
+        var width: UInt32 = 0
+        var height: UInt32 = 0
+        if case .video(_, let trackWidth, let trackHeight, _) = track.configuration {
+            width = UInt32(trackWidth) << 16
+            height = UInt32(trackHeight) << 16
+        }
+
+        let tkhd = MP4BoxWriter.fullBox("tkhd", version: 0, flags: 0x0000_0007) { writer in
+            writer.writeUInt32(configuration.creationTime) // creation_time
+            writer.writeUInt32(configuration.creationTime) // modification_time
+            writer.writeUInt32(track.trackID)
+            writer.writeUInt32(0) // reserved
+            writer.writeUInt32(0) // duration
+            writer.writeUInt32(0) // reserved
+            writer.writeUInt32(0) // reserved
+            writer.writeInt16(0) // layer
+            writer.writeInt16(0) // alternate_group
+            writer.writeUInt16(isVideo ? 0 : 0x0100) // volume (1.0 for audio)
+            writer.writeUInt16(0) // reserved
+            for value in identityMatrix {
+                writer.writeUInt32(value)
+            }
+            writer.writeUInt32(width) // width 16.16
+            writer.writeUInt32(height) // height 16.16
+        }
+
+        let mdhd = MP4BoxWriter.fullBox("mdhd", version: 0, flags: 0) { writer in
+            writer.writeUInt32(configuration.creationTime) // creation_time
+            writer.writeUInt32(configuration.creationTime) // modification_time
+            writer.writeUInt32(UInt32(track.timescale))
+            writer.writeUInt32(0) // duration (fragmented)
+            writer.writeUInt16(0x55C4) // language "und"
+            writer.writeUInt16(0) // pre_defined
+        }
+
+        let hdlr = MP4BoxWriter.fullBox("hdlr", version: 0, flags: 0) { writer in
+            writer.writeUInt32(0) // pre_defined
+            writer.writeFourCC(handlerType)
+            writer.writeUInt32(0) // reserved
+            writer.writeUInt32(0)
+            writer.writeUInt32(0)
+            writer.writeBytes(Array(handlerName.utf8))
+            writer.writeUInt8(0) // null-terminated name
+        }
+
+        let mediaHeader: Data
+        if isVideo {
+            mediaHeader = MP4BoxWriter.fullBox("vmhd", version: 0, flags: 1) { writer in
+                writer.writeUInt16(0) // graphicsmode
+                writer.writeUInt16(0) // opcolor[0]
+                writer.writeUInt16(0) // opcolor[1]
+                writer.writeUInt16(0) // opcolor[2]
+            }
+        } else {
+            mediaHeader = MP4BoxWriter.fullBox("smhd", version: 0, flags: 0) { writer in
+                writer.writeInt16(0) // balance
+                writer.writeUInt16(0) // reserved
+            }
+        }
+
+        let dinf = MP4BoxWriter.box("dinf") { writer in
+            writer.writeBytes(MP4BoxWriter.fullBox("dref", version: 0, flags: 0) { dref in
+                dref.writeUInt32(1) // entry_count
+                // "url " with flags = 1: self-contained (no location string).
+                dref.writeBytes(MP4BoxWriter.fullBox("url ", version: 0, flags: 1) { _ in })
+            })
+        }
+
+        let sampleEntry = try buildSampleEntry(track: track)
+        let stsd = MP4BoxWriter.fullBox("stsd", version: 0, flags: 0) { writer in
+            writer.writeUInt32(1) // entry_count
+            writer.writeBytes(sampleEntry)
+        }
+        let stts = MP4BoxWriter.fullBox("stts", version: 0, flags: 0) { $0.writeUInt32(0) }
+        let stsc = MP4BoxWriter.fullBox("stsc", version: 0, flags: 0) { $0.writeUInt32(0) }
+        let stsz = MP4BoxWriter.fullBox("stsz", version: 0, flags: 0) { writer in
+            writer.writeUInt32(0) // sample_size
+            writer.writeUInt32(0) // sample_count
+        }
+        let stco = MP4BoxWriter.fullBox("stco", version: 0, flags: 0) { $0.writeUInt32(0) }
+        let stbl = MP4BoxWriter.box("stbl") { writer in
+            writer.writeBytes(stsd)
+            writer.writeBytes(stts)
+            writer.writeBytes(stsc)
+            writer.writeBytes(stsz)
+            writer.writeBytes(stco)
+        }
+        let minf = MP4BoxWriter.box("minf") { writer in
+            writer.writeBytes(mediaHeader)
+            writer.writeBytes(dinf)
+            writer.writeBytes(stbl)
+        }
+        let mdia = MP4BoxWriter.box("mdia") { writer in
+            writer.writeBytes(mdhd)
+            writer.writeBytes(hdlr)
+            writer.writeBytes(minf)
+        }
+        return MP4BoxWriter.box("trak") { writer in
+            writer.writeBytes(tkhd)
+            writer.writeBytes(mdia)
+        }
+    }
+
+    static func buildMovieExtendsBox(tracks: [MP4TrackInfo]) -> Data {
+        MP4BoxWriter.box("mvex") { writer in
+            for track in tracks {
+                writer.writeBytes(MP4BoxWriter.fullBox("trex", version: 0, flags: 0) { trex in
+                    trex.writeUInt32(track.trackID)
+                    trex.writeUInt32(1) // default_sample_description_index
+                    trex.writeUInt32(0) // default_sample_duration
+                    trex.writeUInt32(0) // default_sample_size
+                    trex.writeUInt32(0) // default_sample_flags
+                })
+            }
+        }
+    }
+
+    // MARK: Sample entries
+
+    static func buildSampleEntry(track: MP4TrackInfo) throws -> Data {
+        switch track.configuration {
+        case .video(let codec, let width, let height, _):
+            switch codec {
+            case .hevc(let parameterSets, let entry):
+                let spsInfo = try HEVCSPSParser.parse(sps: parameterSets.sps)
+                let hvcc = buildHEVCDecoderConfigurationRecord(parameterSets: parameterSets, spsInfo: spsInfo)
+                return visualSampleEntry(
+                    fourCC: entry.rawValue,
+                    width: width,
+                    height: height,
+                    compressorName: "SwiftNVR HEVC",
+                    childBoxes: [hvcc]
+                )
+            case .h264(let parameterSets, let entry):
+                let avcc = try buildAVCDecoderConfigurationRecord(parameterSets: parameterSets)
+                return visualSampleEntry(
+                    fourCC: entry.rawValue,
+                    width: width,
+                    height: height,
+                    compressorName: "SwiftNVR H.264",
+                    childBoxes: [avcc]
+                )
+            }
+        case .audio(let codec, _):
+            switch codec {
+            case .opus(let config):
+                let dops = buildOpusSpecificBox(configuration: config)
+                return audioSampleEntry(
+                    fourCC: "Opus",
+                    channels: config.channels,
+                    sampleRate: 48_000,
+                    childBoxes: [dops]
+                )
+            case .aac(let config):
+                guard let asc = config.resolvedAudioSpecificConfig else {
+                    throw FragmentedMP4MuxerError.invalidAudioConfiguration("No AAC AudioSpecificConfig for sample rate \(config.sampleRate)")
+                }
+                let esds = buildESDSBox(trackID: track.trackID, configuration: config, audioSpecificConfig: asc)
+                return audioSampleEntry(
+                    fourCC: "mp4a",
+                    channels: config.channels,
+                    sampleRate: config.sampleRate,
+                    childBoxes: [esds]
+                )
+            }
+        }
+    }
+
+    static func visualSampleEntry(
+        fourCC: String,
+        width: Int,
+        height: Int,
+        compressorName: String,
+        childBoxes: [Data]
+    ) -> Data {
+        MP4BoxWriter.box(fourCC) { writer in
+            writer.writeZeros(6) // reserved
+            writer.writeUInt16(1) // data_reference_index
+            writer.writeUInt16(0) // pre_defined
+            writer.writeUInt16(0) // reserved
+            writer.writeZeros(12) // pre_defined[3]
+            writer.writeUInt16(UInt16(width))
+            writer.writeUInt16(UInt16(height))
+            writer.writeUInt32(0x0048_0000) // horizresolution 72 dpi
+            writer.writeUInt32(0x0048_0000) // vertresolution 72 dpi
+            writer.writeUInt32(0) // reserved
+            writer.writeUInt16(1) // frame_count
+            // compressorname: 32 bytes, first byte is length, max 31 characters.
+            var nameField = [UInt8](repeating: 0, count: 32)
+            let nameBytes = Array(compressorName.utf8.prefix(31))
+            nameField[0] = UInt8(nameBytes.count)
+            for (index, byte) in nameBytes.enumerated() {
+                nameField[index + 1] = byte
+            }
+            writer.writeBytes(nameField)
+            writer.writeUInt16(0x0018) // depth
+            writer.writeUInt16(0xFFFF) // pre_defined = -1
+            for child in childBoxes {
+                writer.writeBytes(child)
+            }
+        }
+    }
+
+    static func audioSampleEntry(
+        fourCC: String,
+        channels: Int,
+        sampleRate: Int,
+        childBoxes: [Data]
+    ) -> Data {
+        MP4BoxWriter.box(fourCC) { writer in
+            writer.writeZeros(6) // reserved
+            writer.writeUInt16(1) // data_reference_index
+            writer.writeUInt16(0) // version
+            writer.writeUInt16(0) // revision
+            writer.writeUInt32(0) // vendor
+            writer.writeUInt16(UInt16(channels))
+            writer.writeUInt16(16) // samplesize
+            writer.writeUInt16(0) // pre_defined
+            writer.writeUInt16(0) // reserved
+            writer.writeUInt32(UInt32(sampleRate) << 16) // samplerate 16.16
+            for child in childBoxes {
+                writer.writeBytes(child)
+            }
+        }
+    }
+
+    /// HEVCDecoderConfigurationRecord (`hvcC`, ISO/IEC 14496-15 8.3.3.1.2) with all three
+    /// parameter-set arrays marked complete and a 4-byte NAL unit length field.
+    static func buildHEVCDecoderConfigurationRecord(
+        parameterSets: HEVCParameterSets,
+        spsInfo: HEVCSPSProfileInfo
+    ) -> Data {
+        var payload = MP4BoxWriter(capacity: 128)
+        payload.writeUInt8(1) // configurationVersion
+        payload.writeUInt8((spsInfo.profileSpace << 6) | (spsInfo.tierFlag ? 0x20 : 0) | (spsInfo.profileIDC & 0x1F))
+        payload.writeUInt32(spsInfo.compatibilityFlags)
+        // general_constraint_indicator_flags: 48 bits = 4 source flags + 44 constraint bits.
+        payload.writeUInt16(UInt16((spsInfo.constraintIndicatorFlags >> 32) & 0xFFFF))
+        payload.writeUInt32(UInt32(spsInfo.constraintIndicatorFlags & 0xFFFF_FFFF))
+        payload.writeUInt8(spsInfo.levelIDC)
+        payload.writeUInt16(0xF000) // reserved(4) = 1111 | min_spatial_segmentation_idc(12) = 0
+        payload.writeUInt8(0xFC) // reserved(6) = 111111 | parallelismType(2) = 0
+        payload.writeUInt8(0xFC | (spsInfo.chromaFormatIDC & 0x03)) // reserved(6) | chromaFormat
+        payload.writeUInt8(0xF8 | (spsInfo.bitDepthLumaMinus8 & 0x07)) // reserved(5) | bitDepthLumaMinus8
+        payload.writeUInt8(0xF8 | (spsInfo.bitDepthChromaMinus8 & 0x07)) // reserved(5) | bitDepthChromaMinus8
+        payload.writeUInt16(0) // avgFrameRate
+        let temporalLayers = min(7, UInt8(spsInfo.maxSubLayersMinus1) + 1)
+        let nested: UInt8 = spsInfo.temporalIDNested ? 0x02 : 0
+        // constantFrameRate(2)=0 | numTemporalLayers(3) | temporalIdNested(1) | lengthSizeMinusOne(2)=3
+        payload.writeUInt8((temporalLayers << 3) | nested | 0x03)
+        payload.writeUInt8(3) // numOfArrays: VPS, SPS, PPS
+        let arrays: [(UInt8, Data)] = [(32, parameterSets.vps), (33, parameterSets.sps), (34, parameterSets.pps)]
+        for (nalType, nal) in arrays {
+            payload.writeUInt8(0x80 | nalType) // array_completeness=1 | reserved=0 | NAL_unit_type
+            payload.writeUInt16(1) // numNalus
+            payload.writeUInt16(UInt16(nal.count))
+            payload.writeBytes(nal)
+        }
+        return MP4BoxWriter.box("hvcC") { $0.writeBytes(payload.data) }
+    }
+
+    /// AVCDecoderConfigurationRecord (`avcC`, ISO/IEC 14496-15 5.2.4.1.1) with a 4-byte NAL
+    /// unit length field.
+    static func buildAVCDecoderConfigurationRecord(parameterSets: H264ParameterSets) throws -> Data {
+        guard let firstSPS = parameterSets.sps.first, firstSPS.count >= 4 else {
+            throw FragmentedMP4MuxerError.invalidParameterSets("H.264 SPS must be at least 4 bytes")
+        }
+        var payload = MP4BoxWriter()
+        payload.writeUInt8(1) // configurationVersion
+        payload.writeUInt8(firstSPS[1]) // AVCProfileIndication
+        payload.writeUInt8(firstSPS[2]) // profile_compatibility
+        payload.writeUInt8(firstSPS[3]) // AVCLevelIndication
+        payload.writeUInt8(0xFF) // reserved(6) = 111111 | lengthSizeMinusOne(2) = 3
+        payload.writeUInt8(0xE0 | UInt8(parameterSets.sps.count)) // reserved(3) | numOfSequenceParameterSets(5)
+        for sps in parameterSets.sps {
+            payload.writeUInt16(UInt16(sps.count))
+            payload.writeBytes(sps)
+        }
+        payload.writeUInt8(UInt8(parameterSets.pps.count))
+        for pps in parameterSets.pps {
+            payload.writeUInt16(UInt16(pps.count))
+            payload.writeBytes(pps)
+        }
+        return MP4BoxWriter.box("avcC") { $0.writeBytes(payload.data) }
+    }
+
+    /// Opus-specific box (`dOps`, "Encapsulation of Opus in ISO Base Media File Format"):
+    /// Version(8)=0, OutputChannelCount(8), PreSkip(16, 48 kHz samples), InputSampleRate(32),
+    /// OutputGain(16, Q7.8 dB), ChannelMappingFamily(8), and for non-zero mapping families
+    /// StreamCount(8), CoupledCount(8), ChannelMapping(8 * channels).
+    static func buildOpusSpecificBox(configuration: OpusAudioConfiguration) -> Data {
+        MP4BoxWriter.box("dOps") { writer in
+            writer.writeUInt8(0) // version
+            writer.writeUInt8(UInt8(configuration.channels))
+            writer.writeUInt16(configuration.preSkip)
+            writer.writeUInt32(UInt32(configuration.inputSampleRate))
+            writer.writeUInt16(configuration.outputGain)
+            writer.writeUInt8(configuration.channelMappingFamily)
+            if configuration.channelMappingFamily != 0 {
+                writer.writeUInt8(UInt8(configuration.channels)) // stream count
+                writer.writeUInt8(0) // coupled count
+                for channel in 0..<configuration.channels {
+                    writer.writeUInt8(UInt8(channel)) // identity channel mapping
+                }
+            }
+        }
+    }
+
+    /// `esds` full box carrying an ES_Descriptor (tag 3) → DecoderConfigDescriptor (tag 4,
+    /// objectTypeIndication 0x40 MPEG-4 Audio, streamType 0x15 audio) → DecoderSpecificInfo
+    /// (tag 5, AudioSpecificConfig) + SLConfigDescriptor (tag 6, predefined 2).
+    static func buildESDSBox(
+        trackID: UInt32,
+        configuration: AACAudioConfiguration,
+        audioSpecificConfig: Data
+    ) -> Data {
+        let averageBitRate = UInt32(clamping: max(0, configuration.averageBitRate))
+        let maximumBitRate = UInt32(clamping: max(0, configuration.resolvedMaxBitRate))
+        let esID = UInt16(clamping: trackID)
+
+        var decoderSpecificInfo = Data([0x05])
+        decoderSpecificInfo.append(contentsOf: descriptorLengthBytes(audioSpecificConfig.count))
+        decoderSpecificInfo.append(audioSpecificConfig)
+
+        var decoderConfigPayload = Data([0x40, 0x15, 0x00, 0x00, 0x00])
+        appendUInt32(&decoderConfigPayload, maximumBitRate)
+        appendUInt32(&decoderConfigPayload, averageBitRate)
+        decoderConfigPayload.append(decoderSpecificInfo)
+
+        var decoderConfig = Data([0x04])
+        decoderConfig.append(contentsOf: descriptorLengthBytes(decoderConfigPayload.count))
+        decoderConfig.append(decoderConfigPayload)
+
+        var esPayload = Data([UInt8(esID >> 8), UInt8(esID & 0xFF), 0x00])
+        esPayload.append(decoderConfig)
+        esPayload.append(Data([0x06, 0x01, 0x02])) // SLConfigDescriptor, predefined = 2
+
+        var esDescriptor = Data([0x03])
+        esDescriptor.append(contentsOf: descriptorLengthBytes(esPayload.count))
+        esDescriptor.append(esPayload)
+
+        return MP4BoxWriter.fullBox("esds", version: 0, flags: 0) { writer in
+            writer.writeBytes(esDescriptor)
+        }
+    }
+
+    /// MPEG-4 descriptor length: 7-bit groups, most significant first, with the high bit set on
+    /// every byte except the last.
+    static func descriptorLengthBytes(_ length: Int) -> [UInt8] {
+        var groups: [UInt8] = [UInt8(truncatingIfNeeded: length & 0x7F)]
+        var remaining = length >> 7
+        while remaining > 0 {
+            groups.insert(UInt8(truncatingIfNeeded: remaining & 0x7F) | 0x80, at: 0)
+            remaining >>= 7
+        }
+        return groups
+    }
+
+    static func appendUInt32(_ data: inout Data, _ value: UInt32) {
+        data.append(UInt8(truncatingIfNeeded: value >> 24))
+        data.append(UInt8(truncatingIfNeeded: value >> 16))
+        data.append(UInt8(truncatingIfNeeded: value >> 8))
+        data.append(UInt8(truncatingIfNeeded: value))
+    }
+
+    // MARK: Media segments
+
+    static func buildSegmentTypeBox(configuration: FragmentedMP4Configuration) -> Data {
+        MP4BoxWriter.box("styp") { writer in
+            writer.writeFourCC(configuration.segmentMajorBrand)
+            writer.writeUInt32(configuration.segmentMinorVersion)
+            for brand in configuration.segmentCompatibleBrands {
+                writer.writeFourCC(brand)
+            }
+        }
+    }
+
+    /// Builds a `moof` with `mfhd`, then one `traf` (`tfhd` with default-base-is-moof, `tfdt`
+    /// version 1 with 64-bit baseMediaDecodeTime, `trun` with data offset, per-sample duration,
+    /// size and flags) per fragment.
+    static func buildMoof(
+        sequenceNumber: UInt32,
+        fragments: [FragmentBuild],
+        dataOffsets: [Int32]
+    ) -> Data {
+        var moofBody = MP4BoxWriter()
+        moofBody.writeBytes(MP4BoxWriter.fullBox("mfhd", version: 0, flags: 0) { writer in
+            writer.writeUInt32(sequenceNumber)
+        })
+        for (index, fragment) in fragments.enumerated() {
+            let tfhd = MP4BoxWriter.fullBox("tfhd", version: 0, flags: 0x0002_0000) { writer in
+                writer.writeUInt32(fragment.trackID) // default-base-is-moof: no base_data_offset
+            }
+            let tfdt = MP4BoxWriter.fullBox("tfdt", version: 1, flags: 0) { writer in
+                writer.writeUInt64(fragment.baseMediaDecodeTime)
+            }
+            let trun = MP4BoxWriter.fullBox("trun", version: 0, flags: 0x0000_0701) { writer in
+                // flags: data-offset-present | sample-duration-present | sample-size-present |
+                // sample-flags-present (no composition time offsets: CT = DT, no reordering).
+                writer.writeUInt32(UInt32(fragment.samples.count))
+                writer.writeInt32(dataOffsets[index])
+                for sample in fragment.samples {
+                    writer.writeUInt32(sample.durationTicks)
+                    writer.writeUInt32(UInt32(sample.data.count))
+                    writer.writeUInt32(sample.sampleFlags)
+                }
+            }
+            let traf = MP4BoxWriter.box("traf") { writer in
+                writer.writeBytes(tfhd)
+                writer.writeBytes(tfdt)
+                writer.writeBytes(trun)
+            }
+            moofBody.writeBytes(traf)
+        }
+        return MP4BoxWriter.box("moof") { $0.writeBytes(moofBody.data) }
+    }
+}
