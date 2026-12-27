@@ -222,8 +222,10 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 localAddress: localAddress
             )
         } catch {
+            homeKitDelegateLog.error("SetupEndpoints socket bind failed camera=\(cameraID, privacy: .public) controller=\(controller.address, privacy: .public) local=\(localAddress, privacy: .public) error=\(String(describing: error), privacy: .public)")
             return .failure(.unableToCommunicate)
         }
+        homeKitDelegateLog.notice("SetupEndpoints camera=\(cameraID, privacy: .public) controller=\(controller.address, privacy: .public):\(controller.videoRTPPort, privacy: .public)/\(controller.audioRTPPort, privacy: .public) local=\(localAddress, privacy: .public):\(transport.localVideoPort, privacy: .public)/\(transport.localAudioPort, privacy: .public)")
         if let previous = pendingSetups.removeValue(forKey: cameraID) {
             previous.transport.close()
         }
@@ -257,6 +259,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         }
         overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(data)
         let sessionID = selected.sessionControl.sessionID
+        homeKitDelegateLog.notice("SelectedRTP camera=\(cameraID, privacy: .public) command=\(String(describing: selected.sessionControl.command), privacy: .public) session=\(sessionID.uuidString, privacy: .public)")
 
         switch selected.sessionControl.command {
         case .end:
@@ -356,6 +359,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             videoTranscoder: videoTranscoder,
             audioPacketTime: selected.audio?.packetTime
         )
+        homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) video=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) transcode=\(videoTranscoder != nil, privacy: .public)")
         mediaRouter.setSink(sink, for: cameraID)
         activeStreams[cameraID] = ActiveStream(sessionID: sessionID, sink: sink, aid: pending.aid)
         setStreamingStatus(cameraID: cameraID, state: .inUse)
@@ -369,6 +373,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         activeStreams[cameraID] = nil
         mediaRouter.setSink(nil, for: cameraID)
         active.sink.stop()
+        homeKitDelegateLog.notice("StopStream camera=\(cameraID, privacy: .public) session=\(active.sessionID.uuidString, privacy: .public)")
     }
 
     private func setStreamingStatus(cameraID: String, state: HAPLegacyStreamingState) {
@@ -394,9 +399,17 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         }?.type
     }
 
-    /// Chooses the Mac's address matching the controller's address family (preferring an address
-    /// on the same IPv4 /24 subnet, otherwise the first active non-loopback address).
+    /// Chooses the local address the system routes to the controller. This also covers
+    /// controllers on excluded/local virtual interfaces (such as the Mac's own HomeKit daemon);
+    /// falling back to the same-subnet heuristic only if the routing lookup fails.
     private func localAddress(for controller: HAPLegacyEndpointAddress) -> String {
+        if let routed = HAPNetwork.routedLocalAddress(
+            to: controller.address,
+            port: controller.videoRTPPort,
+            ipVersion: controller.ipVersion
+        ) {
+            return routed
+        }
         switch controller.ipVersion {
         case .ipv4:
             let candidates = HAPNetwork.localIPv4Addresses()

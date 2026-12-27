@@ -567,6 +567,17 @@ struct HAPStreamingProtocolTests {
         #expect(HAPLegacySRTPParameters.random().masterKey != random.masterKey)
     }
 
+    @Test("routed local address matches loopback and rejects invalid controllers")
+    func routedLocalAddress() {
+        #expect(HAPNetwork.routedLocalAddress(to: "127.0.0.1", port: 9, ipVersion: .ipv4) == "127.0.0.1")
+        #expect(HAPNetwork.routedLocalAddress(to: "::1", port: 9, ipVersion: .ipv6) == "::1")
+        #expect(HAPNetwork.routedLocalAddress(to: "not-an-address", port: 9, ipVersion: .ipv4) == nil)
+        // Must be a numeric address usable as a bind/Accessory Address value.
+        if let local = HAPNetwork.routedLocalAddress(to: "127.0.0.1", port: 9, ipVersion: .ipv4) {
+            #expect(!local.contains("%"))
+        }
+    }
+
     @Test("streamer configuration is derived from the selected stream and setup response")
     func streamerConfigurationDerivation() throws {
         let selected = try HAPLegacySelectedStreamConfiguration(tlv: hexData(selectedStartHex))

@@ -305,6 +305,69 @@ public enum HAPNetwork {
         return addresses.compactMap { seen.insert($0.address).inserted ? $0.address : nil }
     }
 
+    /// The local address the system routes to `host` on `ipVersion`, determined by connecting an
+    /// unbound UDP socket and reading `getsockname`.
+    ///
+    /// This is the address that must be bound (and advertised to the controller) for a media
+    /// socket to reach the controller. In particular, when the controller is a local HomeKit
+    /// daemon on another local interface (for example a bridge/virtual interface or an interface
+    /// `localIPv4Addresses()` excludes), binding a LAN address silently drops UDP packets.
+    public static func routedLocalAddress(
+        to host: String,
+        port: UInt16,
+        ipVersion: HAPLegacyIPVersion = .ipv4
+    ) -> String? {
+        let family = ipVersion == .ipv6 ? AF_INET6 : AF_INET
+        let fd = socket(family, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var hints = addrinfo()
+        hints.ai_family = family
+        hints.ai_socktype = SOCK_DGRAM
+        hints.ai_protocol = IPPROTO_UDP
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        var results: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, String(port), &hints, &results) == 0, let info = results else {
+            return nil
+        }
+        defer { freeaddrinfo(results) }
+        guard connect(fd, info.pointee.ai_addr, info.pointee.ai_addrlen) == 0 else { return nil }
+        var local = sockaddr_storage()
+        var length = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        let status = withUnsafeMutablePointer(to: &local) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(fd, $0, &length)
+            }
+        }
+        guard status == 0 else { return nil }
+        var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let nameStatus = withUnsafePointer(to: &local) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+                getnameinfo(address, length, &hostBuffer, socklen_t(hostBuffer.count), nil, 0, NI_NUMERICHOST)
+            }
+        }
+        guard nameStatus == 0 else { return nil }
+        let end = hostBuffer.firstIndex(of: 0) ?? hostBuffer.count
+        var address = String(decoding: hostBuffer[..<end].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        if ipVersion == .ipv6, !address.isEmpty, !address.contains("%") {
+            let scopeID = withUnsafeBytes(of: local) { raw -> UInt32 in
+                guard let base = raw.baseAddress else { return 0 }
+                return base.assumingMemoryBound(to: sockaddr_in6.self).pointee.sin6_scope_id
+            }
+            if scopeID != 0 {
+                var nameBuffer = [CChar](repeating: 0, count: Int(IFNAMSIZ))
+                if if_indextoname(scopeID, &nameBuffer) != nil {
+                    let nameEnd = nameBuffer.firstIndex(of: 0) ?? nameBuffer.count
+                    let name = String(decoding: nameBuffer[..<nameEnd].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+                    if !name.isEmpty {
+                        address += "%" + name
+                    }
+                }
+            }
+        }
+        return address.isEmpty ? nil : address
+    }
+
     /// Non-loopback, non-link-local IPv6 addresses of interfaces that are up, ordered with `en*`
     /// interfaces first.
     public static func localIPv6Addresses() -> [String] {
