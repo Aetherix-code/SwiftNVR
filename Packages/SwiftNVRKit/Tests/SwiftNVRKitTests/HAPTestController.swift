@@ -85,7 +85,7 @@ struct TestControllerPairSetup {
         )
 
         let controllerX = HAPCrypto.hkdfSHA512(
-            inputKey: premasterSecret,
+            inputKey: srpSessionKey,
             salt: Data("Pair-Setup-Controller-Sign-Salt".utf8),
             info: Data("Pair-Setup-Controller-Sign-Info".utf8),
             outputByteCount: 32
@@ -125,7 +125,7 @@ struct TestControllerPairSetup {
             throw TestControllerError.unexpectedTLV("M6 sub-TLV")
         }
         let accessoryX = HAPCrypto.hkdfSHA512(
-            inputKey: premasterSecret,
+            inputKey: srpSessionKey,
             salt: Data("Pair-Setup-Accessory-Sign-Salt".utf8),
             info: Data("Pair-Setup-Accessory-Sign-Info".utf8),
             outputByteCount: 32

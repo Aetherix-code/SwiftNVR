@@ -221,8 +221,10 @@ public actor HAPPairingService {
             info: Data("Pair-Setup-Encrypt-Info".utf8),
             outputByteCount: 32
         )
+        // Pair-Setup M5/M6 keys are derived from the SRP session key K = H(S), not the raw
+        // premaster secret S (HAP spec, Pair Setup steps M5/M6).
         pairSetupProgress[sessionID] = PairSetupProgress(
-            phase: .awaitingM5(srpSharedSecret: premasterSecret, sessionKey: encryptSessionKey)
+            phase: .awaitingM5(srpSharedSecret: srpSessionKey, sessionKey: encryptSessionKey)
         )
         return TLV8([
             TLV8.Item(type: HAPTLVType.state, value: Data([4])),
@@ -289,7 +291,6 @@ public actor HAPPairingService {
             resetPairSetup(sessionID)
             return authenticationFailure
         }
-
         // Pair Setup always creates an admin pairing.
         do {
             try await store.addOrUpdatePairing(

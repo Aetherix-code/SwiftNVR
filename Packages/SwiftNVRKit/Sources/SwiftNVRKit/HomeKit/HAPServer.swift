@@ -216,7 +216,8 @@ public enum HAPBonjour {
             "id": identity.deviceID,
             "md": identity.model,
             "pv": protocolVersion,
-            "s#": String(identity.stateNumber == 0 ? 1 : identity.stateNumber),
+            // HAP spec Table 6-7: current state number, MUST be 1 for HAP over IP.
+            "s#": "1",
             "sf": isPaired ? "0" : "1",
             "ci": String(identity.category),
             "sh": identity.setupHash,
