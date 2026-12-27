@@ -23,8 +23,15 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
               width % 2 == 0, height % 2 == 0 else { return nil }
         let requestedFPS = Double(selected.frameRate)
         let fps = requestedFPS >= 1 && requestedFPS <= 60 ? requestedFPS : 30
-        let requestedKbps = Int(selected.rtp.maximumBitrate)
-        let bitrateKbps = requestedKbps > 0 ? min(max(requestedKbps, 300), 12_000) : 2_000
+        // Apple Home requests a very low maximum bitrate in SelectedRTPStreamConfiguration
+        // (typically 299 kbps on iPhone, ~802 kbps on iPad/Apple TV) regardless of resolution.
+        // Encoding 1080p at that cap produces visibly poor quality, so pick a quality-oriented
+        // bitrate from the selected resolution and frame rate and only honour higher controller
+        // requests (matching how go2rtc overrides the iPhone's 299 kbps query).
+        let requestedBps = min(Int(selected.rtp.maximumBitrate), 100_000) * 1_000
+        let qualityBps = Int((Double(width * height) * fps * 0.08).rounded())
+        let targetBps = min(max(qualityBps, 1_000_000), 8_000_000)
+        let bitrate = min(max(targetBps, requestedBps), 12_000_000)
         let profile: H264Profile
         switch selected.profileID {
         case HAPLegacySelectedVideoParameters.profileBaseline: profile = .baseline
@@ -34,7 +41,7 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
         self.width = width
         self.height = height
         self.framesPerSecond = fps
-        self.averageBitRate = bitrateKbps * 1_000
+        self.averageBitRate = bitrate
         self.profile = profile
         self.keyFrameIntervalDuration = keyFrameIntervalDuration
     }
@@ -67,7 +74,7 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
             preferHardwareAcceleration: true,
             requireHardwareAcceleration: false,
             prependParameterSetsToKeyFrames: true,
-            prioritizeEncodingSpeedOverQuality: true
+            prioritizeEncodingSpeedOverQuality: false
         )
     }
 

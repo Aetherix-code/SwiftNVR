@@ -37,10 +37,29 @@ struct HAPLegacyVideoTranscoderTests {
         #expect(configuration.width == 1920)
         #expect(configuration.height == 1080)
         #expect(configuration.framesPerSecond == 30)
-        #expect(configuration.averageBitRate == 2_000_000)
+        #expect(configuration.averageBitRate == 4_976_640)
         #expect(configuration.profile == .high)
         #expect(configuration.keyFrameIntervalDuration == 1.0)
         #expect(configuration.validationError == nil)
+
+        // Apple Home's 299 kbps iPhone query must not throttle a 1080p stream.
+        let iphone = try #require(HAPLegacyVideoTranscodeConfiguration(
+            selected: selectedVideo(width: 1920, height: 1080, bitrateKbps: 299, profileID: 2)
+        ))
+        #expect(iphone.averageBitRate >= 4_000_000)
+        let ipad720p = try #require(HAPLegacyVideoTranscodeConfiguration(
+            selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 802, profileID: 1)
+        ))
+        #expect(ipad720p.averageBitRate > 2_000_000 && ipad720p.averageBitRate < 2_500_000)
+        let lowRes = try #require(HAPLegacyVideoTranscodeConfiguration(
+            selected: selectedVideo(width: 320, height: 240, frameRate: 15, bitrateKbps: 299)
+        ))
+        #expect(lowRes.averageBitRate == 1_000_000)
+        // A controller requesting more than the quality target is still honoured.
+        let highRequest = try #require(HAPLegacyVideoTranscodeConfiguration(
+            selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 6000, profileID: 1)
+        ))
+        #expect(highRequest.averageBitRate == 6_000_000)
 
         let main = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 800, profileID: 1)))
         #expect(main.profile == .main)
