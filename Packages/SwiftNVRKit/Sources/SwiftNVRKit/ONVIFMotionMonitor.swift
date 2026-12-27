@@ -146,7 +146,9 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
         var urls: [URL] = []
         let deviceURLs = [
             "http://\(host)/onvif/device_service",
-            "http://\(host):8000/onvif/device_service"
+            "http://\(host):8000/onvif/device_service",
+            // TP-Link Tapo exposes ONVIF (Profile S) on port 2020.
+            "http://\(host):2020/onvif/device_service"
         ]
         for urlString in deviceURLs {
             guard let url = URL(string: urlString) else { continue }
@@ -162,7 +164,12 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
                 urls.append(serviceURL)
             }
         }
-        for fallback in ["http://\(host)/onvif/event_service", "http://\(host):8000/onvif/event_service"] {
+        for fallback in [
+            "http://\(host)/onvif/event_service",
+            "http://\(host):8000/onvif/event_service",
+            "http://\(host):2020/onvif/event_service",
+            "http://\(host):2020/onvif/service"
+        ] {
             if let url = URL(string: fallback), !urls.contains(url) {
                 urls.append(url)
             }

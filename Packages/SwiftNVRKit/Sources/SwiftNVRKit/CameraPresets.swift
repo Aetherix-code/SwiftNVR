@@ -71,7 +71,7 @@ public struct CameraBrandPreset: Identifiable, Sendable, Hashable {
         name: "TP-Link Tapo",
         mainPath: "/stream1",
         subPath: "/stream2",
-        notes: "Main (/stream1) and substream (/stream2). Usually needs a camera/viewer account."
+        notes: "Main (/stream1) and substream (/stream2). Needs a Camera Account created in the Tapo app. Wired Tapo cameras also expose ONVIF Profile S on port 2020 (dual-lens telephoto uses /stream6 and /stream7)."
     )
 
     public static let all: [CameraBrandPreset] = [
