@@ -5,6 +5,15 @@ struct CameraScreen: View {
     @Environment(AppModel.self) private var model
     let cameraID: String
     @State private var viewer = CameraViewerModel()
+    @State private var exportRequest: ExportRequest?
+
+    /// Captures the camera and playhead at the moment Export… is clicked so the sheet's defaults
+    /// stay anchored to where the user was looking, even while playback continues behind it.
+    private struct ExportRequest: Identifiable {
+        let id = UUID()
+        let camera: Camera
+        let playbackDate: Date?
+    }
 
     private var camera: Camera? { model.camera(withID: cameraID) }
 
@@ -35,6 +44,9 @@ struct CameraScreen: View {
             .onDisappear { viewer.tearDown() }
             .onExitCommand {
                 if viewer.mode == .playback { viewer.goLive() }
+            }
+            .sheet(item: $exportRequest) { request in
+                RecordingExportSheet(camera: request.camera, playbackDate: request.playbackDate)
             }
         } else {
             VStack(spacing: 10) {
@@ -69,6 +81,17 @@ struct CameraScreen: View {
             }
 
             Spacer(minLength: 12)
+
+            Button {
+                exportRequest = ExportRequest(
+                    camera: camera,
+                    playbackDate: viewer.mode == .playback ? viewer.playheadDate : nil
+                )
+            } label: {
+                Label("Export…", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(ChromeButtonStyle())
+            .help("Export recorded clips in a time range as one MP4")
 
             Button {
                 model.beginEditingCamera(camera.id)

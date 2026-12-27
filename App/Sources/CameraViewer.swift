@@ -431,66 +431,8 @@ final class CameraViewerModel {
         dayEnd: Date,
         clips: [CameraRecording]
     ) async -> PlaybackBuildOutcome {
-        let composition = AVMutableComposition()
-        guard let videoTrack = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else {
-            return PlaybackBuildOutcome(composition: nil, segments: [], duration: 0, error: "Could not create playback.")
-        }
-        var audioTrack: AVMutableCompositionTrack?
-        var segments: [PlaybackSegment] = []
-        var cursor = CMTime.zero
-        var lastWallEnd = dayStart
-
-        for clip in clips.sorted(by: { $0.startedAt < $1.startedAt }) {
-            let asset = AVURLAsset(url: clip.url)
-            guard let assetDuration = try? await asset.load(.duration),
-                  assetDuration.seconds > 0.05,
-                  let sourceVideo = try? await asset.loadTracks(withMediaType: .video).first else { continue }
-            let clipStart = clip.startedAt
-            let clipEnd = clipStart.addingTimeInterval(assetDuration.seconds)
-            var segmentStart = max(clipStart, dayStart)
-            let segmentEnd = min(clipEnd, dayEnd)
-            if segmentStart < lastWallEnd { segmentStart = lastWallEnd }
-            guard segmentEnd > segmentStart else { continue }
-            let offset = segmentStart.timeIntervalSince(clipStart)
-            let length = segmentEnd.timeIntervalSince(segmentStart)
-            guard offset >= 0, length > 0.05, offset + length <= assetDuration.seconds + 0.05 else { continue }
-            let clampedLength = min(length, max(0, assetDuration.seconds - offset))
-            guard clampedLength > 0.05 else { continue }
-            let range = CMTimeRange(
-                start: CMTime(seconds: offset, preferredTimescale: 600),
-                duration: CMTime(seconds: clampedLength, preferredTimescale: 600)
-            )
-            let insertAt = cursor
-            do {
-                try videoTrack.insertTimeRange(range, of: sourceVideo, at: insertAt)
-            } catch {
-                continue
-            }
-            if let sourceAudio = try? await asset.loadTracks(withMediaType: .audio).first {
-                if audioTrack == nil {
-                    audioTrack = composition.addMutableTrack(
-                        withMediaType: .audio,
-                        preferredTrackID: kCMPersistentTrackID_Invalid
-                    )
-                }
-                try? audioTrack?.insertTimeRange(range, of: sourceAudio, at: insertAt)
-            }
-            let compStart = insertAt.seconds
-            let compEnd = compStart + clampedLength
-            segments.append(PlaybackSegment(
-                wallStart: segmentStart,
-                wallEnd: segmentStart.addingTimeInterval(clampedLength),
-                compStart: compStart,
-                compEnd: compEnd
-            ))
-            cursor = CMTimeAdd(insertAt, range.duration)
-            lastWallEnd = segmentStart.addingTimeInterval(clampedLength)
-        }
-
-        if segments.isEmpty {
+        guard let built = await RecordingWindowBuilder.build(clips: clips, start: dayStart, end: dayEnd),
+              !built.segments.isEmpty else {
             return PlaybackBuildOutcome(
                 composition: nil,
                 segments: [],
@@ -498,7 +440,15 @@ final class CameraViewerModel {
                 error: clips.isEmpty ? "No recordings for this day." : "No playable recordings found."
             )
         }
-        return PlaybackBuildOutcome(composition: composition, segments: segments, duration: cursor.seconds, error: nil)
+        let segments = built.segments.map {
+            PlaybackSegment(
+                wallStart: $0.wallStart,
+                wallEnd: $0.wallEnd,
+                compStart: $0.compStart,
+                compEnd: $0.compEnd
+            )
+        }
+        return PlaybackBuildOutcome(composition: built.composition, segments: segments, duration: built.duration, error: nil)
     }
 
     // MARK: - Time mapping & seeking

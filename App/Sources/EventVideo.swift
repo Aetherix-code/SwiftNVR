@@ -24,62 +24,14 @@ enum EventMediaBuilder {
 
     static func build(event: DetectionEvent, recordings: [CameraRecording]) async -> Result? {
         let window = eventWindow(for: event)
-        let clips = recordings
-            .filter { $0.cameraID == event.cameraID }
-            .sorted { $0.startedAt < $1.startedAt }
+        let clips = recordings.filter { $0.cameraID == event.cameraID }
         guard !clips.isEmpty else { return nil }
-
-        let composition = AVMutableComposition()
-        guard let videoTrack = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
+        guard let built = await RecordingWindowBuilder.build(
+            clips: clips,
+            start: window.start,
+            end: window.end
         ) else { return nil }
-        var audioTrack: AVMutableCompositionTrack?
-        var cursor = CMTime.zero
-        var insertedVideo = false
-
-        for clip in clips {
-            let asset = AVURLAsset(url: clip.url)
-            guard let assetDuration = try? await asset.load(.duration),
-                  assetDuration.seconds > 0.05,
-                  let sourceVideo = try? await asset.loadTracks(withMediaType: .video).first else { continue }
-
-            let clipStart = clip.startedAt
-            let clipEnd = clipStart.addingTimeInterval(assetDuration.seconds)
-            let segmentStart = max(clipStart, window.start)
-            let segmentEnd = min(clipEnd, window.end)
-            guard segmentEnd > segmentStart else { continue }
-
-            let offset = max(0, segmentStart.timeIntervalSince(clipStart))
-            let duration = min(segmentEnd.timeIntervalSince(segmentStart), assetDuration.seconds - offset)
-            guard duration > 0.05 else { continue }
-
-            let range = CMTimeRange(
-                start: CMTime(seconds: offset, preferredTimescale: 600),
-                duration: CMTime(seconds: duration, preferredTimescale: 600)
-            )
-            do {
-                try videoTrack.insertTimeRange(range, of: sourceVideo, at: cursor)
-            } catch {
-                continue
-            }
-
-            if let sourceAudio = try? await asset.loadTracks(withMediaType: .audio).first {
-                if audioTrack == nil {
-                    audioTrack = composition.addMutableTrack(
-                        withMediaType: .audio,
-                        preferredTrackID: kCMPersistentTrackID_Invalid
-                    )
-                }
-                try? audioTrack?.insertTimeRange(range, of: sourceAudio, at: cursor)
-            }
-
-            cursor = CMTimeAdd(cursor, range.duration)
-            insertedVideo = true
-        }
-
-        guard insertedVideo, cursor.seconds > 0 else { return nil }
-        return Result(composition: composition, duration: cursor.seconds)
+        return Result(composition: built.composition, duration: built.duration)
     }
 
     /// Exports the trimmed composition as a single MP4 (H.264/AAC) file.
