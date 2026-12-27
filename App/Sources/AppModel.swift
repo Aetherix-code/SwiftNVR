@@ -468,9 +468,10 @@ final class AppModel {
     private func loadHomeKit() {
         do {
             homeKitBridge = try database.homeKitBridge()
-            // One-time configuration bump for the native-resolution live streaming profile.
-            if homeKitBridge.liveProfileVersion < 2 {
-                homeKitBridge.liveProfileVersion = 2
+            // One-time configuration bump for the native-resolution live streaming profile and
+            // the multi-slot CameraRTPStreamManagement services (simultaneous controllers).
+            if homeKitBridge.liveProfileVersion < 3 {
+                homeKitBridge.liveProfileVersion = 3
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }

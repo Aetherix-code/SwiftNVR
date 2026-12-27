@@ -155,6 +155,13 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
     /// Serial number reported in Accessory Information (defaults to `id` when nil).
     public var serialNumber: String?
     public var streaming: HAPLegacyStreamingProfile
+    /// Number of simultaneously available `CameraRTPStreamManagement` service instances.
+    /// HAP 11.7 requires at least two so different controllers can view the camera at once;
+    /// matching Scrypted, eight stream slots are advertised so multiple Apple devices never
+    /// collide with a "Camera in use" error.
+    public var streamCount: Int
+
+    public static let defaultStreamCount = 8
 
     public init(
         id: String,
@@ -163,7 +170,8 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
         model: String = "SwiftNVR Camera",
         firmwareRevision: String = "1.0.0",
         serialNumber: String? = nil,
-        streaming: HAPLegacyStreamingProfile = .default
+        streaming: HAPLegacyStreamingProfile = .default,
+        streamCount: Int = HAPCameraAccessorySpec.defaultStreamCount
     ) {
         self.id = id
         self.name = name
@@ -172,6 +180,7 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
         self.firmwareRevision = firmwareRevision
         self.serialNumber = serialNumber
         self.streaming = streaming
+        self.streamCount = streamCount
     }
 }
 
@@ -240,32 +249,32 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(information)
 
-        // CameraRTPStreamManagement (live view over legacy H.264/Opus RTP/SRTP).
+        // CameraRTPStreamManagement instances (live view over legacy H.264/Opus RTP/SRTP).
+        // HAP 11.7 requires a distinct service for each simultaneously streamable session;
+        // advertise multiple identical slots so separate controllers can watch at once.
         let streamingStatus = TLV8([TLV8.Item(type: 0x01, value: Data([0x00]))]).encoded
-        let rtp = builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
-            [
-                node.characteristic(
-                    HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
-                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
-                ),
-                node.characteristic(HAPCharacteristicType.streamingStatus, [.pairedRead, .notify], .tlv8, value: .string(streamingStatus.base64EncodedString())),
-                node.characteristic(
-                    HAPCharacteristicType.supportedVideoStreamConfiguration, [.pairedRead], .tlv8,
-                    value: .string(supportedVideoStreamConfiguration(spec.streaming).base64EncodedString())
-                ),
-                node.characteristic(
-                    HAPCharacteristicType.supportedAudioStreamConfiguration, [.pairedRead], .tlv8,
-                    value: .string(supportedAudioStreamConfiguration(spec.streaming).base64EncodedString())
-                ),
-                node.characteristic(
-                    HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8,
-                    value: .string(supportedRTPConfiguration(cryptoSuites: spec.streaming.srtpCryptoSuites).base64EncodedString())
-                ),
-                node.characteristic(HAPCharacteristicType.selectedRTPStreamConfiguration, [.pairedRead, .pairedWrite], .tlv8),
-                node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite], .tlv8),
-            ]
+        let streamingStatusValue = streamingStatus.base64EncodedString()
+        let videoConfigurationValue = supportedVideoStreamConfiguration(spec.streaming).base64EncodedString()
+        let audioConfigurationValue = supportedAudioStreamConfiguration(spec.streaming).base64EncodedString()
+        let rtpConfigurationValue = supportedRTPConfiguration(cryptoSuites: spec.streaming.srtpCryptoSuites).base64EncodedString()
+        let streamCount = max(1, min(spec.streamCount, 16))
+        for _ in 0..<streamCount {
+            let rtp = builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
+                [
+                    node.characteristic(
+                        HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
+                        value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                    ),
+                    node.characteristic(HAPCharacteristicType.streamingStatus, [.pairedRead, .notify], .tlv8, value: .string(streamingStatusValue)),
+                    node.characteristic(HAPCharacteristicType.supportedVideoStreamConfiguration, [.pairedRead], .tlv8, value: .string(videoConfigurationValue)),
+                    node.characteristic(HAPCharacteristicType.supportedAudioStreamConfiguration, [.pairedRead], .tlv8, value: .string(audioConfigurationValue)),
+                    node.characteristic(HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8, value: .string(rtpConfigurationValue)),
+                    node.characteristic(HAPCharacteristicType.selectedRTPStreamConfiguration, [.pairedRead, .pairedWrite], .tlv8),
+                    node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite], .tlv8),
+                ]
+            }
+            services.append(rtp)
         }
-        services.append(rtp)
 
         // Microphone (HAP cameras expose audio input; live audio is carried in the RTP stream).
         let microphone = builder.service(HAPServiceType.microphone) { node in

@@ -2,25 +2,33 @@ import CoreMedia
 import Foundation
 import SwiftNVRKit
 
-/// Thread-safe fan-out from the camera pipelines' encoded video/audio taps to the currently
-/// active HomeKit legacy RTP stream session for each camera.
+/// Thread-safe fan-out from the camera pipelines' encoded video/audio taps to all currently
+/// active HomeKit legacy RTP stream sessions for each camera (multiple CameraRTPStreamManagement
+/// slots may be streaming concurrently).
 ///
 /// The taps run synchronously on the RTSP reader task, so this router only takes a short lock,
-/// caches H.264 parameter sets and enqueues into the active stream's bounded working queue;
+/// caches H.264 parameter sets and enqueues into the active streams' bounded working queues;
 /// scaling/encoding (for transcoded live view) and packetization/SRTP happen off the reader task.
 final class HomeKitMediaRouter: @unchecked Sendable {
     private let lock = NSLock()
-    private var sinks: [String: HomeKitCameraStreamSink] = [:]
+    private var sinks: [String: [String: HomeKitCameraStreamSink]] = [:]
     private var pumps: [String: HomeKitFrameDeliveryPump] = [:]
     private var sps: [String: Data] = [:]
     private var pps: [String: Data] = [:]
 
-    func setSink(_ sink: HomeKitCameraStreamSink?, for cameraID: String) {
+    /// Installs, replaces or removes the stream sink identified by `id` (the HAP stream slot) for
+    /// one camera. Multiple slots for the same camera stream concurrently.
+    func setSink(_ sink: HomeKitCameraStreamSink?, id: String, for cameraID: String) {
         lock.lock()
         if let sink {
-            sinks[cameraID] = sink
-        } else {
-            sinks.removeValue(forKey: cameraID)
+            sinks[cameraID, default: [:]][id] = sink
+        } else if var cameraSinks = sinks[cameraID] {
+            cameraSinks.removeValue(forKey: id)
+            if cameraSinks.isEmpty {
+                sinks.removeValue(forKey: cameraID)
+            } else {
+                sinks[cameraID] = cameraSinks
+            }
         }
         lock.unlock()
     }
@@ -34,7 +42,7 @@ final class HomeKitMediaRouter: @unchecked Sendable {
 
     func removeAll() {
         lock.lock()
-        let active = Array(sinks.values)
+        let active = sinks.values.flatMap { $0.values }
         let activePumps = Array(pumps.values)
         sinks.removeAll()
         pumps.removeAll()
@@ -59,14 +67,17 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         }
         if let updatedSPS { sps[cameraID] = updatedSPS }
         if let updatedPPS { pps[cameraID] = updatedPPS }
-        let sink = sinks[cameraID]
+        let currentSinks = sinks[cameraID].map { Array($0.values) } ?? []
         lock.unlock()
-        sink?.pushVideo(frame)
+        for sink in currentSinks {
+            sink.pushVideo(frame)
+        }
     }
 
-    /// Delivers a decoded camera frame to the active live stream (when it transcodes) and the
-    /// HKSV recording pipeline. Frames are handled in order on a per-camera serial pump; when
-    /// both consumers want the same output size the frame is scaled once and shared.
+    /// Delivers a decoded camera frame to the active live streams (when they transcode) and the
+    /// HKSV recording pipeline. Frames are handled in order on a per-camera serial pump; frames
+    /// targeting the same output size (for example HKSV + a live stream) are scaled once and
+    /// shared across consumers.
     func handleDecodedVideo(
         cameraID: String,
         pixelBuffer: CVPixelBuffer,
@@ -74,8 +85,8 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         hksv: HKSVRecordingPipeline?
     ) {
         lock.lock()
-        let sink = sinks[cameraID]
-        guard sink != nil || hksv != nil else {
+        let currentSinks = sinks[cameraID].map { Array($0.values) } ?? []
+        guard !currentSinks.isEmpty || hksv != nil else {
             lock.unlock()
             return
         }
@@ -87,30 +98,38 @@ final class HomeKitMediaRouter: @unchecked Sendable {
             pumps[cameraID] = created
             pump = created
         }
-        let liveTarget = sink?.videoTargetSize
+        let liveSinks = currentSinks.map { HomeKitLiveSink(sink: $0, target: $0.videoTargetSize) }
         lock.unlock()
-        pump.enqueue(pixelBuffer: pixelBuffer, timestamp: timestamp, hksv: hksv, sink: sink, liveTarget: liveTarget)
+        pump.enqueue(pixelBuffer: pixelBuffer, timestamp: timestamp, hksv: hksv, sinks: liveSinks)
     }
 
     func handleAudio(cameraID: String, tap: AudioTapChunk) {
         lock.lock()
-        let sink = sinks[cameraID]
+        let currentSinks = sinks[cameraID].map { Array($0.values) } ?? []
         lock.unlock()
-        sink?.pushAudio(tap)
+        for sink in currentSinks {
+            sink.pushAudio(tap)
+        }
     }
+}
+
+/// One active live sink and the output size it needs from the shared decoded-frame pump.
+/// `target` is nil for pass-through streams (they consume encoded video via `pushVideo`).
+struct HomeKitLiveSink {
+    let sink: HomeKitCameraStreamSink
+    let target: (width: Int, height: Int)?
 }
 
 /// Per-camera serial delivery of decoded frames to HKSV recording and live transcoding.
 ///
 /// Keeping delivery on one serial queue preserves frame order for the recording pipeline and
-/// lets the two consumers share a single scaled NV12 frame when they target the same dimensions.
+/// lets consumers that target the same dimensions share one scaled NV12 frame.
 final class HomeKitFrameDeliveryPump: @unchecked Sendable {
     private struct Job {
         let pixelBuffer: CVPixelBuffer
         let timestamp: CMTime
         let hksv: HKSVRecordingPipeline?
-        let sink: HomeKitCameraStreamSink?
-        let liveTarget: (width: Int, height: Int)?
+        let sinks: [HomeKitLiveSink]
     }
 
     private let queue: DispatchQueue
@@ -129,8 +148,7 @@ final class HomeKitFrameDeliveryPump: @unchecked Sendable {
         pixelBuffer: CVPixelBuffer,
         timestamp: CMTime,
         hksv: HKSVRecordingPipeline?,
-        sink: HomeKitCameraStreamSink?,
-        liveTarget: (width: Int, height: Int)?
+        sinks: [HomeKitLiveSink]
     ) {
         lock.lock()
         guard !stopped else {
@@ -144,8 +162,7 @@ final class HomeKitFrameDeliveryPump: @unchecked Sendable {
             pixelBuffer: pixelBuffer,
             timestamp: timestamp,
             hksv: hksv,
-            sink: sink,
-            liveTarget: liveTarget
+            sinks: sinks
         ))
         let shouldSchedule = !scheduled
         if shouldSchedule { scheduled = true }
@@ -178,33 +195,35 @@ final class HomeKitFrameDeliveryPump: @unchecked Sendable {
     }
 
     private func process(_ job: Job) {
-        if let hksv = job.hksv,
-           let sink = job.sink,
-           let liveTarget = job.liveTarget {
-            let configuration = hksv.configuration
-            if configuration.videoWidth == liveTarget.width,
-               configuration.videoHeight == liveTarget.height {
-                let prepared: CVPixelBuffer?
-                if CVPixelBufferGetWidth(job.pixelBuffer) == configuration.videoWidth,
-                   CVPixelBufferGetHeight(job.pixelBuffer) == configuration.videoHeight {
-                    prepared = job.pixelBuffer
-                } else {
-                    prepared = scale(
-                        job.pixelBuffer,
-                        width: configuration.videoWidth,
-                        height: configuration.videoHeight,
-                        mode: configuration.scalingMode
-                    )
-                }
-                if let prepared {
-                    hksv.feed(pixelBuffer: prepared, timestamp: job.timestamp)
-                    sink.pushDecodedVideo(pixelBuffer: prepared, timestamp: job.timestamp)
-                    return
-                }
+        var preparedBuffers: [String: CVPixelBuffer] = [:]
+        func buffer(width: Int, height: Int, mode: HKSVFrameScalingMode) -> CVPixelBuffer? {
+            let key = "\(width)x\(height)-\(mode.rawValue)"
+            if let cached = preparedBuffers[key] { return cached }
+            let result: CVPixelBuffer?
+            if CVPixelBufferGetWidth(job.pixelBuffer) == width,
+               CVPixelBufferGetHeight(job.pixelBuffer) == height {
+                result = job.pixelBuffer
+            } else {
+                result = scale(job.pixelBuffer, width: width, height: height, mode: mode)
             }
+            if let result { preparedBuffers[key] = result }
+            return result
         }
-        job.hksv?.feed(pixelBuffer: job.pixelBuffer, timestamp: job.timestamp)
-        job.sink?.pushDecodedVideo(pixelBuffer: job.pixelBuffer, timestamp: job.timestamp)
+
+        if let hksv = job.hksv {
+            let configuration = hksv.configuration
+            let output = buffer(
+                width: configuration.videoWidth,
+                height: configuration.videoHeight,
+                mode: configuration.scalingMode
+            ) ?? job.pixelBuffer
+            hksv.feed(pixelBuffer: output, timestamp: job.timestamp)
+        }
+        for live in job.sinks {
+            guard let target = live.target else { continue }
+            let output = buffer(width: target.width, height: target.height, mode: .letterbox) ?? job.pixelBuffer
+            live.sink.pushDecodedVideo(pixelBuffer: output, timestamp: job.timestamp)
+        }
     }
 
     private func scale(_ pixelBuffer: CVPixelBuffer, width: Int, height: Int, mode: HKSVFrameScalingMode) -> CVPixelBuffer? {

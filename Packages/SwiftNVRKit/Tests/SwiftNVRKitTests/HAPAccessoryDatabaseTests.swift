@@ -202,7 +202,13 @@ struct HAPCameraProfileTests {
 
         // Camera accessory (aid 2).
         let camera = database.accessories[1]
-        #expect(camera.services.map(\.type) == ["3E", "110", "112", "21A", "85", "129", "204"])
+        let expectedServices = ["3E"] + Array(repeating: "110", count: HAPCameraAccessorySpec.defaultStreamCount) + ["112", "21A", "85", "129", "204"]
+        #expect(camera.services.map(\.type) == expectedServices)
+        let rtpServices = camera.services.filter { $0.type == "110" }
+        #expect(rtpServices.count == HAPCameraAccessorySpec.defaultStreamCount)
+        #expect(rtpServices.allSatisfy { service in
+            service.characteristics.map(\.type) == ["B0", "120", "114", "115", "116", "117", "118"]
+        })
         let motion = try #require(camera.services.first(where: { $0.type == "85" }))
         let dataStream = try #require(camera.services.first(where: { $0.type == "129" }))
         let recording = try #require(camera.services.first(where: { $0.type == "204" }))

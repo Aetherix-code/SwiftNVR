@@ -13,21 +13,35 @@ private let homeKitDelegateLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", cate
 
 @MainActor
 final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
+    /// One advertised `CameraRTPStreamManagement` service instance, corresponding to one
+    /// simultaneously streamable live-view slot. HAP 11.7 requires multiple instances so
+    /// separate controllers can watch the same camera at the same time.
+    private struct StreamSlot: Hashable {
+        let key: String
+        let aid: Int
+        let cameraID: String
+        let serviceIID: Int
+        let setupIID: Int
+        let selectedIID: Int
+        let statusIID: Int
+    }
+
     private struct PendingSetup {
+        let slot: StreamSlot
         let request: HAPLegacySetupEndpointsRequest
         let response: HAPLegacySetupEndpointsResponse
-        let aid: Int
         let transport: HAPUDPRTPTransport
     }
 
     private struct ActiveStream {
+        let slot: StreamSlot
         let sessionID: UUID
         let sink: HomeKitCameraStreamSink
-        let aid: Int
     }
 
     var database: HAPAccessoryDatabase
     private let cameraIDByAID: [Int: String]
+    private let streamSlots: [StreamSlot]
     private let mediaRouter: HomeKitMediaRouter
     private let dataStreamServer: HAPDataStreamServer
     private let nativeVideoSize: @MainActor (String) -> (width: Int, height: Int)?
@@ -52,6 +66,28 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     ) {
         self.database = database
         self.cameraIDByAID = cameraIDByAID
+        var slots: [StreamSlot] = []
+        for accessory in database.accessories {
+            guard let cameraID = cameraIDByAID[accessory.aid] else { continue }
+            for service in accessory.services where service.type == HAPServiceType.cameraRTPStreamManagement {
+                let characteristics = service.characteristics
+                guard let setupIID = characteristics.first(where: { $0.type == HAPCharacteristicType.setupEndpoints })?.iid,
+                      let selectedIID = characteristics.first(where: { $0.type == HAPCharacteristicType.selectedRTPStreamConfiguration })?.iid,
+                      let statusIID = characteristics.first(where: { $0.type == HAPCharacteristicType.streamingStatus })?.iid else {
+                    continue
+                }
+                slots.append(StreamSlot(
+                    key: "\(accessory.aid)-\(service.iid)",
+                    aid: accessory.aid,
+                    cameraID: cameraID,
+                    serviceIID: service.iid,
+                    setupIID: setupIID,
+                    selectedIID: selectedIID,
+                    statusIID: statusIID
+                ))
+            }
+        }
+        self.streamSlots = slots
         self.mediaRouter = mediaRouter
         self.dataStreamServer = dataStreamServer
         self.nativeVideoSize = nativeVideoSize
@@ -167,22 +203,28 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         return HAPCameraSnapshotResource.response(jpeg: jpeg)
     }
 
-    /// Stops any active HomeKit stream for a camera whose pipeline is being restarted or stopped.
+    /// Stops all active HomeKit streams for a camera whose pipeline is being restarted or stopped.
     func stopStreams(forPipelineCameraID cameraID: String) {
-        let hadStream = activeStreams[cameraID] != nil
-        if hadStream {
-            stopStream(cameraID: cameraID, matching: nil)
-            setStreamingStatus(cameraID: cameraID, state: .available)
+        let activeKeys = activeStreams
+            .filter { $0.value.slot.cameraID == cameraID }
+            .map(\.key)
+        for key in activeKeys {
+            stopActiveStream(slotKey: key)
         }
-        if let pending = pendingSetups.removeValue(forKey: cameraID) {
-            pending.transport.close()
+        let pendingKeys = pendingSetups
+            .filter { $0.value.slot.cameraID == cameraID }
+            .map(\.key)
+        for key in pendingKeys {
+            if let pending = pendingSetups.removeValue(forKey: key) {
+                pending.transport.close()
+            }
         }
     }
 
     /// Stops all active streams (bridge disabled, restarted or app quitting).
     func shutdown() {
-        for cameraID in Array(activeStreams.keys) {
-            stopStream(cameraID: cameraID, matching: nil)
+        for key in Array(activeStreams.keys) {
+            stopActiveStream(slotKey: key, notifyAvailable: false)
         }
         for pending in pendingSetups.values {
             pending.transport.close()
@@ -203,12 +245,13 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
               let setup = try? HAPLegacySetupEndpointsRequest(tlv: data) else {
             return .failure(.invalidValueInRequest)
         }
-        guard let cameraID = cameraIDByAID[request.aid] else {
+        guard let slot = streamSlots.first(where: { $0.aid == request.aid && $0.setupIID == request.iid }) else {
             return .failure(.resourceDoesNotExist)
         }
-        if activeStreams[cameraID] != nil {
+        let cameraID = slot.cameraID
+        if activeStreams[slot.key] != nil {
             let refusal = HAPLegacySetupEndpointsResponse.refuse(setup, status: .busy)
-            overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(refusal.encodedTLV)
+            overrides[Self.key(aid: slot.aid, iid: slot.setupIID)] = .tlv8(refusal.encodedTLV)
             return .success()
         }
         // HAP spec 9.92/11.9: bind local RTP/RTCP sockets now and report their ports in the
@@ -225,11 +268,11 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 localAddress: localAddress
             )
         } catch {
-            homeKitDelegateLog.error("SetupEndpoints socket bind failed camera=\(cameraID, privacy: .public) controller=\(controller.address, privacy: .public) local=\(localAddress, privacy: .public) error=\(String(describing: error), privacy: .public)")
+            homeKitDelegateLog.error("SetupEndpoints socket bind failed camera=\(cameraID, privacy: .public) slot=\(slot.serviceIID, privacy: .public) controller=\(controller.address, privacy: .public) local=\(localAddress, privacy: .public) error=\(String(describing: error), privacy: .public)")
             return .failure(.unableToCommunicate)
         }
-        homeKitDelegateLog.notice("SetupEndpoints camera=\(cameraID, privacy: .public) controller=\(controller.address, privacy: .public):\(controller.videoRTPPort, privacy: .public)/\(controller.audioRTPPort, privacy: .public) local=\(localAddress, privacy: .public):\(transport.localVideoPort, privacy: .public)/\(transport.localAudioPort, privacy: .public)")
-        if let previous = pendingSetups.removeValue(forKey: cameraID) {
+        homeKitDelegateLog.notice("SetupEndpoints camera=\(cameraID, privacy: .public) slot=\(slot.serviceIID, privacy: .public) controller=\(controller.address, privacy: .public):\(controller.videoRTPPort, privacy: .public)/\(controller.audioRTPPort, privacy: .public) local=\(localAddress, privacy: .public):\(transport.localVideoPort, privacy: .public)/\(transport.localAudioPort, privacy: .public)")
+        if let previous = pendingSetups.removeValue(forKey: slot.key) {
             previous.transport.close()
         }
         let accessoryAddress = HAPLegacyEndpointAddress(
@@ -242,13 +285,13 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             to: setup,
             accessoryAddress: accessoryAddress
         )
-        pendingSetups[cameraID] = PendingSetup(
+        pendingSetups[slot.key] = PendingSetup(
+            slot: slot,
             request: setup,
             response: response,
-            aid: request.aid,
             transport: transport
         )
-        overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(response.encodedTLV)
+        overrides[Self.key(aid: slot.aid, iid: slot.setupIID)] = .tlv8(response.encodedTLV)
         return .success()
     }
 
@@ -257,46 +300,50 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
               let selected = try? HAPLegacySelectedStreamConfiguration(tlv: data) else {
             return .failure(.invalidValueInRequest)
         }
-        guard let cameraID = cameraIDByAID[request.aid] else {
+        guard let slot = streamSlots.first(where: { $0.aid == request.aid && $0.selectedIID == request.iid }) else {
             return .failure(.resourceDoesNotExist)
         }
-        overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(data)
+        let cameraID = slot.cameraID
+        overrides[Self.key(aid: slot.aid, iid: slot.selectedIID)] = .tlv8(data)
         let sessionID = selected.sessionControl.sessionID
-        homeKitDelegateLog.notice("SelectedRTP camera=\(cameraID, privacy: .public) command=\(String(describing: selected.sessionControl.command), privacy: .public) session=\(sessionID.uuidString, privacy: .public)")
+        homeKitDelegateLog.notice("SelectedRTP camera=\(cameraID, privacy: .public) slot=\(slot.serviceIID, privacy: .public) command=\(String(describing: selected.sessionControl.command), privacy: .public) session=\(sessionID.uuidString, privacy: .public)")
 
         switch selected.sessionControl.command {
         case .end:
-            stopStream(cameraID: cameraID, matching: sessionID)
-            if let pending = pendingSetups[cameraID], pending.request.sessionID == sessionID {
-                pendingSetups.removeValue(forKey: cameraID)
+            stopActiveStream(slotKey: slot.key, matching: sessionID)
+            if let pending = pendingSetups[slot.key], pending.request.sessionID == sessionID {
+                pendingSetups.removeValue(forKey: slot.key)
                 pending.transport.close()
             }
-            setStreamingStatus(cameraID: cameraID, state: .available)
+            if activeStreams[slot.key] == nil {
+                setStreamingStatus(slot, state: .available)
+            }
             return .success()
         case .suspend:
             // Keep the negotiated session alive; the streamer has no pause primitive and the
             // controller will send .end when it is done.
             return .success()
         case .resume:
-            if activeStreams[cameraID]?.sessionID == sessionID { return .success() }
-            return selected.video == nil ? .failure(.invalidValueInRequest) : startStream(cameraID: cameraID, selected: selected)
+            if activeStreams[slot.key]?.sessionID == sessionID { return .success() }
+            return selected.video == nil ? .failure(.invalidValueInRequest) : startStream(slot: slot, selected: selected)
         case .reconfigure:
-            if let active = activeStreams[cameraID], active.sessionID == sessionID {
+            if let active = activeStreams[slot.key], active.sessionID == sessionID {
                 active.sink.reconfigure(video: selected.video)
                 return .success()
             }
-            return startStream(cameraID: cameraID, selected: selected)
+            return selected.video == nil ? .failure(.invalidValueInRequest) : startStream(slot: slot, selected: selected)
         case .start:
-            return startStream(cameraID: cameraID, selected: selected)
+            return startStream(slot: slot, selected: selected)
         }
     }
 
     private func startStream(
-        cameraID: String,
+        slot: StreamSlot,
         selected: HAPLegacySelectedStreamConfiguration
     ) -> HAPCharacteristicWriteResult {
+        let cameraID = slot.cameraID
         let sessionID = selected.sessionControl.sessionID
-        guard let pending = pendingSetups[cameraID], pending.request.sessionID == sessionID else {
+        guard let pending = pendingSetups[slot.key], pending.request.sessionID == sessionID else {
             return .failure(.invalidValueInRequest)
         }
         guard let video = selected.video else {
@@ -308,7 +355,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         }
         let transport = pending.transport
 
-        stopStream(cameraID: cameraID, matching: nil)
+        stopActiveStream(slotKey: slot.key, notifyAvailable: false)
         // Prefer native H.264 pass-through on local high-bandwidth sessions (as Scrypted does
         // for HomeKit live view) so a 4K/1440p camera keeps its full resolution and avoids a
         // decode/re-encode generation loss. Smaller/remote requests are transcoded to the
@@ -372,10 +419,10 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             videoTranscoder: videoTranscoder,
             audioPacketTime: selected.audio?.packetTime
         )
-        homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) selected=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) profile=\(video.profileID, privacy: .public) level=\(video.level, privacy: .public) maxKbps=\(video.rtp.maximumBitrate, privacy: .public) mtu=\(video.rtp.maximumMTU ?? 0, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) native=\(nativeSize?.width ?? 0, privacy: .public)x\(nativeSize?.height ?? 0, privacy: .public) mode=\(videoTranscoder == nil ? (passThroughNative ? "passthrough" : "raw") : "transcode", privacy: .public)")
-        mediaRouter.setSink(sink, for: cameraID)
-        activeStreams[cameraID] = ActiveStream(sessionID: sessionID, sink: sink, aid: pending.aid)
-        setStreamingStatus(cameraID: cameraID, state: .inUse)
+        homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) slot=\(slot.serviceIID, privacy: .public) selected=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) profile=\(video.profileID, privacy: .public) level=\(video.level, privacy: .public) maxKbps=\(video.rtp.maximumBitrate, privacy: .public) mtu=\(video.rtp.maximumMTU ?? 0, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) native=\(nativeSize?.width ?? 0, privacy: .public)x\(nativeSize?.height ?? 0, privacy: .public) mode=\(videoTranscoder == nil ? (passThroughNative ? "passthrough" : "raw") : "transcode", privacy: .public)")
+        mediaRouter.setSink(sink, id: slot.key, for: cameraID)
+        activeStreams[slot.key] = ActiveStream(slot: slot, sessionID: sessionID, sink: sink)
+        setStreamingStatus(slot, state: .inUse)
         return .success()
     }
 
@@ -399,23 +446,28 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         return true
     }
 
-    private func stopStream(cameraID: String, matching sessionID: UUID?) {
-        guard let active = activeStreams[cameraID] else { return }
-        if let sessionID, active.sessionID != sessionID { return }
-        activeStreams[cameraID] = nil
-        mediaRouter.setSink(nil, for: cameraID)
+    @discardableResult
+    private func stopActiveStream(
+        slotKey: String,
+        matching sessionID: UUID? = nil,
+        notifyAvailable: Bool = true
+    ) -> Bool {
+        guard let active = activeStreams[slotKey] else { return false }
+        if let sessionID, active.sessionID != sessionID { return false }
+        activeStreams.removeValue(forKey: slotKey)
+        mediaRouter.setSink(nil, id: slotKey, for: active.slot.cameraID)
         active.sink.stop()
-        homeKitDelegateLog.notice("StopStream camera=\(cameraID, privacy: .public) session=\(active.sessionID.uuidString, privacy: .public)")
+        if notifyAvailable {
+            setStreamingStatus(active.slot, state: .available)
+        }
+        homeKitDelegateLog.notice("StopStream camera=\(active.slot.cameraID, privacy: .public) slot=\(active.slot.serviceIID, privacy: .public) session=\(active.sessionID.uuidString, privacy: .public)")
+        return true
     }
 
-    private func setStreamingStatus(cameraID: String, state: HAPLegacyStreamingState) {
-        guard let aid = cameraIDByAID.first(where: { $0.value == cameraID })?.key,
-              let iid = characteristicIID(aid: aid, type: HAPCharacteristicType.streamingStatus) else {
-            return
-        }
+    private func setStreamingStatus(_ slot: StreamSlot, state: HAPLegacyStreamingState) {
         let value = HAPLegacyStreamingStatus(state: state).encodedTLV
-        overrides[Self.key(aid: aid, iid: iid)] = .tlv8(value)
-        notifyCallback(aid, iid, .tlv8(value))
+        overrides[Self.key(aid: slot.aid, iid: slot.statusIID)] = .tlv8(value)
+        notifyCallback(slot.aid, slot.statusIID, .tlv8(value))
     }
 
     private func characteristicIID(aid: Int, type: String) -> Int? {
