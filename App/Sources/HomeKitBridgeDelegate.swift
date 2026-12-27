@@ -380,25 +380,23 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     }
 
     /// Whether the controller's selected live video can be served by forwarding the camera's own
-    /// H.264 access units. Native-resolution local sessions keep full camera quality; remote
-    /// (60 ms audio packet time), Apple Watch, baseline-profile and lower-tier requests transcode.
+    /// H.264 access units. Scrypted's HomeKit integration forwards the camera's native stream in
+    /// copy mode for local sessions regardless of the resolution Home requested (Home often asks
+    /// for a lower tier such as 480p/1080p even when a 4K stream is available). We do the same:
+    /// preserving the native 4K/1440p stream avoids decode/re-encode loss and matches Scrypted's
+    /// quality. Apple Watch/small requests (<640 px wide) and remote sessions (60 ms audio packet
+    /// time) still transcode to the selected resolution with adaptive bitrate.
     private static func canPassThroughNative(
         video: HAPLegacySelectedVideoParameters,
         nativeSize: (width: Int, height: Int)?,
         audioPacketTime: UInt8?,
         hasParameterSets: Bool
     ) -> Bool {
-        guard let nativeSize, hasParameterSets,
+        guard nativeSize != nil, hasParameterSets,
               video.codecType == HAPLegacySelectedVideoParameters.codecH264,
-              video.profileID != HAPLegacySelectedVideoParameters.profileBaseline,
-              video.frameRate >= 24,
+              video.width >= 640,
               (audioPacketTime ?? 20) < 60 else { return false }
-        let nativeAspect = Double(nativeSize.width) / Double(max(nativeSize.height, 1))
-        let selectedAspect = Double(video.width) / Double(max(video.height, 1))
-        guard abs(nativeAspect - selectedAspect) < 0.03 else { return false }
-        let exactMatch = Int(video.width) == nativeSize.width && Int(video.height) == nativeSize.height
-        let localHighTier = Int(video.width) >= 1920 && Int(video.height) >= 1080
-        return exactMatch || localHighTier
+        return true
     }
 
     private func stopStream(cameraID: String, matching sessionID: UUID?) {
