@@ -418,6 +418,57 @@ struct AppDatabaseTests {
         #expect(try db.homeKitCameraRecordingStates().isEmpty)
     }
 
+    @Test("v19 migration adds liveProfileVersion to an existing v18 bridge database")
+    func v19Migration() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("swiftnvr-v19-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("legacy.sqlite").path
+        do {
+            let connection = try SQLiteConnection(path: path)
+            try connection.execute("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
+            for version in ["v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18"] {
+                try connection.run(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    [.text(version), .double(0)]
+                )
+            }
+            try connection.execute("""
+                CREATE TABLE homekit_bridge (
+                    id INTEGER PRIMARY KEY,
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    name TEXT NOT NULL,
+                    setupCode TEXT NOT NULL,
+                    setupID TEXT NOT NULL,
+                    privateKeySeed TEXT NOT NULL,
+                    publicKey TEXT NOT NULL,
+                    configNumber INTEGER NOT NULL DEFAULT 1,
+                    stateNumber INTEGER NOT NULL DEFAULT 1,
+                    port INTEGER NOT NULL DEFAULT 51826,
+                    isPaired INTEGER NOT NULL DEFAULT 0,
+                    deviceID TEXT NOT NULL DEFAULT '',
+                    failedAttempts INTEGER NOT NULL DEFAULT 0
+                )
+                """)
+            try connection.run("""
+                INSERT INTO homekit_bridge (id, enabled, name, setupCode, setupID, privateKeySeed, publicKey,
+                                           configNumber, stateNumber, port, isPaired, deviceID, failedAttempts)
+                VALUES (1, 1, 'SwiftNVR', '12345678', 'ABCD', 'seed', 'pub', 5, 2, 51826, 1, 'AA:BB:CC:DD:EE:FF', 0)
+                """)
+        }
+        let db = try AppDatabase(path: path)
+        let bridge = try db.homeKitBridge()
+        #expect(bridge.configNumber == 5)
+        #expect(bridge.liveProfileVersion == 1)
+        var updated = bridge
+        updated.liveProfileVersion = 2
+        updated.configNumber += 1
+        try db.saveHomeKitBridge(updated)
+        let reloaded = try db.homeKitBridge()
+        #expect(reloaded.liveProfileVersion == 2)
+        #expect(reloaded.configNumber == 6)
+    }
+
     @Test("v18 migration converts homeKitMode to homeKitEnabled and creates the recording state table")
     func v18Migration() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("swiftnvr-v18-\(UUID().uuidString)", isDirectory: true)

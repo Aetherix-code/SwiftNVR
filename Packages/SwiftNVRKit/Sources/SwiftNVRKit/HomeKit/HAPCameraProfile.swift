@@ -14,6 +14,9 @@ public struct HAPVideoResolution: Codable, Sendable, Hashable {
         self.frameRate = frameRate
     }
 
+    public static let uhd2160p30 = HAPVideoResolution(width: 3840, height: 2160, frameRate: 30)
+    public static let qhd1620p30 = HAPVideoResolution(width: 2880, height: 1620, frameRate: 30)
+    public static let qhd1440p30 = HAPVideoResolution(width: 2560, height: 1440, frameRate: 30)
     public static let hd1080p30 = HAPVideoResolution(width: 1920, height: 1080, frameRate: 30)
     public static let hd720p30 = HAPVideoResolution(width: 1280, height: 720, frameRate: 30)
     public static let hd720p15 = HAPVideoResolution(width: 1280, height: 720, frameRate: 15)
@@ -73,6 +76,71 @@ public struct HAPLegacyStreamingProfile: Codable, Sendable, Equatable {
     }
 
     public static let `default` = HAPLegacyStreamingProfile()
+
+    /// Parses a camera resolution string such as the app's `3840×2160` (or `3840x2160`).
+    public static func parseResolution(_ text: String?) -> (width: Int, height: Int)? {
+        guard let text else { return nil }
+        let separators = CharacterSet(charactersIn: "xX×*,")
+        let parts = text.components(separatedBy: separators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard parts.count >= 2,
+              let width = Int(parts[0]),
+              let height = Int(parts[1]),
+              width >= 16, height >= 16, width <= 8_192, height <= 8_192 else {
+            return nil
+        }
+        return (width, height)
+    }
+
+    /// Live-streaming profile for a camera with the given native resolution. Advertises the
+    /// camera's native resolution first (matching Scrypted's HomeKit behavior) followed by
+    /// progressively smaller same-aspect tiers, so local clients can receive native-quality
+    /// H.264 pass-through while remote/low-bandwidth clients can request lower transcoded tiers.
+    public static func live(resolution text: String?) -> HAPLegacyStreamingProfile {
+        guard let size = parseResolution(text) else { return .default }
+        return live(width: size.width, height: size.height)
+    }
+
+    /// Live-streaming profile for a camera with native pixel dimensions `width` × `height`.
+    public static func live(width: Int, height: Int) -> HAPLegacyStreamingProfile {
+        guard width >= 320, height >= 240, width <= 8_192, height <= 8_192,
+              width % 2 == 0, height % 2 == 0 else { return .default }
+        let aspect = Double(width) / Double(height)
+        var tiers: [(Int, Int, UInt8)] = [(width, height, 30)]
+        if abs(aspect - 16.0 / 9.0) < 0.05 {
+            // Same 16:9 ladder Scrypted advertises, capped at the camera's native resolution.
+            tiers += [
+                (3840, 2160, 30), (2880, 1620, 30), (2560, 1440, 30),
+                (1920, 1080, 30), (1280, 720, 30), (960, 540, 30),
+                (640, 360, 30), (320, 240, 15),
+            ]
+        } else if abs(aspect - 4.0 / 3.0) < 0.06 {
+            tiers += [
+                (2560, 1920, 30), (1920, 1440, 30), (1440, 1080, 30),
+                (1280, 960, 30), (1024, 768, 30), (640, 480, 30),
+                (480, 360, 30), (320, 240, 15),
+            ]
+        } else {
+            // Non-standard aspect (for example 5:4 or 16:10): derive same-aspect downscales.
+            let ladder: [(Double, UInt8)] = [(0.75, 30), (0.5, 30), (0.35, 30), (0.25, 15)]
+            for (scale, fps) in ladder {
+                let w = Int((Double(width) * scale).rounded()) & ~1
+                let h = Int((Double(height) * scale).rounded()) & ~1
+                tiers.append((w, h, fps))
+            }
+            tiers.append((320, 240, 15))
+        }
+        var resolutions: [HAPVideoResolution] = []
+        var seen = Set<String>()
+        for (w, h, fps) in tiers {
+            guard w <= width, h <= height, w >= 16, h >= 16, w % 2 == 0, h % 2 == 0 else { continue }
+            let key = "\(w)x\(h)"
+            guard seen.insert(key).inserted else { continue }
+            resolutions.append(HAPVideoResolution(width: UInt16(w), height: UInt16(h), frameRate: fps))
+        }
+        return HAPLegacyStreamingProfile(resolutions: resolutions)
+    }
 }
 
 /// Description of one bridged camera used to build its accessory database entries.

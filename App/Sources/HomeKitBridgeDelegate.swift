@@ -30,6 +30,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private let cameraIDByAID: [Int: String]
     private let mediaRouter: HomeKitMediaRouter
     private let dataStreamServer: HAPDataStreamServer
+    private let nativeVideoSize: @MainActor (String) -> (width: Int, height: Int)?
     private let snapshotProvider: @MainActor (String, Int, Int) async -> Data?
     private let notifyCallback: @MainActor (Int, Int, HAPCharacteristicValue) -> Void
     private let onHKSVStateChange: @MainActor (String, HKSVCameraRecordingState) -> Void
@@ -43,6 +44,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         cameraIDByAID: [Int: String],
         mediaRouter: HomeKitMediaRouter,
         dataStreamServer: HAPDataStreamServer,
+        nativeVideoSize: @escaping @MainActor (String) -> (width: Int, height: Int)?,
         hksvStates: [String: HKSVCameraRecordingState],
         snapshotProvider: @escaping @MainActor (String, Int, Int) async -> Data?,
         notifyCallback: @escaping @MainActor (Int, Int, HAPCharacteristicValue) -> Void,
@@ -52,6 +54,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         self.cameraIDByAID = cameraIDByAID
         self.mediaRouter = mediaRouter
         self.dataStreamServer = dataStreamServer
+        self.nativeVideoSize = nativeVideoSize
         self.hksvStates = hksvStates
         self.snapshotProvider = snapshotProvider
         self.notifyCallback = notifyCallback
@@ -306,17 +309,27 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         let transport = pending.transport
 
         stopStream(cameraID: cameraID, matching: nil)
-        // The camera's native H.264 stream rarely matches the live resolution/profile the
-        // controller selected in SelectedRTPStreamConfiguration (for example a 1440p/4K camera
-        // shown at 1080p or 720p in Apple Home). Transcode decoded frames to the selected
-        // configuration; fall back to pass-through only if no encoder/scaler can be created.
+        // Prefer native H.264 pass-through on local high-bandwidth sessions (as Scrypted does
+        // for HomeKit live view) so a 4K/1440p camera keeps its full resolution and avoids a
+        // decode/re-encode generation loss. Smaller/remote requests are transcoded to the
+        // controller's selected resolution and bitrate.
+        let cachedParameterSets = mediaRouter.cachedParameterSets(for: cameraID)
+        let nativeSize = nativeVideoSize(cameraID)
+        let passThroughNative = Self.canPassThroughNative(
+            video: video,
+            nativeSize: nativeSize,
+            audioPacketTime: selected.audio?.packetTime,
+            hasParameterSets: cachedParameterSets != nil
+        )
         let videoTranscoder: HAPLegacyVideoTranscoder?
-        if let transcodeConfiguration = HAPLegacyVideoTranscodeConfiguration(selected: video) {
+        if passThroughNative {
+            videoTranscoder = nil
+        } else if let transcodeConfiguration = HAPLegacyVideoTranscodeConfiguration(selected: video) {
             videoTranscoder = try? HAPLegacyVideoTranscoder(configuration: transcodeConfiguration)
         } else {
             videoTranscoder = nil
         }
-        let parameterSets = videoTranscoder == nil ? mediaRouter.cachedParameterSets(for: cameraID) : nil
+        let parameterSets = videoTranscoder == nil ? cachedParameterSets : nil
         var configuration = HAPLegacyStreamerConfiguration.make(
             selected: selected,
             setupResponse: pending.response,
@@ -359,12 +372,33 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             videoTranscoder: videoTranscoder,
             audioPacketTime: selected.audio?.packetTime
         )
-        homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) video=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) transcode=\(videoTranscoder != nil, privacy: .public)")
+        homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) selected=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) profile=\(video.profileID, privacy: .public) level=\(video.level, privacy: .public) maxKbps=\(video.rtp.maximumBitrate, privacy: .public) mtu=\(video.rtp.maximumMTU ?? 0, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) native=\(nativeSize?.width ?? 0, privacy: .public)x\(nativeSize?.height ?? 0, privacy: .public) mode=\(videoTranscoder == nil ? (passThroughNative ? "passthrough" : "raw") : "transcode", privacy: .public)")
         mediaRouter.setSink(sink, for: cameraID)
         activeStreams[cameraID] = ActiveStream(sessionID: sessionID, sink: sink, aid: pending.aid)
         setStreamingStatus(cameraID: cameraID, state: .inUse)
-        _ = video
         return .success()
+    }
+
+    /// Whether the controller's selected live video can be served by forwarding the camera's own
+    /// H.264 access units. Native-resolution local sessions keep full camera quality; remote
+    /// (60 ms audio packet time), Apple Watch, baseline-profile and lower-tier requests transcode.
+    private static func canPassThroughNative(
+        video: HAPLegacySelectedVideoParameters,
+        nativeSize: (width: Int, height: Int)?,
+        audioPacketTime: UInt8?,
+        hasParameterSets: Bool
+    ) -> Bool {
+        guard let nativeSize, hasParameterSets,
+              video.codecType == HAPLegacySelectedVideoParameters.codecH264,
+              video.profileID != HAPLegacySelectedVideoParameters.profileBaseline,
+              video.frameRate >= 24,
+              (audioPacketTime ?? 20) < 60 else { return false }
+        let nativeAspect = Double(nativeSize.width) / Double(max(nativeSize.height, 1))
+        let selectedAspect = Double(video.width) / Double(max(video.height, 1))
+        guard abs(nativeAspect - selectedAspect) < 0.03 else { return false }
+        let exactMatch = Int(video.width) == nativeSize.width && Int(video.height) == nativeSize.height
+        let localHighTier = Int(video.width) >= 1920 && Int(video.height) >= 1080
+        return exactMatch || localHighTier
     }
 
     private func stopStream(cameraID: String, matching sessionID: UUID?) {

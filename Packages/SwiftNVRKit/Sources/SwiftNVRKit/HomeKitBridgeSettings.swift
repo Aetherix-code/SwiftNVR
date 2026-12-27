@@ -27,6 +27,10 @@ public struct HomeKitBridgeState: Codable, Sendable, Hashable {
     public var isPaired: Bool
     /// Consecutive failed Pair Setup attempts, persisted for HAP's 100-try lockout.
     public var failedAuthAttempts: Int
+    /// Version of the advertised HomeKit live-streaming profile. Incremented when the
+    /// advertised resolutions/capabilities change so `configNumber` is bumped once and
+    /// controllers refresh their cached accessory database.
+    public var liveProfileVersion: Int
 
     public init(
         enabled: Bool = false,
@@ -40,7 +44,8 @@ public struct HomeKitBridgeState: Codable, Sendable, Hashable {
         stateNumber: Int = 1,
         port: Int = 51826,
         isPaired: Bool = false,
-        failedAuthAttempts: Int = 0
+        failedAuthAttempts: Int = 0,
+        liveProfileVersion: Int = 1
     ) {
         self.enabled = enabled
         self.name = name
@@ -54,6 +59,7 @@ public struct HomeKitBridgeState: Codable, Sendable, Hashable {
         self.port = port
         self.isPaired = isPaired
         self.failedAuthAttempts = failedAuthAttempts
+        self.liveProfileVersion = liveProfileVersion
     }
 
     /// Setup code formatted as `XXX-XX-XXX` for display in the UI.

@@ -567,6 +567,30 @@ struct HAPStreamingProtocolTests {
         #expect(HAPLegacySRTPParameters.random().masterKey != random.masterKey)
     }
 
+    @Test("live streaming profile advertises native resolution and same-aspect lower tiers")
+    func liveStreamingProfileTiers() {
+        let uhd = HAPLegacyStreamingProfile.live(resolution: "3840×2160")
+        #expect(uhd.resolutions.first == HAPVideoResolution(width: 3840, height: 2160, frameRate: 30))
+        #expect(uhd.resolutions.contains(HAPVideoResolution(width: 2880, height: 1620, frameRate: 30)))
+        #expect(uhd.resolutions.contains(HAPVideoResolution(width: 1920, height: 1080, frameRate: 30)))
+        #expect(uhd.resolutions.last == HAPVideoResolution(width: 320, height: 240, frameRate: 15))
+        #expect(uhd.resolutions.allSatisfy { $0.width <= 3840 && $0.height <= 2160 })
+
+        let qhd = HAPLegacyStreamingProfile.live(resolution: "2560x1440")
+        #expect(qhd.resolutions.first == HAPVideoResolution(width: 2560, height: 1440, frameRate: 30))
+        #expect(!qhd.resolutions.contains(HAPVideoResolution(width: 3840, height: 2160, frameRate: 30)))
+        #expect(qhd.resolutions.contains(HAPVideoResolution(width: 1920, height: 1080, frameRate: 30)))
+
+        let fourThree = HAPLegacyStreamingProfile.live(width: 2560, height: 1920)
+        #expect(fourThree.resolutions.first == HAPVideoResolution(width: 2560, height: 1920, frameRate: 30))
+        #expect(fourThree.resolutions.contains(HAPVideoResolution(width: 1280, height: 960, frameRate: 30)))
+        #expect(!fourThree.resolutions.contains(HAPVideoResolution(width: 1920, height: 1080, frameRate: 30)))
+
+        #expect(HAPLegacyStreamingProfile.live(resolution: "") == .default)
+        #expect(HAPLegacyStreamingProfile.live(resolution: "garbage") == .default)
+        #expect(HAPLegacyStreamingProfile.parseResolution("2560×1440")?.width == 2560)
+    }
+
     @Test("routed local address matches loopback and rejects invalid controllers")
     func routedLocalAddress() {
         #expect(HAPNetwork.routedLocalAddress(to: "127.0.0.1", port: 9, ipVersion: .ipv4) == "127.0.0.1")

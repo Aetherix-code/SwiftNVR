@@ -468,6 +468,12 @@ final class AppModel {
     private func loadHomeKit() {
         do {
             homeKitBridge = try database.homeKitBridge()
+            // One-time configuration bump for the native-resolution live streaming profile.
+            if homeKitBridge.liveProfileVersion < 2 {
+                homeKitBridge.liveProfileVersion = 2
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {
@@ -633,6 +639,14 @@ final class AppModel {
                 cameraIDByAID: cameraIDs,
                 mediaRouter: mediaRouter,
                 dataStreamServer: hdsServer,
+                nativeVideoSize: { [weak self] cameraID in
+                    guard let self, let camera = self.cameras.first(where: { $0.id == cameraID }) else {
+                        return nil
+                    }
+                    let codec = camera.codec.lowercased()
+                    if codec.contains("265") || codec.contains("hevc") { return nil }
+                    return HAPLegacyStreamingProfile.parseResolution(camera.resolution)
+                },
                 hksvStates: initialStates,
                 snapshotProvider: { [weak self] cameraID, width, height in
                     guard let self else { return nil }
@@ -727,7 +741,7 @@ final class AppModel {
                 model: model.isEmpty ? "RTSP Camera" : model,
                 firmwareRevision: version,
                 serialNumber: camera.id,
-                streaming: .default
+                streaming: .live(resolution: camera.resolution)
             )
         }
         return HAPCameraAccessoryBuilder.bridgeDatabase(
@@ -1258,6 +1272,7 @@ final class AppModel {
             }
         }
         pipeline.setPreviewInterval(previewInterval(for: camera.id))
+        pipeline.setPreviewMaxDimension(previewMaxDimension(for: camera.id))
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
         // A camera that came online after the bridge started (or reconnected) needs its HKSV
         // recording pipeline armed and its decoded frames tapped.
@@ -1486,8 +1501,15 @@ final class AppModel {
         if case .streaming(let width, let height) = update.status, width > 0, height > 0 {
             let resolution = "\(width)×\(height)"
             if let index = cameras.firstIndex(where: { $0.id == cameraID }), cameras[index].resolution != resolution {
+                let hadResolution = !cameras[index].resolution.isEmpty
+                let exposed = cameras[index].homeKitEnabled
                 cameras[index].resolution = resolution
                 try? database.saveCamera(cameras[index])
+                if hadResolution && exposed {
+                    homeKitBridge.configNumber += 1
+                    persistHomeKitBridge()
+                    applyHomeKitBridge()
+                }
             }
         }
 
@@ -2295,9 +2317,27 @@ final class AppModel {
         }
     }
 
+    /// Maximum preview-image dimension for a camera's current UI presentation. The active
+    /// camera/fullscreen feed gets a crisp 2560px preview (native 1440p and 4K downscaled)
+    /// while thumbnails/live-wall tiles stay cheaper to convert.
+    private func previewMaxDimension(for cameraID: String) -> Int {
+        if let fullscreenCameraID {
+            return fullscreenCameraID == cameraID ? 2560 : 1024
+        }
+        switch route {
+        case .camera(let id):
+            return id == cameraID ? 2560 : 1024
+        case .live:
+            return 1536
+        default:
+            return 1024
+        }
+    }
+
     private func updatePreviewIntervals() {
         for (id, handle) in pipelines {
             handle.pipeline.setPreviewInterval(previewInterval(for: id))
+            handle.pipeline.setPreviewMaxDimension(previewMaxDimension(for: id))
         }
     }
 

@@ -462,21 +462,34 @@ private final class ActivityFlag: @unchecked Sendable {
     }
 }
 
-/// Thread-safe minimum interval between UI preview frames (0 = every decoded frame).
-private final class PreviewIntervalBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: TimeInterval = 0
+/// Thread-safe UI preview settings: minimum interval between frames (0 = every frame) and the
+/// maximum output dimension used when converting a decoded frame into a CGImage.
+private final class PreviewSettingsBox: @unchecked Sendable {
+    struct Settings {
+        var interval: TimeInterval
+        var maxDimension: Int
+    }
 
-    func set(_ newValue: TimeInterval) {
+    private let lock = NSLock()
+    private var interval: TimeInterval = 0
+    private var maxDimension: Int = CameraPipeline.defaultPreviewMaxDimension
+
+    func setInterval(_ newValue: TimeInterval) {
         lock.lock()
-        value = max(0, newValue)
+        interval = max(0, newValue)
         lock.unlock()
     }
 
-    var current: TimeInterval {
+    func setMaxDimension(_ newValue: Int) {
+        lock.lock()
+        maxDimension = min(3_840, max(320, newValue))
+        lock.unlock()
+    }
+
+    var current: Settings {
         lock.lock()
         defer { lock.unlock() }
-        return value
+        return Settings(interval: interval, maxDimension: maxDimension)
     }
 }
 
@@ -653,7 +666,7 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Optional stream-copy recorder that receives the compressed H.264 access units.
     public let recorder: StreamRecorder?
     private let externalObjectsActive = ActivityFlag()
-    private let previewIntervalBox = PreviewIntervalBox()
+    private let previewSettingsBox = PreviewSettingsBox()
     private let videoTapBox = TapBox<EncodedVideoFrame>()
     private let audioTapBox = TapBox<AudioTapChunk>()
     private let decodedFrameTapBox = TapBox<DecodedVideoFrame>()
@@ -717,9 +730,19 @@ public final class CameraPipeline: @unchecked Sendable {
         }
     }
 
+    /// Default maximum preview dimension used when no consumer requests a specific size.
+    public static let defaultPreviewMaxDimension = 2_048
+
     /// Minimum wall-clock interval between UI preview images (0 = every decoded frame).
     public func setPreviewInterval(_ interval: TimeInterval) {
-        previewIntervalBox.set(interval)
+        previewSettingsBox.setInterval(interval)
+    }
+
+    /// Maximum pixel dimension of generated UI preview images (clamped to 320...3840).
+    /// Active camera/fullscreen views request a larger preview than thumbnails; a 1024-pixel
+    /// cap made 4K/1440p cameras look soft in the app even though full frames are decoded.
+    public func setPreviewMaxDimension(_ dimension: Int) {
+        previewSettingsBox.setMaxDimension(dimension)
     }
 
     /// Installs (or removes, with `nil`) a tap that receives every compressed H.264 access unit
@@ -1100,11 +1123,11 @@ public final class CameraPipeline: @unchecked Sendable {
 
             // Emit preview frames according to the current consumer (every frame on the camera
             // page / fullscreen, ~3 fps on the Live wall, ~1 fps for background thumbnails).
-            let previewInterval = previewIntervalBox.current
+            let previewSettings = previewSettingsBox.current
             let previewNow = Date()
             if generatePreview,
-               previewInterval == 0 || previewNow.timeIntervalSince(lastPreviewDate) >= previewInterval,
-               let image = Self.makeCGImage(from: pixelBuffer) {
+               previewSettings.interval == 0 || previewNow.timeIntervalSince(lastPreviewDate) >= previewSettings.interval,
+               let image = Self.makeCGImage(from: pixelBuffer, maxDimension: previewSettings.maxDimension) {
                 lastPreviewDate = previewNow
                 emit(
                     continuation,
@@ -1135,27 +1158,23 @@ public final class CameraPipeline: @unchecked Sendable {
     }
 
     private static let previewColorSpace = CGColorSpaceCreateDeviceRGB()
-    /// Preview frames are downscaled to this maximum dimension before reaching SwiftUI.
-    /// Full 4K/5MP images overwhelm SwiftUI/CoreAnimation's async image copy pipeline and
-    /// their queued backing buffers grow without bound.
-    private static let previewMaxDimension = 1024
-
     /// Converts a decoded pixel buffer (BGRA, 420v or 420f) into a downscaled BGRA CGImage
-    /// using vImage.
-    private static func makeCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
+    /// using vImage. `maxDimension` bounds the output size; active live views request a larger
+    /// preview so 4K/1440p cameras stay sharp on Retina displays.
+    private static func makeCGImage(from pixelBuffer: CVPixelBuffer, maxDimension: Int) -> CGImage? {
         switch CVPixelBufferGetPixelFormatType(pixelBuffer) {
         case kCVPixelFormatType_32BGRA:
-            return makeCGImageFromBGRA(pixelBuffer)
+            return makeCGImageFromBGRA(pixelBuffer, maxDimension: maxDimension)
         case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
-            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: true)
+            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: true, maxDimension: maxDimension)
         case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
-            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: false)
+            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: false, maxDimension: maxDimension)
         default:
             return nil
         }
     }
 
-    private static func makeCGImageFromBGRA(_ pixelBuffer: CVPixelBuffer) -> CGImage? {
+    private static func makeCGImageFromBGRA(_ pixelBuffer: CVPixelBuffer, maxDimension: Int) -> CGImage? {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
@@ -1172,7 +1191,7 @@ public final class CameraPipeline: @unchecked Sendable {
             rowBytes: bytesPerRow
         )
 
-        let scale = min(1.0, Double(previewMaxDimension) / Double(max(width, height)))
+        let scale = min(1.0, Double(maxDimension) / Double(max(width, height)))
         let outputWidth = max(1, Int((Double(width) * scale).rounded()))
         let outputHeight = max(1, Int((Double(height) * scale).rounded()))
         let tightRow = outputWidth * 4
@@ -1201,13 +1220,11 @@ public final class CameraPipeline: @unchecked Sendable {
                     width: vImagePixelCount(outputWidth),
                     rowBytes: tightRow
                 )
-                // Fast bilinear shear scaling; high-quality resampling was a major CPU cost
-                // at 20 fps for two 4K/5MP streams.
                 destinationError = vImageScale_ARGB8888(
                     &source,
                     &destinationBuffer,
                     nil,
-                    vImage_Flags(kvImageNoFlags)
+                    vImage_Flags(kvImageHighQualityResampling)
                 )
             }
         }
@@ -1215,11 +1232,11 @@ public final class CameraPipeline: @unchecked Sendable {
         return makePreviewCGImage(data: data, width: outputWidth, height: outputHeight, bytesPerRow: tightRow)
     }
 
-    private static func makeCGImageFromBiPlanar420(_ pixelBuffer: CVPixelBuffer, videoRange: Bool) -> CGImage? {
+    private static func makeCGImageFromBiPlanar420(_ pixelBuffer: CVPixelBuffer, videoRange: Bool, maxDimension: Int) -> CGImage? {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0 else { return nil }
-        let scale = min(1.0, Double(previewMaxDimension) / Double(max(width, height)))
+        let scale = min(1.0, Double(maxDimension) / Double(max(width, height)))
         // Keep preview dimensions even so the 4:2:0 chroma planes stay aligned.
         let outputWidth = max(2, (Int((Double(width) * scale).rounded()) / 2) * 2)
         let outputHeight = max(2, (Int((Double(height) * scale).rounded()) / 2) * 2)
@@ -1248,7 +1265,7 @@ public final class CameraPipeline: @unchecked Sendable {
                     width: vImagePixelCount(outputWidth),
                     rowBytes: outputWidth
                 )
-                let yError = vImageScale_Planar8(&srcY, &dstY, nil, vImage_Flags(kvImageNoFlags))
+                let yError = vImageScale_Planar8(&srcY, &dstY, nil, vImage_Flags(kvImageHighQualityResampling))
                 guard yError == kvImageNoError else { return false }
 
                 var srcC = vImage_Buffer(
@@ -1263,7 +1280,7 @@ public final class CameraPipeline: @unchecked Sendable {
                     width: vImagePixelCount(chromaWidth),
                     rowBytes: chromaWidth * 2
                 )
-                let cError = vImageScale_CbCr8(&srcC, &dstC, nil, vImage_Flags(kvImageNoFlags))
+                let cError = vImageScale_CbCr8(&srcC, &dstC, nil, vImage_Flags(kvImageHighQualityResampling))
                 return cError == kvImageNoError
             }
         }

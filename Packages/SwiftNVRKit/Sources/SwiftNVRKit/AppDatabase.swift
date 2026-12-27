@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -447,6 +447,26 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v19") {
+                try connection.transaction {
+                    // Tracks the advertised HomeKit live-streaming profile so a one-time
+                    // configNumber bump makes controllers refetch the new resolutions.
+                    let bridgeTable = try connection.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'homekit_bridge'"
+                    ) { $0.string(0) }
+                    if !bridgeTable.isEmpty {
+                        let bridgeColumns = try connection.query("PRAGMA table_info(homekit_bridge)") { $0.string(1) }
+                        if !bridgeColumns.contains("liveProfileVersion") {
+                            try connection.execute("ALTER TABLE homekit_bridge ADD COLUMN liveProfileVersion INTEGER NOT NULL DEFAULT 1")
+                        }
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v19"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -807,7 +827,8 @@ public final class AppDatabase: @unchecked Sendable {
         let existing: HomeKitBridgeState? = try withLock {
             try connection.query("""
                 SELECT enabled, name, setupCode, setupID, privateKeySeed, publicKey,
-                       configNumber, stateNumber, port, isPaired, deviceID, failedAttempts
+                       configNumber, stateNumber, port, isPaired, deviceID, failedAttempts,
+                       liveProfileVersion
                 FROM homekit_bridge WHERE id = 1
                 """) { row in
                 HomeKitBridgeState(
@@ -822,7 +843,8 @@ public final class AppDatabase: @unchecked Sendable {
                     stateNumber: row.int(7),
                     port: row.int(8),
                     isPaired: row.bool(9),
-                    failedAuthAttempts: row.int(11)
+                    failedAuthAttempts: row.int(11),
+                    liveProfileVersion: row.int(12)
                 )
             }.first
         }
@@ -836,14 +858,16 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.run("""
                 INSERT INTO homekit_bridge (id, enabled, name, setupCode, setupID, privateKeySeed, publicKey,
-                                           configNumber, stateNumber, port, isPaired, deviceID, failedAttempts)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                           configNumber, stateNumber, port, isPaired, deviceID, failedAttempts,
+                                           liveProfileVersion)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     enabled = excluded.enabled, name = excluded.name, setupCode = excluded.setupCode,
                     setupID = excluded.setupID, privateKeySeed = excluded.privateKeySeed,
                     publicKey = excluded.publicKey, configNumber = excluded.configNumber,
                     stateNumber = excluded.stateNumber, port = excluded.port, isPaired = excluded.isPaired,
-                    deviceID = excluded.deviceID, failedAttempts = excluded.failedAttempts
+                    deviceID = excluded.deviceID, failedAttempts = excluded.failedAttempts,
+                    liveProfileVersion = excluded.liveProfileVersion
                 """, [
                     .int(bridge.enabled ? 1 : 0),
                     .text(bridge.name),
@@ -857,6 +881,7 @@ public final class AppDatabase: @unchecked Sendable {
                     .int(bridge.isPaired ? 1 : 0),
                     .text(bridge.deviceID),
                     .int(bridge.failedAuthAttempts),
+                    .int(bridge.liveProfileVersion),
                 ])
         }
     }
