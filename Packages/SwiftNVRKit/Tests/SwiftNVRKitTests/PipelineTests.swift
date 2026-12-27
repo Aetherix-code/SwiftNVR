@@ -1,7 +1,91 @@
+import AudioToolbox
+import AVFoundation
 import CoreGraphics
+import CoreMedia
+import CoreAudioTypes
 import Foundation
 import Testing
 @testable import SwiftNVRKit
+
+/// Thread-safe collector for tap callbacks (taps run on the pipeline's reader task).
+private final class LockedValues<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Value] = []
+
+    func append(_ value: Value) {
+        lock.lock()
+        storage.append(value)
+        lock.unlock()
+    }
+
+    var values: [Value] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+}
+
+/// Produces raw AAC-LC frames with AVAudioConverter so the AAC audio path can be exercised
+/// without camera fixtures.
+private enum AACTestEncoder {
+    static func makeFrames(
+        sampleRate: Double,
+        channels: AVAudioChannelCount,
+        frameCount: Int
+    ) throws -> (config: Data, frames: [Data]) {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: sampleRate,
+            mFormatID: kAudioFormatMPEG4AAC,
+            mFormatFlags: UInt32(MPEG4ObjectID.AAC_LC.rawValue),
+            mBytesPerPacket: 0,
+            mFramesPerPacket: 1024,
+            mBytesPerFrame: 0,
+            mChannelsPerFrame: channels,
+            mBitsPerChannel: 0,
+            mReserved: 0
+        )
+        guard let inputFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: channels,
+            interleaved: false
+        ),
+            let outputFormat = AVAudioFormat(streamDescription: &asbd),
+            let converter = AVAudioConverter(from: inputFormat, to: outputFormat),
+            let pcm = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(frameCount)),
+            let channelData = pcm.floatChannelData else {
+            throw NSError(domain: "AACTestEncoder", code: 1)
+        }
+        pcm.frameLength = AVAudioFrameCount(frameCount)
+        for channel in 0..<Int(channels) {
+            for index in 0..<frameCount {
+                channelData[channel][index] = 0.2 * Float(sin(Double(index) * 2 * .pi * 440 / sampleRate))
+            }
+        }
+        let compressed = AVAudioCompressedBuffer(format: outputFormat, packetCapacity: 32, maximumPacketSize: 2048)
+        var supplied = false
+        let status = converter.convert(to: compressed, error: nil) { _, inputStatus in
+            if supplied {
+                inputStatus.pointee = .endOfStream
+                return nil
+            }
+            supplied = true
+            inputStatus.pointee = .haveData
+            return pcm
+        }
+        guard status == .haveData || status == .inputRanDry || status == .endOfStream,
+              let descriptions = compressed.packetDescriptions else {
+            throw NSError(domain: "AACTestEncoder", code: 2)
+        }
+        let base = compressed.data.assumingMemoryBound(to: UInt8.self)
+        var frames: [Data] = []
+        for index in 0..<Int(compressed.packetCount) {
+            let description = descriptions[index]
+            frames.append(Data(bytes: base + Int(description.mStartOffset), count: Int(description.mDataByteSize)))
+        }
+        return (converter.magicCookie ?? Data(), frames)
+    }
+}
 
 @Suite("Pipeline")
 struct PipelineTests {
@@ -175,5 +259,212 @@ struct PipelineTests {
         box.update(settings)
         #expect(box.snapshot().detectionFPS == 10)
         #expect(box.snapshot().enabledObjects == [.face])
+    }
+
+    @Test("video tap receives compressed access units, timestamps and keyframe flags")
+    func videoTapReceivesAccessUnits() async throws {
+        let stream = try H264TestEncoder.makeStream(frameCount: 14)
+
+        // First access unit carries only parameter sets (SPS/PPS), like cameras that send them
+        // separately; the remaining access units are the encoder's frames.
+        var sequence: UInt16 = 1
+        var timestamp: UInt32 = 90_000
+        var packets: [Data] = []
+        packets += RTPTestPacketizer.packets(for: [stream.sps, stream.pps], timestamp: timestamp, sequenceStart: &sequence)
+        timestamp += 3_000
+        for accessUnit in stream.accessUnits {
+            packets += RTPTestPacketizer.packets(for: accessUnit, timestamp: timestamp, sequenceStart: &sequence)
+            timestamp += 3_000
+        }
+
+        let camera = try MockRTSPCamera(sps: stream.sps, pps: stream.pps, rtpPackets: packets)
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let pipeline = CameraPipeline(
+            name: "Tap Cam",
+            url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"),
+            settings: AppSettings(),
+            enableDetection: false,
+            generatePreview: false
+        )
+        let collected = LockedValues<EncodedVideoFrame>()
+        pipeline.setVideoTap { collected.append($0) }
+
+        var updates = 0
+        for await _ in pipeline.updates() {
+            updates += 1
+        }
+        #expect(updates > 0)
+
+        let frames = collected.values
+        #expect(frames.count == stream.accessUnits.count + 1)
+
+        // Parameter-set-only access unit: SPS/PPS seeded from the SDP plus the in-band SPS/PPS.
+        let first = try #require(frames.first)
+        #expect(!first.isKeyframe)
+        #expect(first.containsParameterSets)
+        #expect(first.nalUnits.count == 4)
+        #expect(first.nalUnits.allSatisfy { nal in
+            let type = (nal.first ?? 0) & 0x1F
+            return type == 7 || type == 8
+        })
+        #expect(first.timestamp == CMTime(value: 0, timescale: 90_000))
+
+        var keyframes = 0
+        for (index, accessUnit) in stream.accessUnits.enumerated() {
+            let frame = frames[index + 1]
+            let expectsKeyframe = accessUnit.contains { ($0.first ?? 0) & 0x1F == 5 }
+            #expect(frame.nalUnits == accessUnit)
+            #expect(frame.isKeyframe == expectsKeyframe)
+            #expect(!frame.containsParameterSets)
+            #expect(frame.timestamp == CMTime(value: CMTimeValue((index + 1) * 3_000), timescale: 90_000))
+            if frame.isKeyframe { keyframes += 1 }
+        }
+        #expect(keyframes >= 3)
+
+        // Timestamps are the recorder's monotonic 30 fps timeline, aligned to 1/30 s steps.
+        for (previous, next) in zip(frames, frames.dropFirst()) {
+            #expect(CMTimeCompare(next.timestamp, previous.timestamp) > 0)
+            let delta = CMTimeGetSeconds(CMTimeSubtract(next.timestamp, previous.timestamp))
+            #expect(abs(delta - 1.0 / 30.0) < 1e-9)
+        }
+
+        // Replacing the tap with nil stops delivery (and does not crash the reader loop).
+        pipeline.setVideoTap(nil)
+    }
+
+    @Test("audio tap receives decoded G.711 chunks with video-aligned timestamps")
+    func audioTapReceivesG711() async throws {
+        let stream = try H264TestEncoder.makeStream(frameCount: 4)
+        let packets = makePackets(for: stream)
+
+        // 10 PCMA RTP packets of 160 samples (20 ms at 8 kHz) = 200 ms of audio.
+        let audioPayload = Data((0..<160).map { $0 % 2 == 0 ? UInt8(0xD5) : UInt8(0x55) })
+        var audioPackets: [Data] = []
+        for index in 0..<10 {
+            audioPackets.append(RTPTestPacketizer.packet(
+                payload: audioPayload,
+                marker: index == 9,
+                timestamp: UInt32(index * 160),
+                sequence: UInt16(100 + index),
+                payloadType: 8
+            ))
+        }
+        let audio = MockRTSPCamera.Audio(
+            sdpLines: [
+                "m=audio 0 RTP/AVP 8",
+                "a=rtpmap:8 PCMA/8000",
+                "a=control:trackID=1",
+            ],
+            control: "trackID=1",
+            rtpPackets: audioPackets
+        )
+
+        let camera = try MockRTSPCamera(sps: stream.sps, pps: stream.pps, rtpPackets: packets, audio: audio)
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let pipeline = CameraPipeline(
+            name: "Audio Tap Cam",
+            url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"),
+            settings: AppSettings(),
+            enableDetection: false,
+            generatePreview: false
+        )
+        let tapped = LockedValues<AudioTapChunk>()
+        pipeline.setAudioTap { tapped.append($0) }
+
+        var audioUpdates = 0
+        for await update in pipeline.updates() where update.audio != nil {
+            audioUpdates += 1
+        }
+        #expect(audioUpdates == 10)
+
+        let chunks = tapped.values
+        #expect(chunks.count == 10)
+        // The last video access unit is frame 3 at 9000/90000 s; G.711 audio starts there.
+        let base = CMTime(value: 9_000, timescale: 90_000)
+        for (index, tappedChunk) in chunks.enumerated() {
+            let chunk = tappedChunk.chunk
+            #expect(chunk.sampleRate == 16_000)
+            #expect(chunk.channelCount == 1)
+            #expect(chunk.frameCount == 320)
+            #expect(chunk.channels[0].count == 320 * MemoryLayout<Float>.size)
+            let samples = chunk.channels[0].withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            #expect(samples.contains { $0 != 0 })
+            let expected = CMTimeAdd(base, CMTime(value: CMTimeValue(index * 160), timescale: 8_000))
+            #expect(abs(CMTimeGetSeconds(tappedChunk.timestamp) - CMTimeGetSeconds(expected)) < 1e-9)
+        }
+        // 20 ms per chunk, strictly increasing.
+        for (previous, next) in zip(chunks, chunks.dropFirst()) {
+            let delta = CMTimeGetSeconds(next.timestamp) - CMTimeGetSeconds(previous.timestamp)
+            #expect(abs(delta - 0.02) < 1e-9)
+        }
+    }
+
+    @Test("audio tap receives decoded AAC chunks from the AAC path")
+    func audioTapReceivesAAC() async throws {
+        let stream = try H264TestEncoder.makeStream(frameCount: 2)
+        let packets = makePackets(for: stream)
+
+        // Raw AAC-LC frames (16 kHz mono) from AVAudioConverter; drop the tiny priming/trailing
+        // packets and packetize the real access units as RFC 3640 AAC-hbr RTP payloads.
+        let encoded = try AACTestEncoder.makeFrames(sampleRate: 16_000, channels: 1, frameCount: 1024 * 8)
+        let aacFrames = encoded.frames.filter { $0.count > 8 }
+        #expect(aacFrames.count >= 6)
+
+        var audioPackets: [Data] = []
+        for (index, frame) in aacFrames.enumerated() {
+            let size = UInt16(frame.count) << 3 // 13-bit size, 3-bit AU index 0
+            var payload = Data([0x00, 0x10, UInt8(size >> 8), UInt8(size & 0xFF)])
+            payload.append(frame)
+            audioPackets.append(RTPTestPacketizer.packet(
+                payload: payload,
+                marker: true,
+                timestamp: UInt32(index * 1024),
+                sequence: UInt16(200 + index),
+                payloadType: 97
+            ))
+        }
+        let audio = MockRTSPCamera.Audio(
+            sdpLines: [
+                "m=audio 0 RTP/AVP 97",
+                "a=rtpmap:97 MPEG4-GENERIC/16000/1",
+                "a=fmtp:97 streamtype=5; profile-level-id=1; mode=AAC-hbr; config=1408; sizeLength=13; indexLength=3; indexDeltaLength=3",
+                "a=control:trackID=1",
+            ],
+            control: "trackID=1",
+            rtpPackets: audioPackets
+        )
+
+        let camera = try MockRTSPCamera(sps: stream.sps, pps: stream.pps, rtpPackets: packets, audio: audio)
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let pipeline = CameraPipeline(
+            name: "AAC Tap Cam",
+            url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"),
+            settings: AppSettings(),
+            enableDetection: false,
+            generatePreview: false
+        )
+        let tapped = LockedValues<AudioTapChunk>()
+        pipeline.setAudioTap { tapped.append($0) }
+
+        for await _ in pipeline.updates() {}
+
+        let chunks = tapped.values
+        #expect(chunks.count == aacFrames.count)
+        // Last video access unit is frame 1 at 3000/90000 s; AAC frames are 1024 samples at 16 kHz.
+        let base = CMTime(value: 3_000, timescale: 90_000)
+        for (index, tappedChunk) in chunks.enumerated() {
+            #expect(tappedChunk.chunk.sampleRate == 16_000)
+            #expect(tappedChunk.chunk.frameCount == 1024)
+            #expect(tappedChunk.chunk.channelCount == 1)
+            #expect(!tappedChunk.chunk.isEmpty)
+            let expected = CMTimeAdd(base, CMTime(value: CMTimeValue(index * 1024), timescale: 16_000))
+            #expect(abs(CMTimeGetSeconds(tappedChunk.timestamp) - CMTimeGetSeconds(expected)) < 1e-9)
+        }
     }
 }

@@ -239,21 +239,31 @@ final class MockRTSPCamera: @unchecked Sendable {
         case digest(username: String, password: String)
     }
 
+    /// Optional audio track: SDP media lines, its control suffix (e.g. "trackID=1") and RTP
+    /// packets sent on interleaved channel 2 after the video packets.
+    struct Audio: Sendable {
+        let sdpLines: [String]
+        let control: String
+        let rtpPackets: [Data]
+    }
+
     private let listener: NWListener
     private let queue = DispatchQueue(label: "app.swiftnvr.tests.mockcamera")
     private let sps: Data
     private let pps: Data
     private let rtpPackets: [Data]
     private let auth: Auth
+    private let audio: Audio?
     private let nonce = "3f8a1c2b9d4e5f60718293a4b5c6d7e8"
     private let lock = NSLock()
     private var connections: [NWConnection] = []
 
-    init(sps: Data, pps: Data, rtpPackets: [Data], auth: Auth = .none) throws {
+    init(sps: Data, pps: Data, rtpPackets: [Data], auth: Auth = .none, audio: Audio? = nil) throws {
         self.sps = sps
         self.pps = pps
         self.rtpPackets = rtpPackets
         self.auth = auth
+        self.audio = audio
         self.listener = try NWListener(using: .tcp, on: .any)
     }
 
@@ -412,7 +422,7 @@ final class MockRTSPCamera: @unchecked Sendable {
         case "OPTIONS":
             respond(connection, cseq: cseq, headers: ["Public": "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN"])
         case "DESCRIBE":
-            let sdp = [
+            var lines = [
                 "v=0",
                 "o=- 0 0 IN IP4 127.0.0.1",
                 "s=Mock Camera",
@@ -422,12 +432,17 @@ final class MockRTSPCamera: @unchecked Sendable {
                 "a=rtpmap:96 H264/90000",
                 "a=fmtp:96 packetization-mode=1; sprop-parameter-sets=\(sps.base64EncodedString()),\(pps.base64EncodedString())",
                 "a=control:trackID=0",
-                "",
-            ].joined(separator: "\r\n")
+            ]
+            if let audio {
+                lines += audio.sdpLines
+            }
+            lines.append("")
+            let sdp = lines.joined(separator: "\r\n")
             respond(connection, cseq: cseq, headers: ["Content-Type": "application/sdp"], body: Data(sdp.utf8))
         case "SETUP":
+            let isAudio = audio.map { url.contains($0.control) } ?? false
             respond(connection, cseq: cseq, headers: [
-                "Transport": "RTP/AVP/TCP;unicast;interleaved=0-1",
+                "Transport": isAudio ? "RTP/AVP/TCP;unicast;interleaved=2-3" : "RTP/AVP/TCP;unicast;interleaved=0-1",
                 "Session": "12345678;timeout=60",
             ])
         case "PLAY":
@@ -439,10 +454,14 @@ final class MockRTSPCamera: @unchecked Sendable {
     }
 
     private func sendPackets(_ connection: NWConnection) {
-        for (index, packet) in rtpPackets.enumerated() {
-            var frame = Data([0x24, 0x00, UInt8((packet.count >> 8) & 0xFF), UInt8(packet.count & 0xFF)])
-            frame.append(packet)
-            let isLast = index == rtpPackets.count - 1
+        var frames: [(channel: UInt8, packet: Data)] = rtpPackets.map { (0, $0) }
+        if let audio {
+            frames += audio.rtpPackets.map { (2, $0) }
+        }
+        for (index, entry) in frames.enumerated() {
+            var frame = Data([0x24, entry.channel, UInt8((entry.packet.count >> 8) & 0xFF), UInt8(entry.packet.count & 0xFF)])
+            frame.append(entry.packet)
+            let isLast = index == frames.count - 1
             connection.send(content: frame, completion: .contentProcessed { _ in
                 if isLast {
                     DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {

@@ -126,6 +126,61 @@ public struct PipelineUpdate: Sendable {
     }
 }
 
+// MARK: - Streaming taps
+
+/// One compressed H.264 access unit handed to the pipeline's video tap (for live streaming, e.g.
+/// HomeKit `CameraRTPStreamManagement`).
+///
+/// - `nalUnits` are the same NAL units without length prefixes that `StreamRecorder` receives:
+///   SPS/PPS (type 7/8), optional access unit delimiters (type 9) and the slice NAL units
+///   (IDR type 5 / non-IDR type 1). The first access unit produced after the pipeline starts is
+///   seeded with the SPS/PPS from the RTSP SDP when the stream itself does not repeat them
+///   in-band, so consumers that need in-band parameter sets can rely on the first access unit
+///   carrying them. Later in-band SPS/PPS NAL units are passed through unchanged.
+/// - `timestamp` is the same monotonic presentation timestamp (90 kHz timescale, starting at zero)
+///   used for stream-copy recording, so audio/video can be aligned to one clock.
+/// - `isKeyframe` is true for access units containing an IDR slice (NAL unit type 5). Access units
+///   that only carry parameter sets (or other non-slice NAL units) have `isKeyframe == false`.
+public struct EncodedVideoFrame: Sendable {
+    public let nalUnits: [Data]
+    public let timestamp: CMTime
+    public let isKeyframe: Bool
+
+    public init(nalUnits: [Data], timestamp: CMTime, isKeyframe: Bool) {
+        self.nalUnits = nalUnits
+        self.timestamp = timestamp
+        self.isKeyframe = isKeyframe
+    }
+
+    /// True when the access unit contains an SPS or PPS NAL unit.
+    public var containsParameterSets: Bool {
+        nalUnits.contains { nal in
+            guard let first = nal.first else { return false }
+            let type = first & 0x1F
+            return type == 7 || type == 8
+        }
+    }
+}
+
+/// One decoded PCM audio chunk handed to the pipeline's audio tap (for live streaming audio
+/// encoding, e.g. Opus / AAC-ELD for HomeKit). Fires for every decoded AAC/G.711 chunk regardless
+/// of whether a UI is consuming `PipelineUpdate.audio` from `updates()`.
+///
+/// `chunk` is non-interleaved Float32 PCM from the AAC or G.711 decoder (G.711 is upsampled to
+/// 16 kHz). `timestamp` is on the same monotonic presentation timeline as
+/// `EncodedVideoFrame.timestamp`; for audio it uses the audio RTP clock as its timescale
+/// (e.g. 8000/16000 for AAC/G.711 clock rates), so convert with `CMTimeGetSeconds` or
+/// `CMTimeConvertScale` when comparing with video timestamps.
+public struct AudioTapChunk: Sendable {
+    public let chunk: AudioChunk
+    public let timestamp: CMTime
+
+    public init(chunk: AudioChunk, timestamp: CMTime) {
+        self.chunk = chunk
+        self.timestamp = timestamp
+    }
+}
+
 // MARK: - Tracker
 
 /// Lightweight IoU tracker. Confirms a track after `minFramesToConfirm` matching frames and ends it
@@ -352,6 +407,25 @@ public struct RegionFilter: Sendable {
     }
 }
 
+/// Thread-safe holder for an optional streaming tap closure. `current()` is a single lock +
+/// optional copy on the reader loop, so the overhead is negligible when no tap is installed.
+private final class TapBox<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tap: (@Sendable (Value) -> Void)?
+
+    func set(_ newTap: (@Sendable (Value) -> Void)?) {
+        lock.lock()
+        tap = newTap
+        lock.unlock()
+    }
+
+    func current() -> (@Sendable (Value) -> Void)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return tap
+    }
+}
+
 /// Thread-safe boolean flag (used to feed detection activity into the recorder).
 private final class ActivityFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -492,6 +566,8 @@ public final class CameraPipeline: @unchecked Sendable {
     public let recorder: StreamRecorder?
     private let externalObjectsActive = ActivityFlag()
     private let previewIntervalBox = PreviewIntervalBox()
+    private let videoTapBox = TapBox<EncodedVideoFrame>()
+    private let audioTapBox = TapBox<AudioTapChunk>()
     /// When false the stream is decoded for live preview/recording but no Vision detection runs
     /// (used for the main stream when a separate low-resolution detection stream is configured).
     public let enableDetection: Bool
@@ -555,6 +631,31 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Minimum wall-clock interval between UI preview images (0 = every decoded frame).
     public func setPreviewInterval(_ interval: TimeInterval) {
         previewIntervalBox.set(interval)
+    }
+
+    /// Installs (or removes, with `nil`) a tap that receives every compressed H.264 access unit
+    /// produced by the reader loop, independent of `recorder`, preview throttling and detection.
+    ///
+    /// The tap is called synchronously on the pipeline's reader task, so it must be fast and must
+    /// not block (encode/copy into a bounded queue and return). The pipeline strongly retains the
+    /// closure until it is replaced or set to `nil`; capture owners weakly to avoid a retain cycle.
+    /// The tap stays installed across stream reconnects. Thread-safe: may be called at any time.
+    public func setVideoTap(_ tap: (@Sendable (EncodedVideoFrame) -> Void)?) {
+        videoTapBox.set(tap)
+    }
+
+    /// Installs (or removes, with `nil`) a tap that receives every decoded PCM audio chunk (AAC
+    /// and G.711) with its presentation timestamp, independent of the `audio` field of
+    /// `PipelineUpdate`s and its UI consumers. Intended for live audio encoders (e.g. Opus /
+    /// AAC-ELD for HomeKit) that must run even when no camera page is open. Audio is only decoded
+    /// when the pipeline was created with `includeAudio: true` and the camera has an audio track.
+    ///
+    /// The pipeline is driven by the task created in `updates()`; keep that stream alive (ideally
+    /// draining it, so its buffer stays bounded) while the tap is in use. Like the video tap the
+    /// callback is called synchronously on the reader task and the pipeline retains the closure
+    /// until it is replaced or cleared; capture owners weakly.
+    public func setAudioTap(_ tap: (@Sendable (AudioTapChunk) -> Void)?) {
+        audioTapBox.set(tap)
     }
 
     /// Used when detection runs on a separate pipeline: tells this pipeline's event-mode
@@ -748,7 +849,7 @@ public final class CameraPipeline: @unchecked Sendable {
         var lastAudioRTP: UInt32?
         var lastAudioDeltaTicks: Int64 = Int64(max(1, audioClockRate / 25))
         var audioElapsedTicks: Int64 = 0
-        var seededRecorderParameterSets = false
+        var seededParameterSets = false
 
         while let media = try await client.nextMediaPacket() {
             if Task.isCancelled { break }
@@ -775,6 +876,7 @@ public final class CameraPipeline: @unchecked Sendable {
                         if let recorder {
                             recorder.appendAudio(chunk, timestamp: audioTimestamp)
                         }
+                        audioTapBox.current()?(AudioTapChunk(chunk: chunk, timestamp: audioTimestamp))
                         emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
                     }
                     continue
@@ -804,6 +906,7 @@ public final class CameraPipeline: @unchecked Sendable {
                             if let recorder {
                                 recorder.appendAudio(chunk, timestamp: audioTimestamp)
                             }
+                            audioTapBox.current()?(AudioTapChunk(chunk: chunk, timestamp: audioTimestamp))
                             emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
                             frameOffsetTicks += Int64(Double(chunk.frameCount) * Double(audioClockRate) / max(chunk.sampleRate, 1))
                         }
@@ -829,17 +932,25 @@ public final class CameraPipeline: @unchecked Sendable {
             let presentationTime = CMTime(value: elapsedTicks, timescale: 90000)
             lastVideoPresentationTime = presentationTime
 
-            // Stream-copy recording gets the compressed access unit (with SPS/PPS seeded from SDP).
+            // Stream-copy recording and the live-streaming tap get the same compressed access unit
+            // (with SPS/PPS seeded from the SDP on the first unit when the stream doesn't carry them).
+            var streamUnit = accessUnit
+            if !seededParameterSets {
+                streamUnit = info.sps + info.pps + accessUnit
+                seededParameterSets = true
+            }
             if let recorder {
-                var recordedUnit = accessUnit
-                if !seededRecorderParameterSets {
-                    recordedUnit = info.sps + info.pps + accessUnit
-                    seededRecorderParameterSets = true
-                }
-                recorder.append(accessUnit: recordedUnit, timestamp: presentationTime)
+                recorder.append(accessUnit: streamUnit, timestamp: presentationTime)
                 if !enableDetection {
                     recorder.setObjectsActive(externalObjectsActive.current, at: presentationTime)
                 }
+            }
+            if let videoTap = videoTapBox.current() {
+                let isKeyframe = streamUnit.contains { nal in
+                    guard let first = nal.first else { return false }
+                    return (first & 0x1F) == 5
+                }
+                videoTap(EncodedVideoFrame(nalUnits: streamUnit, timestamp: presentationTime, isKeyframe: isKeyframe))
             }
 
             let decoded = try decoder.decode(accessUnit: accessUnit)
