@@ -186,6 +186,7 @@ final class AppModel {
     @ObservationIgnored private var detectionPipelines: [String: PipelineHandle] = [:]
     @ObservationIgnored private var openEvents: [String: [Int: OpenEvent]] = [:]
     @ObservationIgnored private var snapshotCache: [String: CGImage] = [:]
+    @ObservationIgnored private var snapshotCacheOrder: [String] = []
     @ObservationIgnored private var recordingsTask: Task<Void, Never>?
     @ObservationIgnored private var streamingSince: [String: Date] = [:]
     @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
@@ -353,16 +354,31 @@ final class AppModel {
         let clips = recordings
         snapshotRepairTask?.cancel()
         snapshotRepairTask = Task { [weak self] in
+            var repaired = 0
             for event in missing {
                 guard let self, !Task.isCancelled else { break }
                 guard let clip = self.coveringClip(for: event, in: clips) else { continue }
                 let offset = max(0, min(event.startedAt.timeIntervalSince(clip.startedAt), 55))
-                guard let image = await Self.frame(from: clip.url, at: offset) else { continue }
-                guard let savedPath = SnapshotStore.save(image, eventID: event.id) else { continue }
-                guard let index = self.events.firstIndex(where: { $0.id == event.id }) else { continue }
+                let eventID = event.id
+                let clipURL = clip.url
+                // Decode and encode on a utility task so the main actor stays responsive and
+                // only one frame is alive at a time. Do not keep repaired frames in the
+                // thumbnail cache: it is bounded and populated lazily when they are displayed.
+                let savedPath = await Task.detached(priority: .utility) { () -> String? in
+                    guard let image = await Self.frame(from: clipURL, at: offset, maximumPixelSize: 960) else {
+                        return nil
+                    }
+                    return SnapshotStore.save(image, eventID: eventID)
+                }.value
+                guard !Task.isCancelled else { break }
+                guard let savedPath else { continue }
+                guard let index = self.events.firstIndex(where: { $0.id == eventID }) else { continue }
                 self.events[index].snapshotPath = savedPath
-                self.snapshotCache[event.id] = image
                 try? self.database.saveEvent(self.events[index])
+                repaired += 1
+                if repaired % 8 == 0 {
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
             }
         }
     }
@@ -390,12 +406,15 @@ final class AppModel {
             }
     }
 
-    private static func frame(from url: URL, at seconds: TimeInterval) async -> CGImage? {
+    nonisolated private static func frame(from url: URL, at seconds: TimeInterval, maximumPixelSize: CGFloat? = nil) async -> CGImage? {
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+        if let maximumPixelSize {
+            generator.maximumSize = CGSize(width: maximumPixelSize, height: maximumPixelSize)
+        }
         let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         return try? await generator.image(at: time).image
     }
@@ -746,12 +765,38 @@ final class AppModel {
         return "\(day) \(Self.timeFormatter.string(from: event.startedAt)) · \(durationText(for: event)) · \(event.cameraName)"
     }
 
-    /// Snapshot for an event, loaded from disk once and cached.
+    /// Snapshot for an event, loaded from disk and kept in a small bounded LRU cache.
     func snapshotImage(for event: DetectionEvent) -> CGImage? {
-        if let cached = snapshotCache[event.id] { return cached }
-        guard let path = event.snapshotPath, let image = SnapshotStore.load(path: path) else { return nil }
-        snapshotCache[event.id] = image
+        if let cached = snapshotCache[event.id] {
+            touchSnapshotCache(event.id)
+            return cached
+        }
+        guard let path = event.snapshotPath,
+              let image = SnapshotStore.load(path: path, maxPixelSize: 1280) else { return nil }
+        storeSnapshotImage(image, for: event.id)
         return image
+    }
+
+    private static let snapshotCacheLimit = 48
+
+    private func storeSnapshotImage(_ image: CGImage, for id: String) {
+        snapshotCache[id] = image
+        snapshotCacheOrder.removeAll { $0 == id }
+        snapshotCacheOrder.append(id)
+        while snapshotCacheOrder.count > Self.snapshotCacheLimit {
+            let evicted = snapshotCacheOrder.removeFirst()
+            snapshotCache.removeValue(forKey: evicted)
+        }
+    }
+
+    private func touchSnapshotCache(_ id: String) {
+        snapshotCacheOrder.removeAll { $0 == id }
+        snapshotCacheOrder.append(id)
+    }
+
+    private func removeSnapshotCache(_ id: String) {
+        snapshotCache.removeValue(forKey: id)
+        snapshotCacheOrder.removeAll { $0 == id }
     }
 
     // MARK: - Navigation
@@ -787,7 +832,7 @@ final class AppModel {
         if let path = event.snapshotPath {
             SnapshotStore.delete(path: path)
         }
-        snapshotCache[eventID] = nil
+        removeSnapshotCache(eventID)
         events.remove(at: index)
         for (cameraID, handles) in openEvents {
             openEvents[cameraID] = handles.filter { $0.value.eventID != eventID }
@@ -1618,7 +1663,7 @@ final class AppModel {
         stopPipeline(for: id)
         for event in events where event.cameraID == id {
             if let path = event.snapshotPath { SnapshotStore.delete(path: path) }
-            snapshotCache[event.id] = nil
+            removeSnapshotCache(event.id)
         }
         cameras.removeAll { $0.id == id }
         events.removeAll { $0.cameraID == id }

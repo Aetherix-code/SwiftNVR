@@ -21,8 +21,17 @@ public enum SnapshotStore {
         return url.path
     }
 
-    public static func load(path: String) -> CGImage? {
+    public static func load(path: String, maxPixelSize: Int? = nil) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+        if let maxPixelSize {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
