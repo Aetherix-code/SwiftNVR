@@ -86,7 +86,14 @@ final class HomeKitMediaRouter: @unchecked Sendable {
     ) {
         lock.lock()
         let currentSinks = sinks[cameraID].map { Array($0.values) } ?? []
-        guard !currentSinks.isEmpty || hksv != nil else {
+        // Pass-through streams consume encoded video via handleVideo and need no decoded frames;
+        // only include sinks that actually transcode so a pass-through-only session does not
+        // wake the frame pump for every camera frame.
+        let liveSinks = currentSinks.compactMap { sink -> HomeKitLiveSink? in
+            guard let target = sink.videoTargetSize else { return nil }
+            return HomeKitLiveSink(sink: sink, target: target)
+        }
+        guard !liveSinks.isEmpty || hksv != nil else {
             lock.unlock()
             return
         }
@@ -98,7 +105,6 @@ final class HomeKitMediaRouter: @unchecked Sendable {
             pumps[cameraID] = created
             pump = created
         }
-        let liveSinks = currentSinks.map { HomeKitLiveSink(sink: $0, target: $0.videoTargetSize) }
         lock.unlock()
         pump.enqueue(pixelBuffer: pixelBuffer, timestamp: timestamp, hksv: hksv, sinks: liveSinks)
     }

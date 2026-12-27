@@ -839,9 +839,11 @@ final class AppModel {
                 pipeline: pipeline,
                 configuration: configuration
             )
-            if let cameraPipeline = pipelines[cameraID]?.pipeline {
-                installHomeKitTaps(on: cameraPipeline, cameraID: cameraID)
-            }
+        }
+        // Keep HomeKit taps installed only for cameras that are actually exposed (or recording)
+        // so unexposed cameras pay zero per-frame tap overhead.
+        for (cameraID, handle) in pipelines {
+            installHomeKitTaps(on: handle.pipeline, cameraID: cameraID)
         }
     }
 
@@ -862,6 +864,13 @@ final class AppModel {
     private func installHomeKitTaps(on pipeline: CameraPipeline, cameraID: String) {
         let router = homeKitMediaRouter
         let recorder = homeKitRecordingPipelines[cameraID]?.pipeline
+        let exposed = homeKitBridge.enabled && (cameras.first(where: { $0.id == cameraID })?.homeKitEnabled ?? false)
+        guard exposed || recorder != nil else {
+            pipeline.setVideoTap(nil)
+            pipeline.setDecodedFrameTap(nil)
+            pipeline.setAudioTap(nil)
+            return
+        }
         pipeline.setVideoTap { frame in
             router.handleVideo(cameraID: cameraID, frame: frame)
         }

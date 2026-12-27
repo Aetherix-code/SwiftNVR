@@ -50,6 +50,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private let onHKSVStateChange: @MainActor (String, HKSVCameraRecordingState) -> Void
     private var overrides: [String: HAPCharacteristicValue] = [:]
     private var pendingSetups: [String: PendingSetup] = [:]
+    private var pendingSetupTimeouts: [String: Task<Void, Never>] = [:]
     private var activeStreams: [String: ActiveStream] = [:]
     private var hksvStates: [String: HKSVCameraRecordingState] = [:]
 
@@ -215,6 +216,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             .filter { $0.value.slot.cameraID == cameraID }
             .map(\.key)
         for key in pendingKeys {
+            pendingSetupTimeouts.removeValue(forKey: key)?.cancel()
             if let pending = pendingSetups.removeValue(forKey: key) {
                 pending.transport.close()
             }
@@ -226,6 +228,10 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         for key in Array(activeStreams.keys) {
             stopActiveStream(slotKey: key, notifyAvailable: false)
         }
+        for timeout in pendingSetupTimeouts.values {
+            timeout.cancel()
+        }
+        pendingSetupTimeouts.removeAll()
         for pending in pendingSetups.values {
             pending.transport.close()
         }
@@ -275,6 +281,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         if let previous = pendingSetups.removeValue(forKey: slot.key) {
             previous.transport.close()
         }
+        pendingSetupTimeouts.removeValue(forKey: slot.key)?.cancel()
         let accessoryAddress = HAPLegacyEndpointAddress(
             ipVersion: controller.ipVersion,
             address: localAddress,
@@ -291,6 +298,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             response: response,
             transport: transport
         )
+        schedulePendingSetupTimeout(slotKey: slot.key, sessionID: setup.sessionID)
         overrides[Self.key(aid: slot.aid, iid: slot.setupIID)] = .tlv8(response.encodedTLV)
         return .success()
     }
@@ -313,6 +321,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             stopActiveStream(slotKey: slot.key, matching: sessionID)
             if let pending = pendingSetups[slot.key], pending.request.sessionID == sessionID {
                 pendingSetups.removeValue(forKey: slot.key)
+                pendingSetupTimeouts.removeValue(forKey: slot.key)?.cancel()
                 pending.transport.close()
             }
             if activeStreams[slot.key] == nil {
@@ -354,6 +363,9 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             return .failure(.unableToCommunicate)
         }
         let transport = pending.transport
+        // The controller started the stream; keep the pending transport for the session's
+        // lifetime instead of letting the setup timeout close it.
+        pendingSetupTimeouts.removeValue(forKey: slot.key)?.cancel()
 
         stopActiveStream(slotKey: slot.key, notifyAvailable: false)
         // Prefer native H.264 pass-through on local high-bandwidth sessions (as Scrypted does
@@ -462,6 +474,21 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         }
         homeKitDelegateLog.notice("StopStream camera=\(active.slot.cameraID, privacy: .public) slot=\(active.slot.serviceIID, privacy: .public) session=\(active.sessionID.uuidString, privacy: .public)")
         return true
+    }
+
+    /// Closes a negotiated-but-never-started media setup after 30 seconds so abandoned
+    /// `SetupEndpoints` exchanges do not keep UDP sockets and 1 MB socket buffers allocated.
+    private func schedulePendingSetupTimeout(slotKey: String, sessionID: UUID) {
+        pendingSetupTimeouts[slotKey] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, let self else { return }
+            guard let pending = self.pendingSetups[slotKey],
+                  pending.request.sessionID == sessionID else { return }
+            self.pendingSetups.removeValue(forKey: slotKey)
+            self.pendingSetupTimeouts.removeValue(forKey: slotKey)
+            pending.transport.close()
+            homeKitDelegateLog.notice("PendingSetup timed out camera=\(pending.slot.cameraID, privacy: .public) slot=\(pending.slot.serviceIID, privacy: .public)")
+        }
     }
 
     private func setStreamingStatus(_ slot: StreamSlot, state: HAPLegacyStreamingState) {
