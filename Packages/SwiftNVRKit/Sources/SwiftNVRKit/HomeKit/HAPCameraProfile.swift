@@ -176,7 +176,10 @@ public enum HAPCameraAccessoryBuilder {
         let streamingStatus = TLV8([TLV8.Item(type: 0x01, value: Data([0x00]))]).encoded
         let rtp = builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
             [
-                node.characteristic(HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8, value: .int(1)),
+                node.characteristic(
+                    HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                ),
                 node.characteristic(HAPCharacteristicType.streamingStatus, [.pairedRead, .notify], .tlv8, value: .string(streamingStatus.base64EncodedString())),
                 node.characteristic(
                     HAPCharacteristicType.supportedVideoStreamConfiguration, [.pairedRead], .tlv8,
@@ -211,12 +214,24 @@ public enum HAPCameraAccessoryBuilder {
         // CameraOperatingMode (recording/camera switches controlled from the Home app).
         let operatingMode = builder.service(HAPServiceType.cameraOperatingMode) { node in
             [
-                node.characteristic(HAPCharacteristicType.eventSnapshotsActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(1)),
-                node.characteristic(HAPCharacteristicType.homeKitCameraActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(1)),
-                node.characteristic(HAPCharacteristicType.periodicSnapshotsActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(1)),
-                node.characteristic(HAPCharacteristicType.cameraOperatingModeIndicator, [.pairedRead, .pairedWrite, .notify, .timedWrite], .bool, value: .bool(false)),
                 node.characteristic(
-                    HAPCharacteristicType.manuallyDisabled, [.pairedRead, .notify], .uint8,
+                    HAPCharacteristicType.eventSnapshotsActive, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.homeKitCameraActive, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.periodicSnapshotsActive, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.cameraOperatingModeIndicator, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
+                    value: .int(0), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.manuallyDisabled, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
                     value: .int(0), minValue: 0, maxValue: 1, minStep: 1
                 ),
             ]
@@ -251,8 +266,14 @@ public enum HAPCameraAccessoryBuilder {
             linkedServices: [motion.iid, dataStream.iid]
         ) { node in
             [
-                node.characteristic(HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8, value: .int(0)),
-                node.characteristic(HAPCharacteristicType.recordingAudioActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(1)),
+                node.characteristic(
+                    HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(0), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.recordingAudioActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
+                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                ),
                 node.characteristic(
                     HAPCharacteristicType.supportedCameraRecordingConfiguration, [.pairedRead, .notify], .tlv8,
                     value: .string(HKSVRecordingCapabilities.supportedCameraRecordingConfiguration().base64EncodedString())

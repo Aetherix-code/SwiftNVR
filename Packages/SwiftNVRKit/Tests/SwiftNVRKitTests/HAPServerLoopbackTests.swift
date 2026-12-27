@@ -457,6 +457,32 @@ struct HAPServerLoopbackTests {
         )
         #expect(characteristics(reusedPID).first?["status"] as? Int == HAPStatus.invalidValueInRequest.rawValue)
 
+        // Apple controllers send `pid` at the top level of the write body (not inside each
+        // characteristic) and use the full unsigned 64-bit range.
+        let largePID: UInt64 = 15_128_095_967_579_587_449
+        let largePrepare = try client.request("PUT", "/prepare", body: Data("{\"ttl\":5000,\"pid\":\(largePID)}".utf8))
+        #expect(largePrepare.status == 200)
+        let topLevelTimedWrite = try client.request(
+            "PUT", "/characteristics",
+            body: Data("{\"characteristics\":[{\"aid\":1,\"iid\":13,\"value\":1}],\"pid\":\(largePID)}".utf8)
+        )
+        #expect(topLevelTimedWrite.status == 204)
+        #expect(await delegate.writeRequests().last?.isTimedWrite == true)
+        let consumedTopLevelPID = try client.request(
+            "PUT", "/characteristics",
+            body: Data("{\"characteristics\":[{\"aid\":1,\"iid\":13,\"value\":0}],\"pid\":\(largePID)}".utf8)
+        )
+        #expect(characteristics(consumedTopLevelPID).first?["status"] as? Int == HAPStatus.invalidValueInRequest.rawValue)
+
+        // Apple controllers send JSON booleans for 0/1-valued uint8 characteristics.
+        let boolUintWrite = try client.request(
+            "PUT", "/characteristics",
+            body: Data("{\"characteristics\":[{\"aid\":1,\"iid\":11,\"value\":true}]}".utf8)
+        )
+        #expect(boolUintWrite.status == 204)
+        #expect(await delegate.writeRequests().last?.iid == 11)
+        #expect(await delegate.writeRequests().last?.value == .uint(1))
+
         // MARK: /pairings, custom hooks and connection revocation
 
         func pairingsTLV(method: HAPPairingMethod, identifier: String? = nil, publicKey: Data? = nil, permissions: UInt8? = nil) -> Data {

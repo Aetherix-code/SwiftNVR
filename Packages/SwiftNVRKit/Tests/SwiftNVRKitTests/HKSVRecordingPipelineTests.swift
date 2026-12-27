@@ -50,16 +50,16 @@ private func feedSynthetic(
     sourceWidth: Int,
     sourceHeight: Int,
     audioSampleRate: Double = 16_000,
-    videoStartTimestamp: CMTime = .zero
+    videoStartTimestamp: CMTime = .zero,
+    framesPerSecond: Int = 30
 ) async throws {
-    let framesPerSecond = 30
     let frameCount = Int((seconds * Double(framesPerSecond)).rounded())
     let audioFrameCount = Int(audioSampleRate / 50) // 20 ms
     let totalAudioChunks = Int((seconds * 50).rounded())
     var audioChunkIndex = 0
     for frameIndex in 0..<frameCount {
         let pixelBuffer = hksvMakePixelBuffer(width: sourceWidth, height: sourceHeight, frameIndex: frameIndex)
-        var mediaTime = CMTime(value: CMTimeValue(frameIndex * 3_000), timescale: 90_000)
+        var mediaTime = CMTime(value: CMTimeValue(frameIndex * (90_000 / framesPerSecond)), timescale: 90_000)
         mediaTime = CMTimeAdd(mediaTime, videoStartTimestamp)
         try await pipeline.ingest(pixelBuffer: pixelBuffer, timestamp: mediaTime)
 
@@ -359,6 +359,48 @@ extension HKSVRecordingTests {
         let asset = AVURLAsset(url: url)
         #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
         #expect(try await asset.loadTracks(withMediaType: .audio).isEmpty)
+    }
+
+    @Test func pipelineMatchesFragmentTimingToSourceFrameCadence() async throws {
+        let selected = hksvSelectedConfiguration(
+            width: 640,
+            height: 360,
+            bitrateKbps: 600,
+            iframeIntervalMs: 1000,
+            prebufferMs: 1000
+        )
+        let configuration = try hksvPipelineConfiguration(selected: selected)
+        let pipeline = try HKSVRecordingPipeline(configuration: configuration)
+        // A 25 fps camera feeding a 30 fps recording configuration: sample durations must match
+        // the camera's real 40 ms cadence, with no gap between consecutive fragments.
+        try await feedSynthetic(
+            pipeline,
+            seconds: 2.8,
+            sourceWidth: 640,
+            sourceHeight: 360,
+            framesPerSecond: 25
+        )
+        await pipeline.stop()
+
+        let segments = await pipeline.segments
+        let videoFragments = segments.compactMap { $0.trackFragments.first(where: \.isVideo) }
+        #expect(videoFragments.count >= 3)
+        for fragment in videoFragments {
+            let durationTicks = CMTimeConvertScale(fragment.duration, timescale: 90_000, method: .roundTowardZero).value
+            #expect(durationTicks == Int64(fragment.sampleCount) * 3_600)
+        }
+        for (previous, next) in zip(videoFragments, videoFragments.dropFirst()) {
+            let durationTicks = UInt64(CMTimeConvertScale(previous.duration, timescale: 90_000, method: .roundTowardZero).value)
+            #expect(previous.baseMediaDecodeTime + durationTicks == next.baseMediaDecodeTime)
+        }
+        let initialization = try #require(await pipeline.initializationSegment)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hksv-pipeline-25fps-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try concatenate(initialization, segments).write(to: url)
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration)
+        #expect(abs(CMTimeGetSeconds(duration) - 2.8) < 0.2)
     }
 
     @Test func pipelineSignalsFailureAndRestartsOnTimestampRegression() async throws {

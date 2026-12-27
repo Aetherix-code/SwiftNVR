@@ -404,9 +404,6 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         state.selectedConfigurationData = data
         setState(state, cameraID: cameraID)
         overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(data)
-        if request.characteristic.perms.contains(.notify) {
-            notifyCallback(request.aid, request.iid, .tlv8(data))
-        }
         _ = selected
         return .success()
     }
@@ -419,11 +416,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         var state = stateForCamera(cameraID)
         state.recordingActive = active
         setState(state, cameraID: cameraID)
-        let value = HAPCharacteristicValue.uint(active ? 1 : 0)
-        overrides[Self.key(aid: request.aid, iid: request.iid)] = value
-        if request.characteristic.perms.contains(.notify) {
-            notifyCallback(request.aid, request.iid, value)
-        }
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = .uint(active ? 1 : 0)
         return .success()
     }
 
@@ -435,11 +428,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         var state = stateForCamera(cameraID)
         state.recordingAudioActive = enabled
         setState(state, cameraID: cameraID)
-        let value = HAPCharacteristicValue.uint(enabled ? 1 : 0)
-        overrides[Self.key(aid: request.aid, iid: request.iid)] = value
-        if request.characteristic.perms.contains(.notify) {
-            notifyCallback(request.aid, request.iid, value)
-        }
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = .uint(enabled ? 1 : 0)
         return .success()
     }
 
@@ -451,15 +440,10 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         var state = stateForCamera(cameraID)
         state.homeKitCameraActive = active
         setState(state, cameraID: cameraID)
-        let value = HAPCharacteristicValue.uint(active ? 1 : 0)
-        overrides[Self.key(aid: request.aid, iid: request.iid)] = value
-        if request.characteristic.perms.contains(.notify) {
-            notifyCallback(request.aid, request.iid, value)
-        }
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = .uint(active ? 1 : 0)
         // The MotionSensor StatusActive mirrors the camera's activity detection switch.
         if let statusIID = characteristicIID(aid: request.aid, type: HAPCharacteristicType.statusActive) {
             overrides[Self.key(aid: request.aid, iid: statusIID)] = .bool(active)
-            notifyCallback(request.aid, statusIID, .bool(active))
         }
         return .success()
     }
@@ -476,11 +460,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             state.periodicSnapshotsActive = enabled
         }
         setState(state, cameraID: cameraID)
-        let value = HAPCharacteristicValue.uint(enabled ? 1 : 0)
-        overrides[Self.key(aid: request.aid, iid: request.iid)] = value
-        if request.characteristic.perms.contains(.notify) {
-            notifyCallback(request.aid, request.iid, value)
-        }
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = .uint(enabled ? 1 : 0)
         return .success()
     }
 

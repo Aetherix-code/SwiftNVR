@@ -650,6 +650,18 @@ public actor HAPServer {
     /// Sends an `EVENT/1.0` notification to every encrypted connection subscribed to the
     /// characteristic (`ev: true`). Values are JSON-encoded the same way as read responses.
     public func notify(aid: Int, iid: Int, value: HAPCharacteristicValue) async {
+        await notifySubscribers(aid: aid, iid: iid, value: value, excluding: nil)
+    }
+
+    /// Sends an `EVENT/1.0` notification to every subscribed encrypted connection except
+    /// `excludedConnectionID`. Write-triggered notifications exclude the connection that issued
+    /// the write, as required by HAP (otherwise controllers can end up in a write/event loop).
+    private func notifySubscribers(
+        aid: Int,
+        iid: Int,
+        value: HAPCharacteristicValue,
+        excluding excludedConnectionID: UUID?
+    ) async {
         let reference = CharacteristicReference(aid: aid, iid: iid)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -659,7 +671,8 @@ public actor HAPServer {
         let header = "EVENT/1.0 200 OK\r\nContent-Type: application/hap+json\r\nContent-Length: \(body.count)\r\n\r\n"
         let payload = Data(header.utf8) + body
         var sent = 0
-        for (connectionID, connection) in connections where subscriptions[connectionID]?.contains(reference) == true {
+        for (connectionID, connection) in connections
+        where connectionID != excludedConnectionID && subscriptions[connectionID]?.contains(reference) == true {
             await connection.sendEvent(payload)
             sent += 1
         }
@@ -1010,6 +1023,9 @@ public actor HAPServer {
 
     private struct WriteBody: Decodable {
         let characteristics: [WriteItem]
+        /// Timed-write identifier prepared with `PUT /prepare`; HAP sends it at the top level of
+        /// the write request (not inside each characteristic object).
+        let pid: HAPJSONValue?
     }
 
     private struct WriteItem: Decodable {
@@ -1040,6 +1056,8 @@ public actor HAPServer {
         let database = await delegate.accessoryDatabase()
         var outcomes: [WriteOutcome] = []
         outcomes.reserveCapacity(body.characteristics.count)
+        var consumedTimedWrite = false
+        var writeEvents: [(aid: Int, iid: Int, value: HAPCharacteristicValue)] = []
 
         for item in body.characteristics {
             let reference = CharacteristicReference(aid: item.aid, iid: item.iid)
@@ -1069,13 +1087,17 @@ public actor HAPServer {
             // Value write, including timed-write authorization and write-response support.
             var valueStatus: HAPStatus = .success
             var responseValue: HAPCharacteristicValue?
+            var writtenValue: HAPCharacteristicValue?
             if let valueJSON = item.value {
                 if !characteristic.perms.contains(.pairedWrite) {
                     valueStatus = .readOnly
                 } else if characteristic.perms.contains(.timedWrite),
-                          !consumeTimedWrite(connectionID: context.connectionID, pid: item.pid) {
+                          !timedWriteMatches(connectionID: context.connectionID, pid: item.pid ?? body.pid) {
                     valueStatus = .invalidValueInRequest
                 } else {
+                    if characteristic.perms.contains(.timedWrite) {
+                        consumedTimedWrite = true
+                    }
                     switch characteristic.format.decode(valueJSON, for: characteristic) {
                     case .failure(let status):
                         valueStatus = status
@@ -1096,6 +1118,9 @@ public actor HAPServer {
                             )
                         )
                         valueStatus = result.status
+                        if result.status == .success {
+                            writtenValue = value
+                        }
                         if result.status == .success, responseRequested, let returned = result.value {
                             responseValue = returned
                         }
@@ -1112,6 +1137,18 @@ public actor HAPServer {
                     responseValue: finalStatus == .success ? responseValue : nil
                 )
             )
+            if finalStatus == .success, characteristic.perms.contains(.notify), let writtenValue {
+                writeEvents.append((item.aid, item.iid, writtenValue))
+            }
+        }
+
+        if consumedTimedWrite {
+            timedWrites.removeValue(forKey: context.connectionID)
+        }
+        // Notify other subscribed controllers about changed characteristic values. Exclude the
+        // connection that issued the write, matching HAP-NodeJS and avoiding write/event loops.
+        for event in writeEvents {
+            await notifySubscribers(aid: event.aid, iid: event.iid, value: event.value, excluding: context.connectionID)
         }
 
         // All writes succeeded and none asked for a response value: 204 No Content.
@@ -1146,8 +1183,8 @@ public actor HAPServer {
 
     private func handlePrepare(request: HAPHTTPRequest, context: HAPRequestContext) -> RouteResult {
         guard let body = try? JSONDecoder().decode(PrepareBody.self, from: request.body),
-              let ttl = Self.integralValue(body.ttl),
-              let pid = Self.integralValue(body.pid),
+              let ttl = Self.integralInt64(body.ttl),
+              let pid = Self.integralUInt64(body.pid),
               ttl > 0, ttl <= 2_147_483_647 else {
             return RouteResult(response: .hapStatus(.invalidValueInRequest, httpStatus: 400))
         }
@@ -1156,20 +1193,21 @@ public actor HAPServer {
         return RouteResult(response: .hapJSON(Data("{\"status\":0}".utf8), status: 200))
     }
 
-    private func consumeTimedWrite(connectionID: UUID, pid: HAPJSONValue?) -> Bool {
+    /// Checks the prepared timed-write token for a request without consuming it, so several
+    /// timed-write characteristics in one request can share the same prepared pid.
+    private func timedWriteMatches(connectionID: UUID, pid: HAPJSONValue?) -> Bool {
         guard let state = timedWrites[connectionID] else { return false }
         if state.expiresAt <= DispatchTime.now().uptimeNanoseconds {
             timedWrites.removeValue(forKey: connectionID)
             return false
         }
-        guard let pidValue = Self.integralValue(pid), pidValue == state.pid else {
+        guard let pidValue = Self.integralUInt64(pid), pidValue == state.pid else {
             return false
         }
-        timedWrites.removeValue(forKey: connectionID)
         return true
     }
 
-    private static func integralValue(_ json: HAPJSONValue?) -> Int64? {
+    private static func integralInt64(_ json: HAPJSONValue?) -> Int64? {
         guard let json else { return nil }
         if let value = json.intValue { return value }
         if case .double(let value) = json, value.isFinite, value.rounded() == value,
@@ -1177,6 +1215,20 @@ public actor HAPServer {
             return Int64(value)
         }
         return nil
+    }
+
+    private static func integralUInt64(_ json: HAPJSONValue?) -> UInt64? {
+        guard let json else { return nil }
+        switch json {
+        case .int(let value) where value >= 0:
+            return UInt64(value)
+        case .uint(let value):
+            return value
+        case .double(let value) where value.isFinite && value >= 0 && value.rounded() == value && value <= Double(UInt64.max):
+            return UInt64(value)
+        default:
+            return nil
+        }
     }
 }
 
@@ -1188,7 +1240,7 @@ struct CharacteristicReference: Hashable, Sendable {
 }
 
 private struct TimedWrite: Sendable {
-    let pid: Int64
+    let pid: UInt64
     let expiresAt: UInt64
 }
 

@@ -241,6 +241,9 @@ public enum HAPCharacteristicFormat: String, Codable, Sendable, CaseIterable {
             switch json {
             case .int(let value) where value >= 0: return UInt64(value)
             case .uint(let value): return value
+            // Apple controllers send JSON booleans for 0/1-valued uint8 characteristics
+            // (for example EventSnapshotsActive / PeriodicSnapshotsActive).
+            case .bool(let flag): return flag ? 1 : 0
             default: return nil
             }
         }

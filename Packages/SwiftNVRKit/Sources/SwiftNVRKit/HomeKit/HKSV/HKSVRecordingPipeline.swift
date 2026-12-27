@@ -289,6 +289,10 @@ public actor HKSVRecordingPipeline {
     private var audioEncoder: HAPAudioEncoder?
     private var muxer: FragmentedMP4Muxer?
     private var lastVideoPTS: CMTime?
+    /// One encoded video frame held back until the next frame's timestamp arrives so each sample
+    /// carries the source's real frame duration instead of the nominal configured frame rate.
+    private var pendingVideoFrame: EncodedH264Frame?
+    private var lastVideoFrameInterval: CMTime?
     private var lastAudioPTS: CMTime?
     private var fragmentStartPTS: CMTime?
     private var fragmentHasVideo = false
@@ -504,7 +508,8 @@ public actor HKSVRecordingPipeline {
             recordError("invalid video presentation timestamp")
             return
         }
-        if let last = lastVideoPTS, CMTimeCompare(timestamp, last) <= 0 {
+        let lastSeenPTS = pendingVideoFrame?.presentationTimestamp ?? lastVideoPTS
+        if let last = lastSeenPTS, CMTimeCompare(timestamp, last) <= 0 {
             if CMTimeCompare(timestamp, last) < 0 {
                 restartLocked(reason: "camera stream timing restarted")
             } else {
@@ -552,6 +557,33 @@ public actor HKSVRecordingPipeline {
         if frame.isSyncSample {
             lastKeyFramePTS = frame.presentationTimestamp
         }
+        // Append the previously held sample now that its real duration is known. The hub uses
+        // the sample timestamps to assemble recordings, so they must follow the camera's actual
+        // frame cadence even when it differs from the configured recording frame rate.
+        if let pending = pendingVideoFrame {
+            let delta = CMTimeSubtract(frame.presentationTimestamp, pending.presentationTimestamp)
+            let duration: CMTime
+            if delta.isValid, delta.isNumeric, CMTimeCompare(delta, .zero) > 0 {
+                lastVideoFrameInterval = delta
+                duration = delta
+            } else {
+                duration = lastVideoFrameInterval ?? configuration.h264Configuration.frameDuration
+            }
+            appendVideoSampleLocked(pending, duration: duration)
+        }
+
+        // Flush the current fragment before starting a new keyframe-aligned one.
+        if frame.isSyncSample, fragmentHasVideo, let start = fragmentStartPTS {
+            let elapsed = CMTimeGetSeconds(CMTimeSubtract(frame.presentationTimestamp, start))
+            if elapsed.isFinite, elapsed >= configuration.fragmentDuration - 0.05 {
+                flushFragmentLocked()
+            }
+        }
+        pendingVideoFrame = frame
+    }
+
+    private func appendVideoSampleLocked(_ frame: EncodedH264Frame, duration: CMTime) {
+        guard state == .running else { return }
         if muxer == nil {
             guard frame.isSyncSample, let parameterSets = frame.parameterSets else { return }
             do {
@@ -571,17 +603,10 @@ public actor HKSVRecordingPipeline {
             }
         }
         guard let muxer else { return }
-
-        if frame.isSyncSample, fragmentHasVideo, let start = fragmentStartPTS {
-            let elapsed = CMTimeGetSeconds(CMTimeSubtract(frame.presentationTimestamp, start))
-            if elapsed.isFinite, elapsed >= configuration.fragmentDuration - 0.05 {
-                flushFragmentLocked()
-            }
-        }
         let sample = MP4Sample(
             data: frame.data,
             presentationTimeStamp: frame.presentationTimestamp,
-            duration: frame.duration,
+            duration: duration,
             isSyncSample: frame.isSyncSample
         )
         do {
@@ -716,6 +741,13 @@ public actor HKSVRecordingPipeline {
                 appendVideoFrameLocked(frame)
             }
         }
+        if let pending = pendingVideoFrame {
+            pendingVideoFrame = nil
+            appendVideoSampleLocked(
+                pending,
+                duration: lastVideoFrameInterval ?? configuration.h264Configuration.frameDuration
+            )
+        }
         if configuration.audioEnabled, let audioEncoder, let frames = try? audioEncoder.flush() {
             for frame in frames {
                 appendAudioFrameLocked(frame, origin: streamOrigin ?? .zero)
@@ -748,6 +780,8 @@ public actor HKSVRecordingPipeline {
         segments.removeAll()
         streamOrigin = nil
         lastVideoPTS = nil
+        pendingVideoFrame = nil
+        lastVideoFrameInterval = nil
         lastAudioPTS = nil
         fragmentStartPTS = nil
         fragmentHasVideo = false

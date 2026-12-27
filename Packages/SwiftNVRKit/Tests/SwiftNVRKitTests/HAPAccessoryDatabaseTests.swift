@@ -62,6 +62,8 @@ struct HAPAccessoryDatabaseTests {
         #expect(decode(2, .bool) == .failure(.invalidValueInRequest))
         #expect(decode("true", .bool) == .failure(.invalidValueInRequest))
 
+        #expect(decode(true, .uint8) == .success(.uint(1)))
+        #expect(decode(false, .uint8) == .success(.uint(0)))
         #expect(decode(255, .uint8) == .success(.uint(255)))
         #expect(decode(256, .uint8) == .failure(.invalidValueInRequest))
         #expect(decode(-1, .uint8) == .failure(.invalidValueInRequest))
@@ -258,11 +260,17 @@ struct HAPCameraProfileTests {
         #expect(characteristic(camera, serviceType: "112", characteristicType: "119")?.format == .uint8)
         #expect(characteristic(camera, serviceType: "112", characteristicType: "119")?.value == .int(100))
 
-        // CameraOperatingMode.
+        // CameraOperatingMode. Only CameraOperatingModeIndicator and ManuallyDisabled are timed
+        // writes; EventSnapshotsActive, HomeKitCameraActive and PeriodicSnapshotsActive are plain
+        // read/write/notify uint8 characteristics.
         #expect(characteristicTypes(camera, serviceType: "21A") == ["223", "21B", "225", "21D", "227"])
-        #expect(characteristic(camera, serviceType: "21A", characteristicType: "21B")?.perms == [.pairedRead, .pairedWrite, .notify, .timedWrite])
-        #expect(characteristic(camera, serviceType: "21A", characteristicType: "21D")?.format == .bool)
-        #expect(characteristic(camera, serviceType: "21A", characteristicType: "227")?.perms == [.pairedRead, .notify])
+        for characteristicType in ["223", "21B", "225"] {
+            #expect(characteristic(camera, serviceType: "21A", characteristicType: characteristicType)?.perms == [.pairedRead, .pairedWrite, .notify])
+            #expect(characteristic(camera, serviceType: "21A", characteristicType: characteristicType)?.format == .uint8)
+        }
+        #expect(characteristic(camera, serviceType: "21A", characteristicType: "21D")?.format == .uint8)
+        #expect(characteristic(camera, serviceType: "21A", characteristicType: "21D")?.perms == [.pairedRead, .pairedWrite, .notify, .timedWrite])
+        #expect(characteristic(camera, serviceType: "21A", characteristicType: "227")?.perms == [.pairedRead, .pairedWrite, .notify, .timedWrite])
 
         // MotionSensor.
         #expect(characteristicTypes(camera, serviceType: "85") == ["22", "75"])
