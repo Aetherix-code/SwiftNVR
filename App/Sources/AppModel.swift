@@ -108,6 +108,15 @@ private struct RecordingMetadata {
     let modifiedAt: Date
 }
 
+/// Raw file-system metadata for one recorded MP4, gathered off the main actor.
+private struct RecordingFileInfo: Sendable {
+    let url: URL
+    let cameraID: String
+    let sizeBytes: Int64
+    let creationDate: Date
+    let modificationDate: Date
+}
+
 private struct ONVIFMonitorHandle {
     let monitor: ONVIFMotionMonitor
     let task: Task<Void, Never>
@@ -190,6 +199,10 @@ final class AppModel {
     @ObservationIgnored private var snapshotCache: [String: CGImage] = [:]
     @ObservationIgnored private var snapshotCacheOrder: [String] = []
     @ObservationIgnored private var recordingsTask: Task<Void, Never>?
+    @ObservationIgnored private var recordingsScanTask: Task<Void, Never>?
+    @ObservationIgnored private var storageLimitTask: Task<Void, Never>?
+    @ObservationIgnored private var scannedRecordingFiles: [RecordingFileInfo] = []
+    @ObservationIgnored private var hasLoadedRecordingsOnce = false
     @ObservationIgnored private var streamingSince: [String: Date] = [:]
     @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
     @ObservationIgnored private var reconnectAttempts: [String: Int] = [:]
@@ -272,9 +285,6 @@ final class AppModel {
         }
 
         refreshRecordings()
-        enforceRetention()
-        enforceStorageLimit()
-        repairMissingSnapshots()
         startLivePipelines()
         startRecordingsLoop()
         if homeKitBridge.enabled {
@@ -286,6 +296,8 @@ final class AppModel {
     /// so the last clip is written cleanly instead of being left unfinalized.
     func shutdown() {
         recordingsTask?.cancel()
+        recordingsScanTask?.cancel()
+        storageLimitTask?.cancel()
         snapshotRepairTask?.cancel()
         for player in audioPlayers.values { player.reset() }
         audioPlayers.removeAll()
@@ -1945,77 +1957,119 @@ final class AppModel {
             .sorted { $0.startedAt < $1.startedAt }
     }
 
-    /// Rescans the recordings directory.
+    /// Rescans the recordings directory off the main actor and applies the result back on it.
+    /// Coalesces concurrent requests; UI callers can keep calling this on a timer without
+    /// blocking rendering or live previews.
     func refreshRecordings() {
+        guard recordingsScanTask == nil else { return }
         let base = AppPaths.recordingsDirectory()
+        recordingsScanTask = Task { [weak self] in
+            let files = await Task.detached(priority: .utility) {
+                Self.scanRecordingFiles(base: base)
+            }.value
+            guard let self else { return }
+            self.recordingsScanTask = nil
+            self.applyScannedRecordings(files)
+        }
+    }
+
+    /// Refreshes recordings and waits for the directory scan to finish (used before building
+    /// an export range so recently written files are included).
+    func refreshRecordingsAndWait() async {
+        refreshRecordings()
+        await recordingsScanTask?.value
+    }
+
+    nonisolated private static func scanRecordingFiles(base: URL) -> [RecordingFileInfo] {
         let fileManager = FileManager.default
-        var found: [CameraRecording] = []
-        var metadataCandidates: [(url: URL, size: Int64, modifiedAt: Date)] = []
-
-        if let cameraDirectories = try? fileManager.contentsOfDirectory(
+        var result: [RecordingFileInfo] = []
+        guard let cameraDirectories = try? fileManager.contentsOfDirectory(
             at: base, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
-        ) {
-            for cameraDirectory in cameraDirectories {
-                guard (try? cameraDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
-                let cameraID = cameraDirectory.lastPathComponent
-                guard let files = try? fileManager.contentsOfDirectory(
-                    at: cameraDirectory,
-                    includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey],
-                    options: [.skipsHiddenFiles]
-                ) else { continue }
-                for file in files where file.pathExtension.lowercased() == "mp4" {
-                    let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
-                    let creationDate = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
-                    let modificationDate = values?.contentModificationDate ?? creationDate
-                    let size = Int64(values?.fileSize ?? 0)
-                    guard size > 0 else { continue }
-
-                    // Prefer the actual media duration (cached per file size + mtime). The file's
-                    // creation-to-modification span misses event-mode pre-roll (writer starts at
-                    // the trigger, but the MP4 starts with earlier buffered frames).
-                    var duration = max(0, modificationDate.timeIntervalSince(creationDate))
-                    var startedAt = creationDate
-                    if let metadata = recordingMetadata[file.path],
-                       metadata.sizeBytes == size,
-                       abs(metadata.modifiedAt.timeIntervalSince(modificationDate)) < 0.5,
-                       metadata.duration > 0.05 {
-                        duration = metadata.duration
-                        startedAt = modificationDate.addingTimeInterval(-duration)
-                    } else {
-                        metadataCandidates.append((file, size, modificationDate))
-                    }
-
-                    found.append(CameraRecording(
-                        id: file.path,
-                        url: file,
-                        cameraID: cameraID,
-                        startedAt: startedAt,
-                        sizeBytes: size,
-                        duration: duration
-                    ))
-                }
+        ) else { return result }
+        for cameraDirectory in cameraDirectories {
+            guard (try? cameraDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            let cameraID = cameraDirectory.lastPathComponent
+            guard let files = try? fileManager.contentsOfDirectory(
+                at: cameraDirectory,
+                includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for file in files where file.pathExtension.lowercased() == "mp4" {
+                let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
+                let creationDate = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
+                let modificationDate = values?.contentModificationDate ?? creationDate
+                let size = Int64(values?.fileSize ?? 0)
+                guard size > 0 else { continue }
+                result.append(RecordingFileInfo(
+                    url: file,
+                    cameraID: cameraID,
+                    sizeBytes: size,
+                    creationDate: creationDate,
+                    modificationDate: modificationDate
+                ))
             }
         }
+        return result
+    }
 
-        // Drop cache entries for files that no longer exist.
+    private func applyScannedRecordings(_ files: [RecordingFileInfo]) {
+        scannedRecordingFiles = files
+        rebuildRecordingsFromScannedFiles()
+        if !hasLoadedRecordingsOnce {
+            hasLoadedRecordingsOnce = true
+            repairMissingSnapshots()
+            enforceRetention()
+            enforceStorageLimit()
+        }
+    }
+
+    private func rebuildRecordingsFromScannedFiles() {
+        var found: [CameraRecording] = []
+        found.reserveCapacity(scannedRecordingFiles.count)
+        var metadataCandidates: [RecordingFileInfo] = []
+
+        for file in scannedRecordingFiles {
+            var duration = max(0, file.modificationDate.timeIntervalSince(file.creationDate))
+            var startedAt = file.creationDate
+            if let metadata = recordingMetadata[file.url.path],
+               metadata.sizeBytes == file.sizeBytes,
+               abs(metadata.modifiedAt.timeIntervalSince(file.modificationDate)) < 0.5,
+               metadata.duration > 0.05 {
+                duration = metadata.duration
+                startedAt = file.modificationDate.addingTimeInterval(-duration)
+            } else {
+                metadataCandidates.append(file)
+            }
+            found.append(CameraRecording(
+                id: file.url.path,
+                url: file.url,
+                cameraID: file.cameraID,
+                startedAt: startedAt,
+                sizeBytes: file.sizeBytes,
+                duration: duration
+            ))
+        }
+
         if !recordingMetadata.isEmpty {
             let existing = Set(found.map(\.id))
             recordingMetadata = recordingMetadata.filter { existing.contains($0.key) }
         }
-
         found.sort { $0.startedAt > $1.startedAt }
         if found != recordings {
             recordings = found
         }
+        scheduleMetadataLoads(from: metadataCandidates)
+    }
 
-        // Resolve exact MP4 durations off the main thread (at most 4 concurrent loads).
-        for candidate in metadataCandidates {
+    private func scheduleMetadataLoads(from candidates: [RecordingFileInfo]) {
+        for candidate in candidates {
             let path = candidate.url.path
             guard recordingMetadataInFlight.count < 4, !recordingMetadataInFlight.contains(path) else { continue }
             recordingMetadataInFlight.insert(path)
             let url = candidate.url
-            let size = candidate.size
-            let modifiedAt = candidate.modifiedAt
+            let size = candidate.sizeBytes
+            let modifiedAt = candidate.modificationDate
+            let cameraID = candidate.cameraID
             Task { [weak self] in
                 let asset = AVURLAsset(url: url)
                 let assetDuration = (try? await asset.load(.duration))?.seconds ?? 0
@@ -2025,8 +2079,21 @@ final class AppModel {
                 let previous = self.recordingMetadata[path]
                 if previous == nil || previous?.sizeBytes != size || abs((previous?.modifiedAt.timeIntervalSince(modifiedAt)) ?? .greatestFiniteMagnitude) >= 0.5 {
                     self.recordingMetadata[path] = RecordingMetadata(duration: assetDuration, sizeBytes: size, modifiedAt: modifiedAt)
-                    self.refreshRecordings()
+                    let updated = CameraRecording(
+                        id: path,
+                        url: url,
+                        cameraID: cameraID,
+                        startedAt: modifiedAt.addingTimeInterval(-assetDuration),
+                        sizeBytes: size,
+                        duration: assetDuration
+                    )
+                    if let index = self.recordings.firstIndex(where: { $0.id == path }) {
+                        self.recordings[index] = updated
+                        // Keep the newest-first ordering after the start time moved earlier.
+                        self.recordings.sort { $0.startedAt > $1.startedAt }
+                    }
                 }
+                self.scheduleMetadataLoads(from: self.scannedRecordingFiles)
             }
         }
     }
@@ -2056,14 +2123,25 @@ final class AppModel {
 
     /// Disk guard: when total SwiftNVR storage exceeds `storageLimitGB`, delete the oldest
     /// recordings (skipping clips currently being written) until usage is back under the limit.
+    /// Disk-usage enumeration runs off the main actor.
     func enforceStorageLimit() {
+        guard storageLimitTask == nil else { return }
+        storageLimitTask = Task { [weak self] in
+            let total = await Task.detached(priority: .utility) {
+                AppPaths.storageUsageBytes()
+            }.value
+            guard let self else { return }
+            self.storageLimitTask = nil
+            self.applyStorageLimit(total: total)
+        }
+    }
+
+    private func applyStorageLimit(total initialTotal: Int64) {
         let limitBytes = Int64(max(5, settings.storageLimitGB)) * AppPaths.bytesPerGigabyte
-        guard limitBytes > 0 else { return }
-        refreshRecordings()
-        var total = AppPaths.storageUsageBytes()
-        guard total > limitBytes else { return }
+        guard limitBytes > 0, initialTotal > limitBytes else { return }
 
         let oldestFirst = recordings.sorted { $0.startedAt < $1.startedAt }
+        var total = initialTotal
         var removed = false
         for recording in oldestFirst {
             guard total > limitBytes else { break }
@@ -2084,12 +2162,17 @@ final class AppModel {
     private func startRecordingsLoop() {
         recordingsTask?.cancel()
         recordingsTask = Task { [weak self] in
+            var tick = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
                 guard let self, !Task.isCancelled else { break }
                 self.refreshRecordings()
                 self.enforceRetention()
-                self.enforceStorageLimit()
+                tick += 1
+                // Disk-usage enumeration walks every stored file; run it less often.
+                if tick % 8 == 0 {
+                    self.enforceStorageLimit()
+                }
             }
         }
     }
