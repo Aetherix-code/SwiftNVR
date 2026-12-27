@@ -13,17 +13,21 @@ public struct HAPSessionKeys: Sendable, Equatable {
     public let pairingIdentifier: String
     /// Whether the verified controller currently has admin permissions.
     public let isAdmin: Bool
+    /// Pair Verify X25519 shared secret for this session (used to key HomeKit Data Stream).
+    public let pairVerifySharedSecret: Data?
 
     public init(
         controllerToAccessoryKey: Data,
         accessoryToControllerKey: Data,
         pairingIdentifier: String,
-        isAdmin: Bool
+        isAdmin: Bool,
+        pairVerifySharedSecret: Data? = nil
     ) {
         self.controllerToAccessoryKey = controllerToAccessoryKey
         self.accessoryToControllerKey = accessoryToControllerKey
         self.pairingIdentifier = pairingIdentifier
         self.isAdmin = isAdmin
+        self.pairVerifySharedSecret = pairVerifySharedSecret
     }
 }
 

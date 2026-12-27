@@ -38,6 +38,8 @@ public struct HAPCharacteristicWriteRequest: Sendable, Equatable {
     /// True when the controller asked for a value back (`"r": true`) on a write-response
     /// characteristic. Return the response value in ``HAPCharacteristicWriteResult/success(_:)``.
     public let responseRequested: Bool
+    /// Pair Verify shared secret of the connection carrying this write, when encrypted.
+    public let pairVerifySharedSecret: Data?
 
     public init(
         aid: Int,
@@ -46,7 +48,8 @@ public struct HAPCharacteristicWriteRequest: Sendable, Equatable {
         value: HAPCharacteristicValue?,
         isTimedWrite: Bool,
         remote: Bool,
-        responseRequested: Bool = false
+        responseRequested: Bool = false,
+        pairVerifySharedSecret: Data? = nil
     ) {
         self.aid = aid
         self.iid = iid
@@ -55,6 +58,7 @@ public struct HAPCharacteristicWriteRequest: Sendable, Equatable {
         self.isTimedWrite = isTimedWrite
         self.remote = remote
         self.responseRequested = responseRequested
+        self.pairVerifySharedSecret = pairVerifySharedSecret
     }
 }
 
@@ -88,12 +92,21 @@ public struct HAPRequestContext: Sendable, Equatable {
     public let isAdmin: Bool
     /// True once the connection has completed Pair Verify and switched to encrypted framing.
     public let isEncrypted: Bool
+    /// Pair Verify X25519 shared secret for this connection (for HomeKit Data Stream keying).
+    public let pairVerifySharedSecret: Data?
 
-    public init(connectionID: UUID, pairingIdentifier: String?, isAdmin: Bool, isEncrypted: Bool) {
+    public init(
+        connectionID: UUID,
+        pairingIdentifier: String?,
+        isAdmin: Bool,
+        isEncrypted: Bool,
+        pairVerifySharedSecret: Data? = nil
+    ) {
         self.connectionID = connectionID
         self.pairingIdentifier = pairingIdentifier
         self.isAdmin = isAdmin
         self.isEncrypted = isEncrypted
+        self.pairVerifySharedSecret = pairVerifySharedSecret
     }
 }
 
@@ -1029,7 +1042,8 @@ public actor HAPServer {
                                 value: value,
                                 isTimedWrite: isTimedWrite,
                                 remote: remote,
-                                responseRequested: responseRequested
+                                responseRequested: responseRequested,
+                                pairVerifySharedSecret: context.pairVerifySharedSecret
                             )
                         )
                         valueStatus = result.status
@@ -1192,7 +1206,7 @@ actor HAPConnection {
 
     private enum SecurityState {
         case plaintext
-        case secured(HAPSessionCipher, pairingIdentifier: String, isAdmin: Bool)
+        case secured(HAPSessionCipher, pairingIdentifier: String, isAdmin: Bool, sharedSecret: Data?)
     }
 
     init(id: UUID, connection: NWConnection, server: HAPServer, networkQueue: DispatchQueue) {
@@ -1206,8 +1220,14 @@ actor HAPConnection {
         switch security {
         case .plaintext:
             return HAPRequestContext(connectionID: id, pairingIdentifier: nil, isAdmin: false, isEncrypted: false)
-        case .secured(_, let pairingIdentifier, let isAdmin):
-            return HAPRequestContext(connectionID: id, pairingIdentifier: pairingIdentifier, isAdmin: isAdmin, isEncrypted: true)
+        case .secured(_, let pairingIdentifier, let isAdmin, let sharedSecret):
+            return HAPRequestContext(
+                connectionID: id,
+                pairingIdentifier: pairingIdentifier,
+                isAdmin: isAdmin,
+                isEncrypted: true,
+                pairVerifySharedSecret: sharedSecret
+            )
         }
     }
 
@@ -1261,9 +1281,9 @@ actor HAPConnection {
         switch security {
         case .plaintext:
             wire = data
-        case .secured(var cipher, let pairingIdentifier, let isAdmin):
+        case .secured(var cipher, let pairingIdentifier, let isAdmin, let sharedSecret):
             wire = try cipher.encryptMessage(data)
-            security = .secured(cipher, pairingIdentifier: pairingIdentifier, isAdmin: isAdmin)
+            security = .secured(cipher, pairingIdentifier: pairingIdentifier, isAdmin: isAdmin, sharedSecret: sharedSecret)
         }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: wire, completion: .contentProcessed { error in
@@ -1279,7 +1299,7 @@ actor HAPConnection {
     private func handleIncoming(_ data: Data) async {
         guard !isClosed else { return }
 
-        if case .secured(var cipher, let pairingIdentifier, let isAdmin) = security {
+        if case .secured(var cipher, let pairingIdentifier, let isAdmin, let sharedSecret) = security {
             cipher.appendInbound(data)
             let plaintext: Data
             do {
@@ -1290,7 +1310,7 @@ actor HAPConnection {
                 await closeNow()
                 return
             }
-            security = .secured(cipher, pairingIdentifier: pairingIdentifier, isAdmin: isAdmin)
+            security = .secured(cipher, pairingIdentifier: pairingIdentifier, isAdmin: isAdmin, sharedSecret: sharedSecret)
             parser.append(plaintext)
         } else {
             parser.append(data)
@@ -1326,7 +1346,12 @@ actor HAPConnection {
                         cipher.appendInbound(leftover)
                         let plaintext = try cipher.decryptAvailableFrames()
                         parser.append(plaintext)
-                        security = .secured(cipher, pairingIdentifier: keys.pairingIdentifier, isAdmin: keys.isAdmin)
+                        security = .secured(
+                            cipher,
+                            pairingIdentifier: keys.pairingIdentifier,
+                            isAdmin: keys.isAdmin,
+                            sharedSecret: keys.pairVerifySharedSecret
+                        )
                     } catch {
                         await closeNow()
                         return

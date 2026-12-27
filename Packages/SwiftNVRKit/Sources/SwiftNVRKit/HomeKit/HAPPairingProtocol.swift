@@ -496,7 +496,8 @@ public actor HAPPairingService {
             controllerToAccessoryKey: controllerToAccessory,
             accessoryToControllerKey: accessoryToController,
             pairingIdentifier: pairing.identifier,
-            isAdmin: pairing.isAdmin
+            isAdmin: pairing.isAdmin,
+            pairVerifySharedSecret: progress.sharedSecret
         )
         pairVerifyProgress.removeValue(forKey: sessionID)
         return HAPPairVerifyOutcome(response: TLV8.pairingState(4), sessionKeys: keys)

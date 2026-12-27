@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CryptoKit
 import ServiceManagement
 import Foundation
 import Observation
@@ -210,6 +211,7 @@ final class AppModel {
     @ObservationIgnored private var homeKitMotionIIDs: [String: (aid: Int, iid: Int)] = [:]
     @ObservationIgnored private var homeKitMotionState: [String: Bool] = [:]
     @ObservationIgnored private let homeKitMediaRouter = HomeKitMediaRouter()
+    @ObservationIgnored private var homeKitDataStreamServer: HAPDataStreamServer?
 
     init() {
         var loaded: AppDatabase
@@ -310,6 +312,10 @@ final class AppModel {
         homeKitMonitorTask?.cancel()
         homeKitAddresses = []
         homeKitDelegate?.shutdown()
+        if let hds = homeKitDataStreamServer {
+            homeKitDataStreamServer = nil
+            Task { await hds.stop() }
+        }
         if let server = homeKitServer {
             homeKitServer = nil
             homeKitDelegate = nil
@@ -531,6 +537,10 @@ final class AppModel {
     private func configureHomeKitBridge(generation: Int) async {
         guard generation == homeKitGeneration, !Task.isCancelled else { return }
         homeKitDelegate?.shutdown()
+        if let hds = homeKitDataStreamServer {
+            homeKitDataStreamServer = nil
+            await hds.stop()
+        }
         if let server = homeKitServer {
             await server.stop()
             homeKitServer = nil
@@ -556,10 +566,17 @@ final class AppModel {
             let accessoryDatabase = makeHomeKitAccessoryDatabase(identity: identity)
             let cameraIDs = Self.cameraIDByAID(in: accessoryDatabase)
             let mediaRouter = homeKitMediaRouter
+            let hdsServer = HAPDataStreamServer()
+            await hdsServer.setRequestHandler(protocolName: HDSProtocolName.dataSend, topic: HDSTopic.open) { connection, message in
+                guard let id = message.id else { return }
+                try? await connection.send(HDSDataSend.openProtocolErrorResponse(requestID: id, reason: .notAllowed))
+            }
+            homeKitDataStreamServer = hdsServer
             let delegate = HomeKitBridgeDelegate(
                 database: accessoryDatabase,
                 cameraIDByAID: cameraIDs,
                 mediaRouter: mediaRouter,
+                dataStreamServer: hdsServer,
                 snapshotProvider: { [weak self] cameraID, width, height in
                     guard let self else { return nil }
                     return self.homeKitSnapshotJPEG(cameraID: cameraID, width: width, height: height)
@@ -656,12 +673,43 @@ final class AppModel {
                 exposeMotionSensor: true
             )
         }
-        return HAPCameraAccessoryBuilder.bridgeDatabase(
+        var database = HAPCameraAccessoryBuilder.bridgeDatabase(
             identity: identity,
             cameras: specs,
             supportsHKSV: false,
             firmwareRevision: version
         )
+        // Upgrade cameras explicitly set to HKSV v2 with the HAP 17.99 services while keeping
+        // their legacy CameraRTPStreamManagement service for live RTP view.
+        for spec in specs where spec.mode == .hksv2 {
+            guard let index = database.accessories.firstIndex(where: { accessory in
+                accessory.services
+                    .flatMap(\.characteristics)
+                    .first { $0.type == HAPCharacteristicType.serialNumber }?
+                    .value?
+                    .stringValue == spec.id
+            }) else { continue }
+            let configuration = HKSV2CameraConfiguration(
+                sensorUUID: Self.stableSensorUUID(spec.id),
+                motionSensorName: spec.name
+            )
+            database.accessories[index] = HKSV2CameraAccessoryBuilder.appendHKSV2Services(
+                to: database.accessories[index],
+                configuration: configuration
+            )
+        }
+        return database
+    }
+
+    private static func stableSensorUUID(_ seed: String) -> UUID {
+        let digest = SHA256.hash(data: Data(seed.utf8))
+        var bytes = Array(digest.prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x40
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
     }
 
     private static func motionCharacteristicIndex(in database: HAPAccessoryDatabase) -> [String: (aid: Int, iid: Int)] {
