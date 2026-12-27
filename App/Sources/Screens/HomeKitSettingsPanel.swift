@@ -254,7 +254,7 @@ struct HomeKitSettingsPanel: View {
                     subtitle: "Choose how each camera is exposed to Apple Home — legacy RTP (H.264) or HKSV v2 (HomeKit Secure Video)"
                 )
 
-                Text("Pairing and accessory publication are active. Live video and HomeKit Secure Video media transport are still being wired, so live view/recording requests currently return unavailable.")
+                Text("Pairing, accessory publication, legacy RTP live view and snapshots are active. HomeKit Secure Video recording transport is still being wired.")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text3)
                     .lineSpacing(1)

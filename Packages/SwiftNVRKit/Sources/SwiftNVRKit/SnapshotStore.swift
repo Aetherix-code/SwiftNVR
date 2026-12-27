@@ -38,4 +38,38 @@ public enum SnapshotStore {
     public static func delete(path: String) {
         try? FileManager.default.removeItem(atPath: path)
     }
+
+    /// Encodes a CGImage as JPEG, optionally downscaling so its largest side is at most
+    /// `maxPixelSize` (used for HomeKit camera snapshot responses and thumbnails).
+    public static func jpegData(from image: CGImage, maxPixelSize: Int? = nil, quality: Double = 0.82) -> Data? {
+        var output = image
+        if let maxPixelSize, maxPixelSize > 0 {
+            let longest = max(image.width, image.height)
+            if longest > maxPixelSize {
+                let scale = Double(maxPixelSize) / Double(longest)
+                let width = max(1, Int((Double(image.width) * scale).rounded()))
+                let height = max(1, Int((Double(image.height) * scale).rounded()))
+                if let context = CGContext(
+                    data: nil,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    context.interpolationQuality = .high
+                    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                    output = context.makeImage() ?? image
+                }
+            }
+        }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, output, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
 }

@@ -209,6 +209,7 @@ final class AppModel {
     @ObservationIgnored private var homeKitGeneration = 0
     @ObservationIgnored private var homeKitMotionIIDs: [String: (aid: Int, iid: Int)] = [:]
     @ObservationIgnored private var homeKitMotionState: [String: Bool] = [:]
+    @ObservationIgnored private let homeKitMediaRouter = HomeKitMediaRouter()
 
     init() {
         var loaded: AppDatabase
@@ -308,6 +309,7 @@ final class AppModel {
         homeKitTask?.cancel()
         homeKitMonitorTask?.cancel()
         homeKitAddresses = []
+        homeKitDelegate?.shutdown()
         if let server = homeKitServer {
             homeKitServer = nil
             homeKitDelegate = nil
@@ -528,6 +530,7 @@ final class AppModel {
 
     private func configureHomeKitBridge(generation: Int) async {
         guard generation == homeKitGeneration, !Task.isCancelled else { return }
+        homeKitDelegate?.shutdown()
         if let server = homeKitServer {
             await server.stop()
             homeKitServer = nil
@@ -535,6 +538,7 @@ final class AppModel {
         homeKitDelegate = nil
         homeKitMotionIIDs = [:]
         homeKitMotionState = [:]
+        homeKitMediaRouter.removeAll()
         guard generation == homeKitGeneration, homeKitBridge.enabled else {
             if generation == homeKitGeneration {
                 homeKitRuntime = .stopped
@@ -550,7 +554,23 @@ final class AppModel {
             if generation != homeKitGeneration || Task.isCancelled { return }
 
             let accessoryDatabase = makeHomeKitAccessoryDatabase(identity: identity)
-            let delegate = HomeKitBridgeDelegate(database: accessoryDatabase)
+            let cameraIDs = Self.cameraIDByAID(in: accessoryDatabase)
+            let mediaRouter = homeKitMediaRouter
+            let delegate = HomeKitBridgeDelegate(
+                database: accessoryDatabase,
+                cameraIDByAID: cameraIDs,
+                mediaRouter: mediaRouter,
+                snapshotProvider: { [weak self] cameraID, width, height in
+                    guard let self else { return nil }
+                    return self.homeKitSnapshotJPEG(cameraID: cameraID, width: width, height: height)
+                },
+                notifyCallback: { [weak self] aid, iid, value in
+                    guard let self, let server = self.homeKitServer else { return }
+                    Task {
+                        await server.notify(aid: aid, iid: iid, value: value)
+                    }
+                }
+            )
             let port = UInt16(clamping: homeKitBridge.port)
             let configuration = HAPServerConfiguration(name: homeKitBridge.name, port: port, maxPairings: 16)
             var server = HAPServer(store: store, configuration: configuration, delegate: delegate)
@@ -660,6 +680,30 @@ final class AppModel {
             result[cameraID] = (accessory.aid, motion.iid)
         }
         return result
+    }
+
+    private static func cameraIDByAID(in database: HAPAccessoryDatabase) -> [Int: String] {
+        var result: [Int: String] = [:]
+        for accessory in database.accessories where accessory.aid != 1 {
+            let serial = accessory.services
+                .flatMap(\.characteristics)
+                .first { $0.type == HAPCharacteristicType.serialNumber }?
+                .value?
+                .stringValue
+            if let cameraID = serial, !cameraID.isEmpty {
+                result[accessory.aid] = cameraID
+            }
+        }
+        return result
+    }
+
+    private func homeKitSnapshotJPEG(cameraID: String, width: Int, height: Int) -> Data? {
+        guard camera(withID: cameraID) != nil else { return nil }
+        let image = liveFrames[cameraID]?.image ?? sidebarFrames[cameraID]?.image
+        guard let image else { return nil }
+        let requested = max(width, height)
+        let maxPixelSize = min(max(requested, 320), 1920)
+        return SnapshotStore.jpegData(from: image, maxPixelSize: maxPixelSize, quality: 0.8)
     }
 
     private func notifyHomeKitMotion(cameraID: String, active: Bool) {
@@ -1044,6 +1088,14 @@ final class AppModel {
             generatePreview: true,
             includeAudio: true
         )
+        let mediaRouter = homeKitMediaRouter
+        let streamCameraID = camera.id
+        pipeline.setVideoTap { frame in
+            mediaRouter.handleVideo(cameraID: streamCameraID, frame: frame)
+        }
+        pipeline.setAudioTap { tap in
+            mediaRouter.handleAudio(cameraID: streamCameraID, tap: tap)
+        }
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
                 guard !Task.isCancelled, let self else { break }
@@ -1207,6 +1259,7 @@ final class AppModel {
     }
 
     func stopPipeline(for cameraID: String) {
+        homeKitDelegate?.stopStreams(forPipelineCameraID: cameraID)
         pipelines.removeValue(forKey: cameraID)?.task.cancel()
         stopDetectionPipeline(for: cameraID, finalize: false)
         stopONVIFMonitor(for: cameraID)

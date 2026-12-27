@@ -120,8 +120,8 @@ cd Packages/SwiftNVRKit && swift test
   detection activity. Each camera has a **HomeKit** mode in its editor and in Settings →
   HomeKit: **Off**, **Automatic**, **Legacy RTP** or **HKSV v2**. Multiple camera modes can
   coexist in one bridge. Pairing and accessory publication are implemented; native
-  RTP/SRTP/WebRTC/HDS/CMAF media transport for live view and HKSV recording is the next phase
-  (media setup writes currently return unavailable).
+  legacy RTP live view (H.264 + Opus over SRTP) and camera snapshot `/resource` requests are
+  wired; HKSV recording/WebRTC/HDS/CMAF media transport is the next phase.
 - **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
   reconnects automatically after a drop. Detection runs in its own task so slow object classes
@@ -141,7 +141,7 @@ cd Packages/SwiftNVRKit && swift test
 ## Not implemented yet
 
 - H.265 streams (H.264 only)
-- HomeKit live video and HKSV v2 media transport (pairing, camera accessory publication, per-camera modes and motion notifications are implemented)
+- HomeKit HKSV v2 recording/WebRTC media transport (pairing, accessory publication, legacy RTP live view, snapshots, per-camera modes and motion notifications are implemented)
 - Notifications and remote/pairing clients
 
 ## Building & distribution

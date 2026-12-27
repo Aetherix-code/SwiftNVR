@@ -12,6 +12,7 @@
 		0B105EFE5F622C8B4507B2BA /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */; };
 		200760EDA8134768A351512F /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E82C2E7B8D28ADD979EF7309 /* FeedView.swift */; };
 		4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 194F227E25508FB258D89120 /* InboxScreen.swift */; };
+		4A4A1D5E2EA4064B5E4EA44F /* HomeKitMediaStreaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1FD0D2B2A193120D8312162 /* HomeKitMediaStreaming.swift */; };
 		4E2F3547A41BB6B176072E5E /* OnboardingScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */; };
 		582590ACB630C842DB7A6C5C /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = D987CC75D33061264A1C6FB2 /* DesignSystem.swift */; };
 		58A8BFB0756FC8F8059F2D63 /* CameraEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4EE23748B89B4623420D07F /* CameraEditorView.swift */; };
@@ -67,6 +68,7 @@
 		E82C2E7B8D28ADD979EF7309 /* FeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
 		EAF67FB7441C3050D6A60198 /* SwiftNVR.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SwiftNVR.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		F0BCA6D9B2DB6AC63CE01800 /* ResourceSampler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResourceSampler.swift; sourceTree = "<group>"; };
+		F1FD0D2B2A193120D8312162 /* HomeKitMediaStreaming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeKitMediaStreaming.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -110,6 +112,7 @@
 				E82C2E7B8D28ADD979EF7309 /* FeedView.swift */,
 				5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */,
 				D05DD17D6F3FB69D925CB371 /* HomeKitBridgeDelegate.swift */,
+				F1FD0D2B2A193120D8312162 /* HomeKitMediaStreaming.swift */,
 				8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */,
 				43FAEA48339841B8DD8B1B67 /* RecordingExport.swift */,
 				8C290B00C1F6E7551F7EE6A4 /* RecordingWindowBuilder.swift */,
@@ -252,6 +255,7 @@
 				67C16058D9AB962AD374FBF9 /* FullScreenCameraView.swift in Sources */,
 				68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */,
 				E2930DE677A5769F3AF50A49 /* HomeKitBridgeDelegate.swift in Sources */,
+				4A4A1D5E2EA4064B5E4EA44F /* HomeKitMediaStreaming.swift in Sources */,
 				89E2F5E313D2FA9905905390 /* HomeKitSettingsPanel.swift in Sources */,
 				4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */,
 				ECAD7BEB5610D51FB8FE9074 /* LiveAudioPlayer.swift in Sources */,
