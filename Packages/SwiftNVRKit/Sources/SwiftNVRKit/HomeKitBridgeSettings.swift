@@ -11,6 +11,8 @@ public struct HomeKitBridgeState: Codable, Sendable, Hashable {
     public var setupCode: String
     /// Four-character setup ID printed in the QR payload.
     public var setupID: String
+    /// HAP device ID formatted `AA:BB:CC:DD:EE:FF` (Bonjour `id` and accessory identifier).
+    public var deviceID: String
     /// Base64-encoded raw Ed25519 signing seed (accessory long-term secret key).
     public var privateKeySeed: String
     /// Base64-encoded raw Ed25519 public key.
@@ -23,29 +25,35 @@ public struct HomeKitBridgeState: Codable, Sendable, Hashable {
     public var port: Int
     /// Whether the accessory has been paired and should no longer advertise the setup QR.
     public var isPaired: Bool
+    /// Consecutive failed Pair Setup attempts, persisted for HAP's 100-try lockout.
+    public var failedAuthAttempts: Int
 
     public init(
         enabled: Bool = false,
         name: String = "SwiftNVR",
         setupCode: String,
         setupID: String,
+        deviceID: String = "",
         privateKeySeed: String,
         publicKey: String,
         configNumber: Int = 1,
         stateNumber: Int = 1,
         port: Int = 51826,
-        isPaired: Bool = false
+        isPaired: Bool = false,
+        failedAuthAttempts: Int = 0
     ) {
         self.enabled = enabled
         self.name = name
         self.setupCode = setupCode
         self.setupID = setupID
+        self.deviceID = deviceID
         self.privateKeySeed = privateKeySeed
         self.publicKey = publicKey
         self.configNumber = configNumber
         self.stateNumber = stateNumber
         self.port = port
         self.isPaired = isPaired
+        self.failedAuthAttempts = failedAuthAttempts
     }
 
     /// Setup code formatted as `XXX-XX-XXX` for display in the UI.
@@ -88,12 +96,14 @@ public struct HomeKitBridgeState: Codable, Sendable, Hashable {
             name: name,
             setupCode: Self.makeSetupCode(),
             setupID: Self.makeSetupID(),
+            deviceID: HAPDeviceID.generate(),
             privateKeySeed: key.rawRepresentation.base64EncodedString(),
             publicKey: key.publicKey.rawRepresentation.base64EncodedString(),
             configNumber: 1,
             stateNumber: 1,
             port: port,
-            isPaired: false
+            isPaired: false,
+            failedAuthAttempts: 0
         )
     }
 

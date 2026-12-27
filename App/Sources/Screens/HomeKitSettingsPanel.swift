@@ -209,8 +209,14 @@ struct HomeKitSettingsPanel: View {
             VStack(alignment: .leading, spacing: 0) {
                 CardHeader(
                     title: "Cameras",
-                    subtitle: "Choose how each camera is exposed to Apple Home — legacy RTP (H.264 live view) or HKSV v2 (HomeKit Secure Video)"
+                    subtitle: "Choose how each camera is exposed to Apple Home — legacy RTP (H.264) or HKSV v2 (HomeKit Secure Video)"
                 )
+
+                Text("Pairing and accessory publication are active. Live video and HomeKit Secure Video media transport are still being wired, so live view/recording requests currently return unavailable.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+                    .lineSpacing(1)
+                    .padding(.bottom, 8)
 
                 if model.cameras.isEmpty {
                     Text("No cameras configured yet.")

@@ -111,6 +111,17 @@ cd Packages/SwiftNVRKit && swift test
   (default 50 GB, 5 GB steps) — when total SwiftNVR storage (recordings, snapshots and
   database) exceeds it the oldest recordings are deleted automatically — or delete all
   recordings.
+- **HomeKit bridge** — **Settings → HomeKit** enables a native HomeKit Accessory Protocol
+  bridge implemented with Network.framework and CryptoKit (no third-party HAP stack). It
+  advertises a `_hap._tcp` bridge accessory with QR/setup code pairing (SRP Pair Setup,
+  Pair Verify, encrypted sessions, pairings and failed-attempt lockout), persists identity and
+  paired controllers in SQLite, and publishes bridged camera accessories with Accessory
+  Information, camera streaming/recording service profiles and a Motion sensor driven by
+  detection activity. Each camera has a **HomeKit** mode in its editor and in Settings →
+  HomeKit: **Off**, **Automatic**, **Legacy RTP** or **HKSV v2**. Multiple camera modes can
+  coexist in one bridge. Pairing and accessory publication are implemented; native
+  RTP/SRTP/WebRTC/HDS/CMAF media transport for live view and HKSV recording is the next phase
+  (media setup writes currently return unavailable).
 - **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
   reconnects automatically after a drop. Detection runs in its own task so slow object classes
@@ -130,6 +141,7 @@ cd Packages/SwiftNVRKit && swift test
 ## Not implemented yet
 
 - H.265 streams (H.264 only)
+- HomeKit live video and HKSV v2 media transport (pairing, camera accessory publication, per-camera modes and motion notifications are implemented)
 - Notifications and remote/pairing clients
 
 ## Building & distribution

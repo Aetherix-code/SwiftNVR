@@ -34,12 +34,13 @@ on-device through Apple frameworks, and state lives in a local database edited i
 | Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
 | Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## Data model (SQLite schema v13)
+## Data model (SQLite schema v17)
 
 - `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
   sortOrder, detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
   detectionFPSOverride, rtspURL, detectionURL (optional substream for detection), recordingMode
-  (off | continuous | events), sendToInbox (opt-in, default 0).
+  (off | continuous | events), sendToInbox (opt-in, default 0), useONVIFMotionTrigger,
+  homeKitMode (off | automatic | legacyRTP | hksv2).
 - `event` — id, title, objectClass (person | animal | vehicle | text), confidence, cameraID,
   cameraName, boxes (JSON), startedAt, duration, zone, reviewed, summary, snapshotPath, tags
   (JSON; e.g. ["face"], vehicle type). The legacy `face` object class is migrated to
@@ -59,7 +60,11 @@ Person with a `face` tag and cleans legacy `.face` entries from object-class set
 v9 adds `app_settings.storageLimitGB` for the disk guard; v10 adds `app_settings.appearance`;
 v11 merges legacy overlapping Motion events/exact duplicates; v12 adds
 `recordingSegmentMinutes` (file rotation length passed to `StreamRecorder`, live-updatable);
-v13 adds `motionSensitivity` (maps to MotionDetector pixel threshold / minimum changed cells).
+v13 adds `motionSensitivity` (maps to MotionDetector pixel threshold / minimum changed cells);
+v14 adds `camera.useONVIFMotionTrigger`; v15 adds `camera.homeKitMode`; v16 creates
+`homekit_bridge` (bridge identity, setup code/ID, Ed25519 key material, port, configuration and
+state numbers) and `homekit_pairing` (paired controllers); v17 adds the bridge `deviceID` and
+`failedAttempts` counter for HAP Pair Setup lockout.
 `AppModel.applyAppearance()` sets `NSApplication.shared.appearance` (nil/aqua/darkAqua) and
 RootView mirrors it with `.preferredColorScheme`; `Theme` tokens are dynamic `NSColor`
 providers so surfaces, text and borders adapt automatically in light and dark modes.

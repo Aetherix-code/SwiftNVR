@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -391,6 +391,23 @@ public final class AppDatabase: @unchecked Sendable {
                     try connection.run(
                         "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                         [.text("v16"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
+
+            if !applied.contains("v17") {
+                try connection.transaction {
+                    // HAP device ID and persisted failed Pair Setup attempts for the bridge.
+                    let bridgeColumns = try connection.query("PRAGMA table_info(homekit_bridge)") { $0.string(1) }
+                    if !bridgeColumns.contains("deviceID") {
+                        try connection.execute("ALTER TABLE homekit_bridge ADD COLUMN deviceID TEXT NOT NULL DEFAULT ''")
+                    }
+                    if !bridgeColumns.contains("failedAttempts") {
+                        try connection.execute("ALTER TABLE homekit_bridge ADD COLUMN failedAttempts INTEGER NOT NULL DEFAULT 0")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v17"), .double(Date().timeIntervalSince1970)]
                     )
                 }
             }
@@ -754,7 +771,7 @@ public final class AppDatabase: @unchecked Sendable {
         let existing: HomeKitBridgeState? = try withLock {
             try connection.query("""
                 SELECT enabled, name, setupCode, setupID, privateKeySeed, publicKey,
-                       configNumber, stateNumber, port, isPaired
+                       configNumber, stateNumber, port, isPaired, deviceID, failedAttempts
                 FROM homekit_bridge WHERE id = 1
                 """) { row in
                 HomeKitBridgeState(
@@ -762,12 +779,14 @@ public final class AppDatabase: @unchecked Sendable {
                     name: row.string(1),
                     setupCode: row.string(2),
                     setupID: row.string(3),
+                    deviceID: row.string(10),
                     privateKeySeed: row.string(4),
                     publicKey: row.string(5),
                     configNumber: row.int(6),
                     stateNumber: row.int(7),
                     port: row.int(8),
-                    isPaired: row.bool(9)
+                    isPaired: row.bool(9),
+                    failedAuthAttempts: row.int(11)
                 )
             }.first
         }
@@ -781,13 +800,14 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.run("""
                 INSERT INTO homekit_bridge (id, enabled, name, setupCode, setupID, privateKeySeed, publicKey,
-                                           configNumber, stateNumber, port, isPaired)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                           configNumber, stateNumber, port, isPaired, deviceID, failedAttempts)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     enabled = excluded.enabled, name = excluded.name, setupCode = excluded.setupCode,
                     setupID = excluded.setupID, privateKeySeed = excluded.privateKeySeed,
                     publicKey = excluded.publicKey, configNumber = excluded.configNumber,
-                    stateNumber = excluded.stateNumber, port = excluded.port, isPaired = excluded.isPaired
+                    stateNumber = excluded.stateNumber, port = excluded.port, isPaired = excluded.isPaired,
+                    deviceID = excluded.deviceID, failedAttempts = excluded.failedAttempts
                 """, [
                     .int(bridge.enabled ? 1 : 0),
                     .text(bridge.name),
@@ -799,6 +819,8 @@ public final class AppDatabase: @unchecked Sendable {
                     .int(bridge.stateNumber),
                     .int(bridge.port),
                     .int(bridge.isPaired ? 1 : 0),
+                    .text(bridge.deviceID),
+                    .int(bridge.failedAuthAttempts),
                 ])
         }
     }

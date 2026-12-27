@@ -200,6 +200,13 @@ final class AppModel {
     @ObservationIgnored private var onvifMonitors: [String: ONVIFMonitorHandle] = [:]
     @ObservationIgnored private var onvifMotionActive: [String: Bool] = [:]
     @ObservationIgnored private var onvifStopTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var homeKitServer: HAPServer?
+    @ObservationIgnored private var homeKitDelegate: HomeKitBridgeDelegate?
+    @ObservationIgnored private var homeKitTask: Task<Void, Never>?
+    @ObservationIgnored private var homeKitMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var homeKitGeneration = 0
+    @ObservationIgnored private var homeKitMotionIIDs: [String: (aid: Int, iid: Int)] = [:]
+    @ObservationIgnored private var homeKitMotionState: [String: Bool] = [:]
 
     init() {
         var loaded: AppDatabase
@@ -264,6 +271,9 @@ final class AppModel {
         repairMissingSnapshots()
         startLivePipelines()
         startRecordingsLoop()
+        if homeKitBridge.enabled {
+            applyHomeKitBridge()
+        }
     }
 
     /// Stops all pipelines and finalizes open recordings. Called when the app is about to quit
@@ -293,6 +303,13 @@ final class AppModel {
         onvifStopTasks.removeAll()
         for task in reconnectTasks.values { task.cancel() }
         reconnectTasks.removeAll()
+        homeKitTask?.cancel()
+        homeKitMonitorTask?.cancel()
+        if let server = homeKitServer {
+            homeKitServer = nil
+            homeKitDelegate = nil
+            Task { await server.stop() }
+        }
     }
 
     // MARK: - Loading
@@ -458,7 +475,153 @@ final class AppModel {
 
     /// Starts, stops or refreshes the HomeKit bridge server to match current settings.
     private func applyHomeKitBridge() {
-        // Wired to the HAP server once the bridge core is integrated.
+        homeKitTask?.cancel()
+        homeKitMonitorTask?.cancel()
+        homeKitGeneration += 1
+        let generation = homeKitGeneration
+        homeKitTask = Task { [weak self] in
+            await self?.configureHomeKitBridge(generation: generation)
+        }
+    }
+
+    private func configureHomeKitBridge(generation: Int) async {
+        guard generation == homeKitGeneration, !Task.isCancelled else { return }
+        if let server = homeKitServer {
+            await server.stop()
+            homeKitServer = nil
+        }
+        homeKitDelegate = nil
+        homeKitMotionIIDs = [:]
+        homeKitMotionState = [:]
+        guard generation == homeKitGeneration, homeKitBridge.enabled else {
+            if generation == homeKitGeneration { homeKitRuntime = .stopped }
+            return
+        }
+        homeKitRuntime = .starting
+        do {
+            let store = HAPSQLitePairingStore(database: database)
+            let loaded = try await store.loadIdentity()
+            let identity = loaded ?? homeKitBridge.hapIdentity
+            if generation != homeKitGeneration || Task.isCancelled { return }
+
+            let accessoryDatabase = makeHomeKitAccessoryDatabase(identity: identity)
+            let delegate = HomeKitBridgeDelegate(database: accessoryDatabase)
+            let port = UInt16(clamping: homeKitBridge.port)
+            let configuration = HAPServerConfiguration(name: homeKitBridge.name, port: port, maxPairings: 16)
+            var server = HAPServer(store: store, configuration: configuration, delegate: delegate)
+            do {
+                try await server.start()
+            } catch HAPServerError.listenerFailed {
+                // Port busy: let the system choose a free port; Bonjour still advertises it.
+                server = HAPServer(
+                    store: store,
+                    configuration: HAPServerConfiguration(name: homeKitBridge.name, port: 0, maxPairings: 16),
+                    delegate: delegate
+                )
+                try await server.start()
+            }
+            if generation != homeKitGeneration || Task.isCancelled {
+                await server.stop()
+                return
+            }
+            homeKitServer = server
+            homeKitDelegate = delegate
+            homeKitMotionIIDs = Self.motionCharacteristicIndex(in: accessoryDatabase)
+            reloadHomeKitFromDatabase()
+            let status = await server.currentStatus()
+            if generation == homeKitGeneration {
+                homeKitRuntime = .running(port: Int(status.port ?? 0))
+            }
+            startHomeKitMonitor(server: server, generation: generation)
+        } catch {
+            if generation == homeKitGeneration {
+                homeKitRuntime = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func startHomeKitMonitor(server: HAPServer, generation: Int) {
+        homeKitMonitorTask?.cancel()
+        homeKitMonitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                guard !Task.isCancelled, let self, self.homeKitGeneration == generation else { break }
+                let status = await server.currentStatus()
+                guard self.homeKitGeneration == generation else { break }
+                let runtime: HomeKitBridgeRuntime = status.isRunning
+                    ? .running(port: Int(status.port ?? 0))
+                    : .stopped
+                if self.homeKitRuntime != runtime {
+                    self.homeKitRuntime = runtime
+                }
+                self.reloadHomeKitFromDatabase()
+            }
+        }
+    }
+
+    private func reloadHomeKitFromDatabase() {
+        if let bridge = try? database.homeKitBridge(), bridge != homeKitBridge {
+            homeKitBridge = bridge
+        }
+        if let pairings = try? database.homeKitPairings(), pairings != homeKitPairings {
+            homeKitPairings = pairings
+        }
+    }
+
+    private func makeHomeKitAccessoryDatabase(identity: HAPBridgeIdentity) -> HAPAccessoryDatabase {
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+        let specs: [HAPCameraAccessorySpec] = cameras.compactMap { camera in
+            guard camera.homeKitMode != .off,
+                  let mode = HAPCameraMode(rawValue: camera.homeKitMode.rawValue) else { return nil }
+            let model = camera.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            return HAPCameraAccessorySpec(
+                id: camera.id,
+                name: camera.name,
+                mode: mode,
+                manufacturer: "SwiftNVR",
+                model: model.isEmpty ? "RTSP Camera" : model,
+                firmwareRevision: version,
+                serialNumber: camera.id,
+                streaming: .default,
+                recording: mode == .hksv2 || mode == .automatic ? .defaultHKSVv2 : .hksvH264,
+                exposeMotionSensor: true
+            )
+        }
+        return HAPCameraAccessoryBuilder.bridgeDatabase(
+            identity: identity,
+            cameras: specs,
+            supportsHKSV: false,
+            firmwareRevision: version
+        )
+    }
+
+    private static func motionCharacteristicIndex(in database: HAPAccessoryDatabase) -> [String: (aid: Int, iid: Int)] {
+        var result: [String: (aid: Int, iid: Int)] = [:]
+        for accessory in database.accessories where accessory.aid != 1 {
+            let serial = accessory.services
+                .flatMap(\.characteristics)
+                .first { $0.type == HAPCharacteristicType.serialNumber }?
+                .value?
+                .stringValue
+            guard let cameraID = serial,
+                  let motionService = accessory.services.first(where: { $0.type == HAPServiceType.motionSensor }),
+                  let motion = motionService.characteristics.first(where: { $0.type == HAPCharacteristicType.motionDetected }) else {
+                continue
+            }
+            result[cameraID] = (accessory.aid, motion.iid)
+        }
+        return result
+    }
+
+    private func notifyHomeKitMotion(cameraID: String, active: Bool) {
+        guard let server = homeKitServer,
+              let target = homeKitMotionIIDs[cameraID],
+              homeKitMotionState[cameraID] != active else { return }
+        homeKitMotionState[cameraID] = active
+        homeKitDelegate?.setValue(.bool(active), aid: target.aid, iid: target.iid)
+        Task {
+            await server.notify(aid: target.aid, iid: target.iid, value: .bool(active))
+        }
     }
 
     // MARK: - Derived state
@@ -1054,6 +1217,7 @@ final class AppModel {
             finalizeOpenEvents(for: cameraID)
             if !separateDetection {
                 liveTracks[cameraID] = []
+                notifyHomeKitMotion(cameraID: cameraID, active: false)
             }
         default:
             break
@@ -1075,6 +1239,7 @@ final class AppModel {
             pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
             finalizeOpenEvents(for: cameraID)
             liveTracks[cameraID] = []
+            notifyHomeKitMotion(cameraID: cameraID, active: false)
         default:
             break
         }
@@ -1140,6 +1305,7 @@ final class AppModel {
         if liveTracks[cameraID] != visible {
             liveTracks[cameraID] = visible
         }
+        notifyHomeKitMotion(cameraID: cameraID, active: !visible.isEmpty)
     }
 
     /// Reconnects a camera whose stream dropped or failed to connect, with capped backoff.

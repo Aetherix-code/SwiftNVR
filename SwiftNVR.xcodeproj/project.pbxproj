@@ -28,6 +28,7 @@
 		D0CE447B1915E91FB3B54EF4 /* CameraViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6D42A458CDD37C330070524 /* CameraViewer.swift */; };
 		D8435077041915DB28DE35CC /* CameraScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */; };
 		DB14B5BE61F28E9592929804 /* ResourceSampler.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0BCA6D9B2DB6AC63CE01800 /* ResourceSampler.swift */; };
+		E2930DE677A5769F3AF50A49 /* HomeKitBridgeDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D05DD17D6F3FB69D925CB371 /* HomeKitBridgeDelegate.swift */; };
 		E3DDFC96FC5479F4144F0F8D /* DebugSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */; };
 		ECAD7BEB5610D51FB8FE9074 /* LiveAudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */; };
 		F44A8ED911D1C8C0645A1E1A /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D41B944948585B227FFF0424 /* AppModel.swift */; };
@@ -59,6 +60,7 @@
 		B4EE23748B89B4623420D07F /* CameraEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraEditorView.swift; sourceTree = "<group>"; };
 		B6D42A458CDD37C330070524 /* CameraViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraViewer.swift; sourceTree = "<group>"; };
 		B8E995143A18497DC53D380C /* LiveScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveScreen.swift; sourceTree = "<group>"; };
+		D05DD17D6F3FB69D925CB371 /* HomeKitBridgeDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeKitBridgeDelegate.swift; sourceTree = "<group>"; };
 		D41B944948585B227FFF0424 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		D987CC75D33061264A1C6FB2 /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignSystem.swift; sourceTree = "<group>"; };
 		DC84F3E9817027E21A34CFF9 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
@@ -107,6 +109,7 @@
 				37A2E51EF0A4BA9129BA36D5 /* EventVideo.swift */,
 				E82C2E7B8D28ADD979EF7309 /* FeedView.swift */,
 				5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */,
+				D05DD17D6F3FB69D925CB371 /* HomeKitBridgeDelegate.swift */,
 				8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */,
 				43FAEA48339841B8DD8B1B67 /* RecordingExport.swift */,
 				8C290B00C1F6E7551F7EE6A4 /* RecordingWindowBuilder.swift */,
@@ -248,6 +251,7 @@
 				200760EDA8134768A351512F /* FeedView.swift in Sources */,
 				67C16058D9AB962AD374FBF9 /* FullScreenCameraView.swift in Sources */,
 				68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */,
+				E2930DE677A5769F3AF50A49 /* HomeKitBridgeDelegate.swift in Sources */,
 				89E2F5E313D2FA9905905390 /* HomeKitSettingsPanel.swift in Sources */,
 				4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */,
 				ECAD7BEB5610D51FB8FE9074 /* LiveAudioPlayer.swift in Sources */,

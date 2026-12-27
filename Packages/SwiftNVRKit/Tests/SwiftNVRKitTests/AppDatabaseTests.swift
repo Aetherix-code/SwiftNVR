@@ -167,6 +167,8 @@ struct AppDatabaseTests {
 
         bridge.enabled = true
         bridge.configNumber = 4
+        bridge.failedAuthAttempts = 2
+        #expect(bridge.deviceID.split(separator: ":").count == 6)
         try db.saveHomeKitBridge(bridge)
         let reloaded = try db.homeKitBridge()
         #expect(reloaded == bridge)

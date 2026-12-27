@@ -125,9 +125,9 @@ public enum HomeKitMode: String, Codable, Sendable, CaseIterable {
     public var description: String {
         switch self {
         case .off: "Not shown in Apple Home."
-        case .automatic: "Use the best HomeKit mode supported by this camera."
-        case .legacyRTP: "Live H.264 video through HomeKit's standard RTP stream."
-        case .hksv2: "HomeKit Secure Video v2 recording and live streaming."
+        case .automatic: "Use HKSV v2 when supported, otherwise legacy RTP."
+        case .legacyRTP: "Advertise HomeKit's legacy H.264 RTP live-stream profile."
+        case .hksv2: "Advertise HomeKit Secure Video v2 (HEVC/fMP4) recording services."
         }
     }
 }
