@@ -719,9 +719,9 @@ public final class HEVCEncoder: @unchecked Sendable {
             }
         }
 
-        let avccData = containsParameterSets
-            ? MP4NALUnits.lengthPrefixedData(from: nalUnits)
-            : data
+        // Always emit AVCC length-prefixed data: re-framing keeps the layout identical for
+        // AVCC encoder output and normalizes Annex-B output (accepted defensively).
+        let avccData = MP4NALUnits.lengthPrefixedData(from: nalUnits)
 
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         guard timestamp.isValid, timestamp.isNumeric else {
@@ -802,16 +802,34 @@ public final class HEVCEncoder: @unchecked Sendable {
 
     /// Parses VideoToolbox output into NAL units. Length-prefixed (4-byte AVCC) output is the
     /// normal case; Annex-B start codes are also accepted defensively.
+    ///
+    /// AVCC is tried first: a first NAL unit whose length is 256...511 bytes (0x0000_01xx) has a
+    /// big-endian length prefix that begins with `00 00 01`, which must not be mistaken for an
+    /// Annex-B start code. The AVCC layout is accepted only when it consumes the buffer exactly
+    /// and every unit has a plausible single-layer HEVC NAL header; otherwise the data is parsed
+    /// as Annex-B.
     static func parseNALUnits(from data: Data) throws -> [Data] {
         let bytes = [UInt8](data)
         guard !bytes.isEmpty else { return [] }
+
+        if let units = try? parseLengthPrefixedNALUnits(bytes), !units.isEmpty,
+           units.allSatisfy(looksLikeHEVCNALUnit) {
+            return units
+        }
         if bytes.count >= 3, bytes[0] == 0, bytes[1] == 0, bytes[2] == 1 {
             return MP4NALUnits.splitAnnexB(bytes)
         }
         if bytes.count >= 4, bytes[0] == 0, bytes[1] == 0, bytes[2] == 0, bytes[3] == 1 {
             return MP4NALUnits.splitAnnexB(bytes)
         }
+        if let units = try? parseLengthPrefixedNALUnits(bytes), !units.isEmpty {
+            return units
+        }
+        throw HEVCEncoderError.malformedEncodedData
+    }
 
+    /// Splits 4-byte big-endian length-prefixed (AVCC) sample data into NAL units.
+    private static func parseLengthPrefixedNALUnits(_ bytes: [UInt8]) throws -> [Data] {
         var units: [Data] = []
         var offset = 0
         while offset + 4 <= bytes.count {
@@ -830,6 +848,18 @@ public final class HEVCEncoder: @unchecked Sendable {
             throw HEVCEncoderError.malformedEncodedData
         }
         return units
+    }
+
+    /// HEVC NAL unit header sanity check for single-layer streams: two-byte header,
+    /// `forbidden_zero_bit == 0`, `nuh_layer_id == 0` and a non-zero `nuh_temporal_id_plus1`.
+    private static func looksLikeHEVCNALUnit(_ unit: Data) -> Bool {
+        guard unit.count >= 2 else { return false }
+        let first = unit[unit.startIndex]
+        let second = unit[unit.startIndex + 1]
+        let forbiddenZeroBit = first & 0x80
+        let layerID = (UInt16(first & 0x01) << 5) | UInt16(second >> 3)
+        let temporalIDPlus1 = second & 0x07
+        return forbiddenZeroBit == 0 && layerID == 0 && temporalIDPlus1 != 0
     }
 }
 
