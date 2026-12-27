@@ -575,8 +575,9 @@ struct HAPStreamingProtocolTests {
         let config = HAPLegacyStreamerConfiguration.make(selected: selected, setupResponse: response, parameterSets: sets)
         #expect(config.videoPayloadType == 99)
         #expect(config.audioPayloadType == 110)
-        #expect(config.videoMaximumPacketSize == 1378)
+        #expect(config.videoMaximumPacketSize == 1200)
         #expect(config.opusFrameDurationMs == 20)
+        #expect(config.audioClockRate == 16_000)
         #expect(config.videoSSRC == 0x1122_3344)
         #expect(config.audioSSRC == 0x5566_7788)
         #expect(config.parameterSets == sets)
@@ -620,5 +621,14 @@ struct HAPStreamingProtocolTests {
         #expect(guarded.videoMaximumPacketSize == HAPH264RTPPacketizer.defaultMaximumPacketSize)
         #expect(guarded.videoSSRC == 0x1122_3344)
         #expect(guarded.audioSSRC == 0x5566_7788)
+
+        // A 24 kHz Opus selection timestamps audio on the 24 kHz clock.
+        var audio24 = audio
+        audio24.sampleRate = HAPLegacySelectedAudioParameters.sampleRate24kHz
+        let config24 = HAPLegacyStreamerConfiguration.make(
+            selected: HAPLegacySelectedStreamConfiguration.starting(sessionID: sessionUUID, video: video, audio: audio24),
+            setupResponse: response
+        )
+        #expect(config24.audioClockRate == 24_000)
     }
 }

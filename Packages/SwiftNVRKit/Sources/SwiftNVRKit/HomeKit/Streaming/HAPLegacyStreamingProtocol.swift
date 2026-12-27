@@ -736,7 +736,8 @@ public struct HAPLegacySelectedAudioParameters: Sendable, Equatable {
     public var channels: UInt8
     /// 0 = variable bit rate, 1 = constant bit rate.
     public var bitrateMode: UInt8
-    /// Sample rate code: 0 = 8 kHz, 1 = 16 kHz, 2 = 24 kHz. Opus RTP timestamps always use 48 kHz.
+    /// Sample rate code: 0 = 8 kHz, 1 = 16 kHz, 2 = 24 kHz. HAP timestamps Opus RTP on the
+    /// requested sample-rate clock (16 kHz or 24 kHz), unlike RFC 7587's fixed 48 kHz.
     public var sampleRate: UInt8
     /// Length of time represented by one RTP packet in milliseconds (20, 30, 40 or 60).
     public var packetTime: UInt8

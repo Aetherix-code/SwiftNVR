@@ -297,11 +297,15 @@ public enum HAPOpusPacketDuration {
 
 // MARK: - Opus packetizer (RFC 7587)
 
-/// Packetizes Opus frames into RTP packets (one Opus packet per RTP packet, RFC 7587).
+/// Packetizes Opus frames into RTP packets (one Opus packet per RTP packet).
 ///
-/// The RTP clock is always 48 kHz. When ``packetize(_:marker:)`` is used without an explicit
-/// timestamp, the timestamp advances by the duration encoded in the Opus TOC byte (falling back
-/// to ``defaultFrameDurationMs`` when the packet is too short to tell).
+/// RFC 7587 defines the Opus RTP clock as 48 kHz, but Apple's HAP legacy streaming specification
+/// timestamps Opus audio on the controller-requested sample rate clock (for example 16 kHz or
+/// 24 kHz). ``clockRate`` selects that clock; it defaults to 48 kHz for RFC 7587 use and is set
+/// to the negotiated audio sample rate by ``HAPLegacyStreamer``. When
+/// ``packetize(_:marker:)`` is used without an explicit timestamp, the timestamp advances by the
+/// duration encoded in the Opus TOC byte converted to ``clockRate`` (falling back to
+/// ``defaultFrameDurationMs`` when the packet is too short to tell).
 public struct HAPOpusRTPPacketizer: Sendable {
     /// Default dynamic payload type for Opus audio in HAP.
     public static let defaultPayloadType: UInt8 = 110
@@ -312,6 +316,9 @@ public struct HAPOpusRTPPacketizer: Sendable {
     public let ssrc: UInt32
     /// Frame duration assumed when the Opus TOC byte does not reveal the duration.
     public let defaultFrameDurationMs: UInt32
+    /// RTP timestamp clock in Hz (48 kHz per RFC 7587; the HAP-negotiated audio sample rate for
+    /// HomeKit legacy streaming).
+    public let clockRate: UInt32
 
     private var sequenceNumber: UInt16
     private var timestamp: UInt32
@@ -320,20 +327,25 @@ public struct HAPOpusRTPPacketizer: Sendable {
     ///   - ssrc: RTP synchronization source. Defaults to a random 32-bit value.
     ///   - payloadType: 7-bit RTP payload type, default 110.
     ///   - initialSequenceNumber: First sequence number; random when nil.
-    ///   - initialTimestamp: First 48 kHz RTP timestamp; random when nil.
-    ///   - defaultFrameDurationMs: Fallback frame duration, default 20 ms (960 samples).
+    ///   - initialTimestamp: First RTP timestamp; random when nil.
+    ///   - defaultFrameDurationMs: Fallback frame duration, default 20 ms.
+    ///   - clockRate: RTP timestamp clock in Hz (48 kHz per RFC 7587; HAP legacy sessions use
+    ///     the selected audio sample rate, 16 kHz or 24 kHz).
     public init(
         ssrc: UInt32 = HAPRTPRandom.uint32(),
         payloadType: UInt8 = HAPOpusRTPPacketizer.defaultPayloadType,
         initialSequenceNumber: UInt16? = nil,
         initialTimestamp: UInt32? = nil,
-        defaultFrameDurationMs: UInt32 = HAPOpusRTPPacketizer.defaultFrameDurationMs
+        defaultFrameDurationMs: UInt32 = HAPOpusRTPPacketizer.defaultFrameDurationMs,
+        clockRate: UInt32 = HAPOpusPacketDuration.rtpClockRate
     ) {
         precondition(payloadType <= 127, "RTP payload type must fit in 7 bits")
         precondition(defaultFrameDurationMs > 0 && defaultFrameDurationMs <= 120, "Opus frame duration must be 1...120 ms")
+        precondition(clockRate > 0, "RTP clock rate must be positive")
         self.ssrc = ssrc
         self.payloadType = payloadType
         self.defaultFrameDurationMs = defaultFrameDurationMs
+        self.clockRate = clockRate
         self.sequenceNumber = initialSequenceNumber ?? HAPRTPRandom.sequenceNumber()
         self.timestamp = initialTimestamp ?? HAPRTPRandom.uint32()
     }
@@ -343,7 +355,7 @@ public struct HAPOpusRTPPacketizer: Sendable {
     /// RTP timestamp that will be assigned to the next packet passed to ``packetize(_:marker:)``.
     public var nextTimestamp: UInt32 { timestamp }
 
-    /// Packetizes one Opus packet using and advancing the internal 48 kHz clock.
+    /// Packetizes one Opus packet using and advancing the internal ``clockRate`` clock.
     ///
     /// - Parameters:
     ///   - opusFrame: One Opus packet (TOC byte followed by frame data). Must not be empty.
@@ -353,14 +365,15 @@ public struct HAPOpusRTPPacketizer: Sendable {
     public mutating func packetize(_ opusFrame: Data, marker: Bool = false) -> Data {
         precondition(!opusFrame.isEmpty, "Opus frame must not be empty")
         let packet = packetize(opusFrame, timestamp: timestamp, marker: marker)
-        let samples = HAPOpusPacketDuration.sampleCount(forOpusPacket: opusFrame)
+        let samples48k = HAPOpusPacketDuration.sampleCount(forOpusPacket: opusFrame)
             ?? Int(defaultFrameDurationMs * HAPOpusPacketDuration.rtpClockRate / 1000)
-        timestamp &+= UInt32(samples)
+        let ticks = (samples48k * Int(clockRate)) / Int(HAPOpusPacketDuration.rtpClockRate)
+        timestamp &+= UInt32(ticks)
         return packet
     }
 
-    /// Packetizes one Opus packet at an explicit 48 kHz RTP timestamp without touching the
-    /// internal clock.
+    /// Packetizes one Opus packet at an explicit RTP timestamp without touching the internal
+    /// clock.
     @discardableResult
     public mutating func packetize(_ opusFrame: Data, timestamp: UInt32, marker: Bool = false) -> Data {
         precondition(!opusFrame.isEmpty, "Opus frame must not be empty")

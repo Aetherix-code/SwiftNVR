@@ -40,7 +40,7 @@ struct HAPLegacyVideoTranscoderTests {
         #expect(configuration.averageBitRate == 6_220_800)
         #expect(configuration.minimumBitRate == 1_555_200)
         #expect(configuration.profile == .high)
-        #expect(configuration.keyFrameIntervalDuration == 1.0)
+        #expect(configuration.keyFrameIntervalDuration == 4.0)
         #expect(configuration.validationError == nil)
 
         // Apple Home's 299 kbps iPhone query must not throttle a 1080p stream.
@@ -142,36 +142,101 @@ struct HAPLegacyVideoTranscoderTests {
 
     @Test func transcoderRestartsOnTimestampRegression() async throws {
         let selected = selectedVideo(width: 320, height: 180, bitrateKbps: 400)
-        let configuration = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selected, keyFrameIntervalDuration: 1.0))
+        let configuration = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selected, keyFrameIntervalDuration: 4.0))
         let transcoder = try HAPLegacyVideoTranscoder(configuration: configuration)
         let collector = HKSVRecordingCollector<EncodedH264Frame>()
-        for index in 0..<4 {
-            let buffer = hksvMakePixelBuffer(width: 320, height: 180, frameIndex: index)
+        func enqueue(timestampIndex index: Int) {
+            let buffer = hksvMakePixelBuffer(width: 320, height: 180, frameIndex: index % 8)
             transcoder.enqueue(
                 pixelBuffer: buffer,
                 timestamp: CMTime(value: CMTimeValue(index * 3_000), timescale: 90_000)
             ) { frame in collector.append(frame) }
         }
-        let deadline1 = ContinuousClock.now + .seconds(2)
+        // Feed until VideoToolbox drains the first IDR.
+        var nextIndex = 0
+        let deadline1 = ContinuousClock.now + .seconds(3)
         while collector.count < 2, ContinuousClock.now < deadline1 {
-            try? await Task.sleep(for: .milliseconds(20))
+            enqueue(timestampIndex: nextIndex)
+            nextIndex += 1
+            try? await Task.sleep(for: .milliseconds(10))
         }
+        #expect(collector.count >= 2)
+        #expect(!collector.values.filter(\.isSyncSample).isEmpty)
+
         // Simulate a camera reconnect: presentation timestamps restart at zero.
-        let firstBatchCount = collector.count
         for index in 0..<4 {
-            let buffer = hksvMakePixelBuffer(width: 320, height: 180, frameIndex: index)
-            transcoder.enqueue(
-                pixelBuffer: buffer,
-                timestamp: CMTime(value: CMTimeValue(index * 3_000), timescale: 90_000)
-            ) { frame in collector.append(frame) }
+            enqueue(timestampIndex: index)
         }
-        let deadline2 = ContinuousClock.now + .seconds(2)
-        while collector.count < firstBatchCount + 2, ContinuousClock.now < deadline2 {
-            try? await Task.sleep(for: .milliseconds(20))
+        nextIndex = 4
+        let deadline2 = ContinuousClock.now + .seconds(3)
+        while collector.values.filter(\.isSyncSample).count < 2, ContinuousClock.now < deadline2 {
+            // Feed a few more frames on the new timeline so the fresh encoder's IDR drains.
+            enqueue(timestampIndex: nextIndex)
+            nextIndex += 1
+            try? await Task.sleep(for: .milliseconds(10))
         }
         transcoder.stop()
         let syncFrames = collector.values.filter(\.isSyncSample)
         #expect(syncFrames.count >= 2)
+    }
+
+    @Test func keyFrameRequestsAndBitrateControlsApplyToRunningTranscoder() async throws {
+        let configuration = HAPLegacyVideoTranscodeConfiguration(
+            width: 320,
+            height: 180,
+            framesPerSecond: 30,
+            averageBitRate: 2_000_000,
+            minimumBitRate: 500_000,
+            keyFrameIntervalDuration: 4.0
+        )
+        let transcoder = try HAPLegacyVideoTranscoder(configuration: configuration)
+        let collector = HKSVRecordingCollector<EncodedH264Frame>()
+        var frameIndex = 0
+        func enqueue(_ count: Int) {
+            for _ in 0..<count {
+                let buffer = hksvMakePixelBuffer(width: 320, height: 180, frameIndex: frameIndex)
+                let timestamp = CMTime(value: CMTimeValue(frameIndex * 3_000), timescale: 90_000)
+                frameIndex += 1
+                transcoder.enqueue(pixelBuffer: buffer, timestamp: timestamp) { frame in
+                    collector.append(frame)
+                }
+            }
+        }
+        // VideoToolbox buffers a few frames, so keep feeding until the condition holds.
+        func feed(until condition: () -> Bool) async {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !condition(), ContinuousClock.now < deadline {
+                enqueue(1)
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+
+        enqueue(6)
+        await feed { collector.count >= 4 }
+        #expect(collector.values.filter(\.isSyncSample).count == 1)
+        #expect(transcoder.currentStatistics().currentBitRate == 2_000_000)
+
+        // RTCP PLI/FIR handling: the next encoded frame must be an IDR.
+        transcoder.requestKeyFrame()
+        await feed { collector.values.filter(\.isSyncSample).count >= 2 }
+        #expect(collector.values.filter(\.isSyncSample).count >= 2)
+
+        // RTCP TMMBR handling: cap is enforced on the next frame and can be raised again.
+        transcoder.setExternalBitrateCap(1_000_000)
+        await feed { transcoder.currentStatistics().currentBitRate == 1_000_000 }
+        #expect(transcoder.currentStatistics().currentBitRate == 1_000_000)
+        transcoder.setExternalBitrateCap(3_000_000)
+        await feed { transcoder.currentStatistics().currentBitRate == 2_000_000 }
+        #expect(transcoder.currentStatistics().currentBitRate == 2_000_000)
+
+        // HAP reconfigure: raising the negotiated quality updates the running encoder without
+        // replacing the transcoder/session.
+        let selected = selectedVideo(width: 1280, height: 720, bitrateKbps: 800, profileID: 1)
+        let reconfigured = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selected))
+        transcoder.reconfigure(selected: selected)
+        await feed { transcoder.currentStatistics().currentBitRate == reconfigured.averageBitRate }
+        #expect(transcoder.currentStatistics().currentBitRate == reconfigured.averageBitRate)
+        transcoder.stop()
     }
 
     @Test func adaptiveBitrateDownshiftsUnderCongestionAndRecovers() {

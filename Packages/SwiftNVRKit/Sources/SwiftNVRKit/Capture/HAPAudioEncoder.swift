@@ -111,22 +111,32 @@ public struct HAPAudioEncoderConfiguration: Sendable, Equatable {
     /// clamp lower at low sample rates). Encoding is variable bit-rate per frame around this
     /// average.
     public var bitrate: Int
+    /// Opus packet duration in milliseconds. HomeKit requests 20 ms on LAN and can request
+    /// 40/60 ms on remote/low-bandwidth links; AudioToolbox supports 10, 20, 40 and 60 ms.
+    /// (A 30 ms HAP packet time is produced by repacketizing three 10 ms frames.)
+    public var opusPacketTimeMs: Int
 
     public init(
         codec: HAPAudioCodec = .opus,
         sampleRate: Int = 24_000,
         channels: Int = 1,
-        bitrate: Int = 0
+        bitrate: Int = 0,
+        opusPacketTimeMs: Int = 20
     ) {
         self.codec = codec
         self.sampleRate = sampleRate
         self.channels = channels
         self.bitrate = bitrate
+        self.opusPacketTimeMs = opusPacketTimeMs
     }
 
     public var isValid: Bool {
-        Self.supportedSampleRates(for: codec).contains(sampleRate)
-            && Self.supportedChannelCounts.contains(channels)
+        guard Self.supportedSampleRates(for: codec).contains(sampleRate),
+              Self.supportedChannelCounts.contains(channels) else { return false }
+        if codec == .opus {
+            return [10, 20, 40, 60].contains(opusPacketTimeMs)
+        }
+        return true
     }
 
     /// Bitrate passed to `kAudioConverterEncodeBitRate`.
@@ -142,12 +152,15 @@ public struct HAPAudioEncoderConfiguration: Sendable, Equatable {
 
     /// PCM samples per encoded packet at `sampleRate`.
     public var frameSampleCount: Int {
-        codec.frameSampleCount(forSampleRate: sampleRate)
+        if codec == .opus {
+            return max(1, sampleRate * opusPacketTimeMs / 1000)
+        }
+        return codec.frameSampleCount(forSampleRate: sampleRate)
     }
 
     /// Duration in seconds of one encoded packet.
     public var frameDuration: TimeInterval {
-        codec.frameDuration(forSampleRate: sampleRate)
+        Double(frameSampleCount) / Double(max(1, sampleRate))
     }
 }
 
@@ -233,6 +246,61 @@ public enum HAPAudioEncoderError: Error, LocalizedError, Sendable {
 
 // MARK: - Encoder
 
+/// Combines single-frame Opus packets (for example three 10 ms packets) into one RFC 6716
+/// code-3 VBR packet carrying `framesPerPacket` frames. HAP supports packet times of 20, 40,
+/// 60 ms directly in AudioToolbox; a 30 ms HAP packet time is represented by three 10 ms frames.
+public struct HAPOpusPacketRepacketizer: Sendable {
+    public let framesPerPacket: Int
+    private var pending: [Data] = []
+
+    public init(framesPerPacket: Int) {
+        self.framesPerPacket = max(1, framesPerPacket)
+    }
+
+    /// Adds one complete single-frame Opus packet and returns a combined packet when enough
+    /// frames have accumulated.
+    public mutating func push(_ packet: Data) -> Data? {
+        guard framesPerPacket > 1 else { return packet }
+        guard !packet.isEmpty else { return nil }
+        pending.append(packet)
+        guard pending.count >= framesPerPacket else { return nil }
+        let group = Array(pending.prefix(framesPerPacket))
+        pending.removeFirst(framesPerPacket)
+        return Self.combine(group)
+    }
+
+    public mutating func reset() {
+        pending.removeAll(keepingCapacity: false)
+    }
+
+    static func combine(_ packets: [Data]) -> Data {
+        guard let first = packets.first, let firstTOC = first.first, packets.count > 1 else {
+            return packets.first ?? Data()
+        }
+        // Every input packet is a single-frame Opus packet (TOC code bits 0). Keep its config
+        // and stereo bit, switch to code 3, and emit a VBR frame-count packet.
+        let toc = (firstTOC & 0xFC) | 0x03
+        var output = Data([toc, 0x80 | UInt8(min(packets.count, 63))])
+        let frames = packets.map { Data($0.dropFirst()) }
+        for frame in frames.dropLast() {
+            let length = frame.count
+            if length < 252 {
+                output.append(UInt8(length))
+            } else {
+                // RFC 6716 section 3.2.1: byte 0 is 252...255, byte 1 carries the
+                // remaining length in units of four bytes: length = byte0 + byte1 * 4.
+                let extra = min(length, 1_275) - 252
+                output.append(UInt8(252 + (extra & 0x03)))
+                output.append(UInt8(extra >> 2))
+            }
+        }
+        for frame in frames {
+            output.append(frame)
+        }
+        return output
+    }
+}
+
 /// Encodes decoded PCM `AudioChunk`s (non-interleaved Float32) into RTP-ready Opus or AAC-ELD
 /// frames, or raw AAC-LC access units for classic HomeKit Secure Video recording, using
 /// AudioToolbox's `AudioConverter`.
@@ -244,10 +312,10 @@ public enum HAPAudioEncoderError: Error, LocalizedError, Sendable {
 /// delayed packet(s) at the end of a stream, so N frames of input yield N (+1 priming) packets.
 ///
 /// Packet layout:
-/// - Opus: 20 ms frames (320 samples @ 16 kHz, 480 samples @ 24 kHz); one Opus packet per frame,
-///   no length prefix. No AudioSpecificConfig is needed in-band or out-of-band for RTP (OpusHead
-///   is a container concept). `magicCookie` holds AudioToolbox's 28-byte Opus configuration for
-///   decoder verification.
+/// - Opus: frames of the configured packet time (10/20/40/60 ms, i.e. 160/320/640/960 samples at
+///   16 kHz); one Opus packet per frame, no length prefix. No AudioSpecificConfig is needed
+///   in-band or out-of-band for RTP (OpusHead is a container concept). `magicCookie` holds
+///   AudioToolbox's 28-byte Opus configuration for decoder verification.
 /// - AAC-ELD: 480-sample ER AAC-ELD frames (30 ms @ 16 kHz, 20 ms @ 24 kHz); one raw access unit
 ///   per frame without ADTS. Use `HAPAudioFrame.rtpPayload` for the RFC 3640 AAC-hbr framing.
 ///   `audioSpecificConfig` provides the 3-byte MPEG-4 AudioSpecificConfig out-of-band (e.g. SDP
@@ -284,7 +352,10 @@ public final class HAPAudioEncoder: @unchecked Sendable {
     public var frameDuration: TimeInterval { configuration.frameDuration }
     /// RTP timestamp step per packet (960 for Opus 20 ms on the 48 kHz RTP clock, 480 for AAC-ELD).
     public var rtpTimestampIncrement: Int {
-        configuration.codec.rtpTimestampIncrement(forSampleRate: configuration.sampleRate)
+        if configuration.codec == .opus {
+            return configuration.frameSampleCount * 48_000 / max(1, configuration.sampleRate)
+        }
+        return configuration.codec.rtpTimestampIncrement(forSampleRate: configuration.sampleRate)
     }
 
     private let lock = NSLock()
@@ -382,9 +453,9 @@ public final class HAPAudioEncoder: @unchecked Sendable {
 
     // MARK: Encoding
 
-    /// Encodes a decoded PCM chunk. Returns zero or more complete encoded frames (a 20 ms chunk
-    /// can produce one frame once the converter has enough input; the converter may emit two
-    /// frames for a larger chunk).
+    /// Encodes a decoded PCM chunk. Returns zero or more complete encoded frames (a chunk of one
+    /// packet time can produce one frame once the converter has enough input; larger chunks may
+    /// emit several frames).
     ///
     /// - Parameters:
     ///   - chunk: Non-interleaved Float32 PCM. Its sample rate and channel count may differ from
@@ -699,7 +770,7 @@ public final class HAPAudioEncoder: @unchecked Sendable {
         defer { isFlushing = false }
 
         var frames: [HAPAudioFrame] = []
-        // 4 KiB is comfortably above the largest 20 ms Opus / 480-sample AAC-ELD packet at the
+        // 4 KiB is comfortably above the largest 60 ms Opus / 480-sample AAC-ELD packet at the
         // bitrates used for HomeKit audio (tens of kbps).
         let outputCapacity = 4_096
         var output = [UInt8](repeating: 0, count: outputCapacity)

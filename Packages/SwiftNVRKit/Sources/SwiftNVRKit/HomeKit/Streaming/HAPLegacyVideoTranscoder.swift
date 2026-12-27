@@ -16,7 +16,7 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
 
     public init?(
         selected: HAPLegacySelectedVideoParameters,
-        keyFrameIntervalDuration: TimeInterval = 1.0
+        keyFrameIntervalDuration: TimeInterval = 4.0
     ) {
         let width = Int(selected.width)
         let height = Int(selected.height)
@@ -57,7 +57,7 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
         averageBitRate: Int,
         minimumBitRate: Int? = nil,
         profile: H264Profile = .high,
-        keyFrameIntervalDuration: TimeInterval = 1.0
+        keyFrameIntervalDuration: TimeInterval = 4.0
     ) {
         self.width = width
         self.height = height
@@ -110,6 +110,7 @@ public struct HAPLegacyAdaptiveBitrate: Sendable, Equatable {
     public init(
         maximumBitRate: Int,
         minimumBitRate: Int,
+        currentBitRate: Int? = nil,
         downshiftCooldown: TimeInterval = 0.75,
         upshiftInterval: TimeInterval = 2.0,
         upshiftStableDuration: TimeInterval = 8.0
@@ -118,7 +119,7 @@ public struct HAPLegacyAdaptiveBitrate: Sendable, Equatable {
         let minimum = min(max(1, minimumBitRate), maximum)
         self.maximumBitRate = maximum
         self.minimumBitRate = minimum
-        self.currentBitRate = maximum
+        self.currentBitRate = min(maximum, max(minimum, currentBitRate ?? maximum))
         self.downshiftCooldown = downshiftCooldown
         self.upshiftInterval = upshiftInterval
         self.upshiftStableDuration = upshiftStableDuration
@@ -197,12 +198,15 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
     private var stopped = false
     private var lastVideoPTS: CMTime?
     private var lastKeyFramePTS: CMTime?
+    private var hasRequestedInitialKeyFrame = false
     private var cadenceEstimator = FrameCadenceEstimator()
     private var appliedExpectedFrameRate: Double
     private var framesSinceCadenceCheck = 0
     private var adaptiveBitrate: HAPLegacyAdaptiveBitrate
     private var statistics = HAPLegacyVideoTranscoderStatistics()
     private var congestionFlag = false
+    private var keyFrameRequested = false
+    private var externalBitrateCap: Int?
     // Absorb brief camera/network bursts without dropping frames; drops oldest only if a
     // sustained overload exceeds roughly half a second of video.
     private let maximumPendingFrames = 12
@@ -254,6 +258,54 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return statistics
+    }
+
+    /// Requests an IDR for the next encoded frame (RTCP PLI/FIR handling).
+    public func requestKeyFrame() {
+        lock.lock()
+        keyFrameRequested = true
+        lock.unlock()
+    }
+
+    /// Marks network congestion from RTCP receiver reports so the adaptive controller downshifts.
+    public func noteCongestion() {
+        lock.lock()
+        congestionFlag = true
+        lock.unlock()
+    }
+
+    /// Applies a temporary external bitrate ceiling (RTCP TMMBR). The cap is enforced on the next
+    /// encoded frame; a later TMMBR replaces it (allowing the adaptive controller to ramp back).
+    public func setExternalBitrateCap(_ bitrateBps: Int) {
+        guard bitrateBps > 0 else { return }
+        lock.lock()
+        externalBitrateCap = max(100_000, bitrateBps)
+        lock.unlock()
+    }
+
+    /// Applies a live stream reconfigure command in place (without tearing down the RTP
+    /// session). HomeKit uses this to adjust bitrate/quality while the stream is running.
+    public func reconfigure(selected video: HAPLegacySelectedVideoParameters) {
+        guard let newConfiguration = HAPLegacyVideoTranscodeConfiguration(selected: video) else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let wasStopped = self.stopped
+            let cap = self.externalBitrateCap
+            let maxBitrate = newConfiguration.averageBitRate
+            let target = min(maxBitrate, cap ?? maxBitrate)
+            let minimum = min(newConfiguration.minimumBitRate, maxBitrate)
+            self.adaptiveBitrate = HAPLegacyAdaptiveBitrate(
+                maximumBitRate: maxBitrate,
+                minimumBitRate: minimum,
+                currentBitRate: target
+            )
+            if !wasStopped, target > 0, self.encoder.setAverageBitRate(target) {
+                self.encoder.forceKeyFrame()
+                self.statistics.currentBitRate = target
+            }
+            self.lock.unlock()
+        }
     }
 
     /// Enqueues one decoded camera frame. `output` is called on the transcoder's serial queue
@@ -357,6 +409,7 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
                     encoder = fresh
                     lastVideoPTS = nil
                     lastKeyFramePTS = nil
+                    hasRequestedInitialKeyFrame = false
                     cadenceEstimator.reset()
                     appliedExpectedFrameRate = configuration.framesPerSecond
                     framesSinceCadenceCheck = 0
@@ -371,6 +424,21 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         }
         let currentEncoder = encoder
         lock.unlock()
+
+        // Apply an RTCP TMMBR ceiling before encoding this frame so a compounded PLI/FIR
+        // refresh keyframe is produced at the newly requested bitrate (HAP 11.4.1).
+        lock.lock()
+        let capBeforeEncode = externalBitrateCap
+        let bitRateBeforeEncode = statistics.currentBitRate
+        lock.unlock()
+        if let capBeforeEncode {
+            let cappedTarget = min(adaptiveBitrate.currentBitRate, capBeforeEncode)
+            if cappedTarget != bitRateBeforeEncode, currentEncoder.setAverageBitRate(cappedTarget) {
+                lock.lock()
+                statistics.currentBitRate = cappedTarget
+                lock.unlock()
+            }
+        }
 
         cadenceEstimator.add(timestamp: timestamp)
         framesSinceCadenceCheck += 1
@@ -399,7 +467,15 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
 
         var forceKeyFrame = false
         lock.lock()
-        if lastKeyFramePTS == nil {
+        if keyFrameRequested {
+            keyFrameRequested = false
+            forceKeyFrame = true
+        }
+        if !hasRequestedInitialKeyFrame {
+            // VideoToolbox can buffer the first frames and return no output from the first
+            // encode calls; mark the initial IDR as requested on submission so we do not turn
+            // every buffered startup frame into an IDR.
+            hasRequestedInitialKeyFrame = true
             forceKeyFrame = true
         } else if let lastKey = lastKeyFramePTS {
             let elapsed = CMTimeGetSeconds(CMTimeSubtract(timestamp, lastKey))
@@ -439,16 +515,20 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         let nominalInterval = 1.0 / max(configuration.framesPerSecond, 1)
         let congestion = hadOverflow || queueDelay > max(0.25, nominalInterval * 5)
             || encodeDuration > max(0.12, nominalInterval * 3)
-        let nextBitRate: Int?
         if congestion {
-            nextBitRate = adaptiveBitrate.recordCongestion(at: now)
+            _ = adaptiveBitrate.recordCongestion(at: now)
         } else {
-            nextBitRate = adaptiveBitrate.recordHealthy(at: now)
+            _ = adaptiveBitrate.recordHealthy(at: now)
         }
-        if let nextBitRate, currentEncoder.setAverageBitRate(nextBitRate) {
+        lock.lock()
+        let cap = externalBitrateCap
+        let currentBitRate = statistics.currentBitRate
+        lock.unlock()
+        let desiredBitRate = min(adaptiveBitrate.currentBitRate, cap ?? adaptiveBitrate.currentBitRate)
+        if desiredBitRate != currentBitRate, currentEncoder.setAverageBitRate(desiredBitRate) {
             currentEncoder.forceKeyFrame()
             lock.lock()
-            statistics.currentBitRate = nextBitRate
+            statistics.currentBitRate = desiredBitRate
             lock.unlock()
         }
     }

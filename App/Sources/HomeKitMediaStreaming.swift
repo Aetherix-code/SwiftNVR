@@ -234,7 +234,10 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
     private let pacer: HAPLegacyMediaPacer
     private let runTask: Task<Void, Never>
     private let lock = NSLock()
+    private let audioLock = NSLock()
     private var stopped = false
+    private var opusRepacketizer: HAPOpusPacketRepacketizer?
+    private var repacketizerTimestamps: [CMTime?] = []
 
     /// Target pixel size of the active transcode session (nil for pass-through streams).
     var videoTargetSize: (width: Int, height: Int)? {
@@ -245,11 +248,15 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
     init(
         streamer: HAPLegacyStreamer,
         audioEncoder: HAPAudioEncoder?,
-        videoTranscoder: HAPLegacyVideoTranscoder? = nil
+        videoTranscoder: HAPLegacyVideoTranscoder? = nil,
+        audioPacketTime: UInt8? = nil
     ) {
         self.streamer = streamer
         self.audioEncoder = audioEncoder
         self.videoTranscoder = videoTranscoder
+        if let audioEncoder, audioEncoder.codec == .opus, audioPacketTime == 30 {
+            self.opusRepacketizer = HAPOpusPacketRepacketizer(framesPerPacket: 3)
+        }
         let pacer = HAPLegacyMediaPacer()
         self.pacer = pacer
         let streamer = streamer
@@ -287,10 +294,31 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
     }
 
     func pushAudio(_ tap: AudioTapChunk) {
+        audioLock.lock()
+        defer { audioLock.unlock() }
         guard let audioEncoder, let frames = try? audioEncoder.encode(tap.chunk, timestamp: tap.timestamp) else { return }
         for frame in frames where frame.codec == .opus && !frame.data.isEmpty {
-            pacer.enqueue(.audio(HAPLegacyAudioFrame(opusFrame: frame.data, timestamp: frame.timestamp)))
+            if var repacketizer = opusRepacketizer {
+                repacketizerTimestamps.append(frame.timestamp)
+                let combined = repacketizer.push(frame.data)
+                opusRepacketizer = repacketizer
+                if let combined {
+                    // The combined 30 ms Opus packet is presented at the timestamp of its first
+                    // 10 ms frame, matching the RTP timestamp the streamer will derive from it.
+                    let first = repacketizerTimestamps.removeFirst()
+                    repacketizerTimestamps.removeFirst(min(2, repacketizerTimestamps.count))
+                    pacer.enqueue(.audio(HAPLegacyAudioFrame(opusFrame: combined, timestamp: first)))
+                }
+            } else {
+                pacer.enqueue(.audio(HAPLegacyAudioFrame(opusFrame: frame.data, timestamp: frame.timestamp)))
+            }
         }
+    }
+
+    /// Applies a live reconfigure command without restarting the RTP/audio session.
+    func reconfigure(video: HAPLegacySelectedVideoParameters?) {
+        guard let video else { return }
+        videoTranscoder?.reconfigure(selected: video)
     }
 
     func stop() {
@@ -301,6 +329,10 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         }
         stopped = true
         lock.unlock()
+        audioLock.lock()
+        opusRepacketizer = nil
+        repacketizerTimestamps.removeAll()
+        audioLock.unlock()
         videoTranscoder?.stop()
         pacer.stop()
         runTask.cancel()

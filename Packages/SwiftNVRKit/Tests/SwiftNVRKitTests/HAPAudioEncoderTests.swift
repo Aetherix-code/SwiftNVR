@@ -280,6 +280,32 @@ struct HAPAudioEncoderTests {
         #expect(HAPAudioEncoderConfiguration(codec: .aacLC, sampleRate: 16_000, channels: 1, bitrate: 128_000).resolvedBitrate == 128_000)
         #expect(HAPAudioEncoderConfiguration(codec: .opus, sampleRate: 24_000, channels: 1).resolvedBitrate == 24_000)
         #expect(HAPAudioEncoderConfiguration(codec: .aacELD, sampleRate: 24_000, channels: 2).resolvedBitrate == 32_000)
+
+        // Opus packet times requested by HomeKit: 20/40/60 ms directly, 30 ms via 3x10 ms.
+        let opus60 = HAPAudioEncoderConfiguration(codec: .opus, sampleRate: 16_000, channels: 1, opusPacketTimeMs: 60)
+        #expect(opus60.isValid)
+        #expect(opus60.frameSampleCount == 960)
+        #expect(abs(opus60.frameDuration - 0.06) < 1e-9)
+        let opus40 = HAPAudioEncoderConfiguration(codec: .opus, sampleRate: 24_000, channels: 1, opusPacketTimeMs: 40)
+        #expect(opus40.frameSampleCount == 960)
+        let opus10 = HAPAudioEncoderConfiguration(codec: .opus, sampleRate: 16_000, channels: 1, opusPacketTimeMs: 10)
+        #expect(opus10.frameSampleCount == 160)
+        #expect(!HAPAudioEncoderConfiguration(codec: .opus, sampleRate: 16_000, channels: 1, opusPacketTimeMs: 30).isValid)
+        let opus60Encoder = try #require(HAPAudioEncoder(configuration: opus60))
+        #expect(opus60Encoder.rtpTimestampIncrement == 2_880)
+
+        // Repacketizer combines three single-frame Opus packets into one code-3 30 ms packet.
+        var repacketizer = HAPOpusPacketRepacketizer(framesPerPacket: 3)
+        let single = Data([0xF8, 0xAA, 0xBB])
+        let firstPush = repacketizer.push(single)
+        let secondPush = repacketizer.push(single)
+        #expect(firstPush == nil)
+        #expect(secondPush == nil)
+        let thirdPush = repacketizer.push(single)
+        let combined = try #require(thirdPush)
+        #expect(combined[0] == 0xFB) // same config/stereo bits, code 3
+        #expect(combined[1] == 0x83) // VBR, 3 frames
+        #expect(Array(combined.dropFirst(2)) == [2, 2, 0xAA, 0xBB, 0xAA, 0xBB, 0xAA, 0xBB])
     }
 
     @Test("unsupported configurations are rejected")
@@ -469,6 +495,100 @@ struct HAPAudioEncoderTests {
         #expect(decoded.frames >= 24_000)
         // 0.25 amplitude sine -> RMS 0.25 / sqrt(2) = 0.1768.
         #expect(abs(decoded.rms - 0.1768) < 0.03)
+    }
+
+    @Test("Opus respects HomeKit 10, 40 and 60 ms packet times and 30 ms repacketizing")
+    func opusPacketTimes() throws {
+        let sampleRate = 16_000
+        for packetTime in [10, 40, 60] {
+            let configuration = HAPAudioEncoderConfiguration(
+                codec: .opus,
+                sampleRate: sampleRate,
+                channels: 1,
+                opusPacketTimeMs: packetTime
+            )
+            let encoder = try #require(HAPAudioEncoder(configuration: configuration))
+            let packetFrames = configuration.frameSampleCount
+            #expect(packetFrames == sampleRate * packetTime / 1000)
+            #expect(encoder.rtpTimestampIncrement == 48 * packetTime)
+            let chunks = makeToneChunks(
+                sampleRate: Double(sampleRate),
+                channels: 1,
+                frameCount: sampleRate,
+                chunkFrames: packetFrames
+            )
+            var frames: [HAPAudioFrame] = []
+            for entry in chunks {
+                frames += try encoder.encode(entry.chunk, timestamp: entry.timestamp)
+            }
+            frames += try encoder.flush()
+            let expectedCount = 1_000 / packetTime
+            #expect(frames.count >= expectedCount && frames.count <= expectedCount + 3)
+            #expect(frames.allSatisfy { $0.frameCount == packetFrames })
+            #expect(frames.allSatisfy { ($0.data.first ?? 0xFF) & 0x03 == 0 })
+            let decoded = decodeWithAudioToolbox(
+                codec: .opus,
+                sampleRate: Double(sampleRate),
+                channels: 1,
+                frameSampleCount: packetFrames,
+                packets: frames.map(\.data),
+                cookie: encoder.magicCookie
+            )
+            #expect(decoded.frames >= sampleRate)
+            #expect(abs(decoded.rms - 0.1768) < 0.04, "RMS for \(packetTime) ms Opus")
+
+            let firstTimestamp = try #require(frames.first?.timestamp)
+            for (index, frame) in frames.enumerated() {
+                let timestamp = try #require(frame.timestamp)
+                let expected = CMTimeAdd(firstTimestamp, CMTime(value: CMTimeValue(index * packetFrames), timescale: CMTimeScale(sampleRate)))
+                #expect(CMTimeCompare(timestamp, expected) == 0)
+            }
+        }
+
+        // 30 ms HAP packet time: three 10 ms frames combined into one code-3 VBR packet.
+        let tenMs = HAPAudioEncoderConfiguration(codec: .opus, sampleRate: sampleRate, channels: 1, opusPacketTimeMs: 10)
+        let encoder = try #require(HAPAudioEncoder(configuration: tenMs))
+        let chunks = makeToneChunks(sampleRate: Double(sampleRate), channels: 1, frameCount: sampleRate, chunkFrames: 160)
+        var tenMsFrames: [HAPAudioFrame] = []
+        for entry in chunks {
+            tenMsFrames += try encoder.encode(entry.chunk, timestamp: entry.timestamp)
+        }
+        tenMsFrames += try encoder.flush()
+        var repacketizer = HAPOpusPacketRepacketizer(framesPerPacket: 3)
+        var combined: [(data: Data, timestamp: CMTime?)] = []
+        for frame in tenMsFrames {
+            if let packet = repacketizer.push(frame.data) {
+                combined.append((packet, frame.timestamp))
+            }
+        }
+        // ~100 10 ms frames -> 33 complete 30 ms packets; the final partial group is dropped.
+        #expect(combined.count == tenMsFrames.count / 3)
+        #expect(combined.count >= 32)
+        for packet in combined {
+            #expect(packet.data.count > 2)
+            #expect(packet.data[0] & 0x03 == 0x03)
+            #expect(packet.data[1] == 0x83) // VBR, 3 frames
+            #expect(HAPOpusPacketDuration.milliseconds(forOpusPacket: packet.data) == 30)
+        }
+    }
+
+    @Test("Opus repacketizer encodes RFC 6716 two-byte frame lengths")
+    func opusRepacketizerLongFrameLengths() {
+        let toc: UInt8 = 0xF8 // config 31, mono, code 0
+        let first = Data([toc]) + Data(repeating: 0x11, count: 300)
+        let second = Data([toc]) + Data(repeating: 0x22, count: 5)
+        var repacketizer = HAPOpusPacketRepacketizer(framesPerPacket: 2)
+        #expect(repacketizer.push(first) == nil)
+        let combined = repacketizer.push(second)
+        let packet = combined ?? Data()
+        #expect(packet.count == 2 + 2 + 300 + 5)
+        #expect(packet[0] == 0xFB)
+        #expect(packet[1] == 0x82) // VBR, 2 frames
+        // length = byte0 + byte1 * 4 = 252 + 12 * 4 = 300
+        #expect(packet[2] == 252)
+        #expect(packet[3] == 12)
+        #expect(packet[4] == 0x11)
+        #expect(packet[304] == 0x22)
     }
 
     @Test("Opus 16 kHz resamples and mixes a 48 kHz stereo 16-bit-rate capture")

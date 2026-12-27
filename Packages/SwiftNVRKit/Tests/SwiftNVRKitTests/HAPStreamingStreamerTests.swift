@@ -198,7 +198,7 @@ struct HAPStreamingStreamerTests {
 
     // MARK: Audio
 
-    @Test("Opus frames use the 48 kHz clock, TOC duration, marker on the first packet and SRTP")
+    @Test("Opus frames use the negotiated sample-rate clock, TOC duration, marker and SRTP")
     func audioEndToEnd() async throws {
         let videoKeys = try hapStreamingTestKeys(1)
         let audioKeys = try hapStreamingTestKeys(2)
@@ -207,7 +207,8 @@ struct HAPStreamingStreamerTests {
             audioPayloadType: 110,
             audioSSRC: 0x5566_7788,
             initialAudioSequenceNumber: 0xFFFE,
-            initialAudioTimestamp: 0xFFFF_FC00
+            initialAudioTimestamp: 0xFFFF_FC00,
+            audioClockRate: 16_000
         )
         let streamer = HAPLegacyStreamer(configuration: config, videoSRTPKeys: videoKeys, audioSRTPKeys: audioKeys, transport: transport)
 
@@ -216,7 +217,7 @@ struct HAPStreamingStreamerTests {
         #expect(await streamer.sendAudio(HAPLegacyAudioFrame(opusFrame: frame)) == 1)
         #expect(await streamer.sendAudio(HAPLegacyAudioFrame(opusFrame: frame)) == 1)
 
-        // Explicit CMTime timestamp: 1 second at 48 kHz = 48,000 ticks offset by the base.
+        // Explicit CMTime timestamp: 1 second at 16 kHz = 16,000 ticks offset by the base.
         let oneSecond = CMTime(value: 1, timescale: 1)
         #expect(await streamer.sendAudio(HAPLegacyAudioFrame(opusFrame: frame, timestamp: oneSecond)) == 1)
         // The internal clock continues after the explicitly timestamped frame.
@@ -226,7 +227,7 @@ struct HAPStreamingStreamerTests {
         #expect(await streamer.sendAudio(HAPLegacyAudioFrame(opusFrame: frame, timestamp: .invalid)) == 0)
         #expect(await streamer.sendAudio(HAPLegacyAudioFrame(opusFrame: Data())) == 0)
 
-        // A 60 ms Opus packet (TOC 0x18) advances the internal clock by 2880 samples from 0xBB40.
+        // A 60 ms Opus packet (TOC 0x18) at 0x3D00 advances the 16 kHz clock by 960 ticks.
         let silk60 = Data([0x18, 0x01, 0x02])
         #expect(await streamer.sendAudio(HAPLegacyAudioFrame(opusFrame: silk60)) == 1)
         #expect(transport.audio.count == 6)
@@ -234,7 +235,7 @@ struct HAPStreamingStreamerTests {
         let decrypted = try decrypt(transport.audio, keys: audioKeys)
         let headers = decrypted.map(\.header)
         #expect(headers.map(\.sequenceNumber) == [0xFFFE, 0xFFFF, 0x0000, 0x0001, 0x0002, 0x0003])
-        #expect(headers.map(\.timestamp) == [0xFFFF_FC00, 0xFFFF_FFC0, 0x0000_0380, 0x0000_B780, 0x0000_BB40, 0x0000_BF00])
+        #expect(headers.map(\.timestamp) == [0xFFFF_FC00, 0xFFFF_FD40, 0xFFFF_FE80, 0x0000_3A80, 0x0000_3BC0, 0x0000_3D00])
         #expect(headers.map(\.marker) == [true, false, false, false, false, false])
         #expect(headers.allSatisfy { $0.payloadType == 110 && $0.ssrc == 0x5566_7788 })
         #expect(decrypted.prefix(5).allSatisfy { Array($0.packet.dropFirst(12)) == [UInt8](frame) })
@@ -246,7 +247,27 @@ struct HAPStreamingStreamerTests {
         #expect(stats.videoAccessUnitsSent == 0)
         #expect(stats.droppedSamples == 2)
         #expect(stats.bytesSent == transport.audio.reduce(0) { $0 + $1.count })
-        #expect(stats.lastAudioRTPTimestamp == 0x0000_BF00)
+        #expect(stats.lastAudioRTPTimestamp == 0x0000_3D00)
+
+        // A 24 kHz HAP stream advances by 480 ticks per 20 ms and 1440 per 60 ms.
+        let transport24 = HAPStreamingRecordingTransport()
+        let config24 = HAPLegacyStreamerConfiguration(
+            audioSSRC: 0x5566_7788,
+            initialAudioSequenceNumber: 0,
+            initialAudioTimestamp: 0,
+            audioClockRate: 24_000
+        )
+        let streamer24 = HAPLegacyStreamer(
+            configuration: config24, videoSRTPKeys: videoKeys, audioSRTPKeys: audioKeys, transport: transport24)
+        #expect(await streamer24.sendAudio(HAPLegacyAudioFrame(opusFrame: opus20ms())) == 1)
+        #expect(await streamer24.sendAudio(HAPLegacyAudioFrame(opusFrame: silk60)) == 1)
+        let headers24 = try decrypt(transport24.audio, keys: audioKeys).map(\.header)
+        #expect(headers24.map(\.timestamp) == [0, 480])
+        let stats24 = await streamer24.currentStatistics()
+        #expect(stats24.lastAudioRTPTimestamp == 480)
+        #expect(await streamer24.sendAudio(HAPLegacyAudioFrame(opusFrame: Data([0x18, 0x03]))) == 1)
+        let headers24b = try decrypt(transport24.audio, keys: audioKeys).map(\.header)
+        #expect(headers24b.map(\.timestamp) == [0, 480, 1_920]) // 480 + 60 ms * 24 ticks/ms
     }
 
     // MARK: Timestamps
@@ -433,6 +454,8 @@ struct HAPStreamingStreamerTests {
         #expect(config.videoMaximumPacketSize == 1000)
         #expect(config.videoSSRC == videoSSRC)
         #expect(config.audioSSRC == audioSSRC)
+        #expect(config.sendRTCPReports)
+        config.sendRTCPReports = false
         config.initialVideoTimestamp = 0
         config.initialAudioTimestamp = 0
         config.initialVideoSequenceNumber = 0

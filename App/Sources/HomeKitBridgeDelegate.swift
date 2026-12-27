@@ -17,6 +17,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         let request: HAPLegacySetupEndpointsRequest
         let response: HAPLegacySetupEndpointsResponse
         let aid: Int
+        let transport: HAPUDPRTPTransport
     }
 
     private struct ActiveStream {
@@ -165,15 +166,23 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
 
     /// Stops any active HomeKit stream for a camera whose pipeline is being restarted or stopped.
     func stopStreams(forPipelineCameraID cameraID: String) {
-        guard activeStreams[cameraID] != nil else { return }
-        stopStream(cameraID: cameraID, matching: nil)
-        setStreamingStatus(cameraID: cameraID, state: .available)
+        let hadStream = activeStreams[cameraID] != nil
+        if hadStream {
+            stopStream(cameraID: cameraID, matching: nil)
+            setStreamingStatus(cameraID: cameraID, state: .available)
+        }
+        if let pending = pendingSetups.removeValue(forKey: cameraID) {
+            pending.transport.close()
+        }
     }
 
     /// Stops all active streams (bridge disabled, restarted or app quitting).
     func shutdown() {
         for cameraID in Array(activeStreams.keys) {
             stopStream(cameraID: cameraID, matching: nil)
+        }
+        for pending in pendingSetups.values {
+            pending.transport.close()
         }
         pendingSetups.removeAll()
         mediaRouter.removeAll()
@@ -199,19 +208,41 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(refusal.encodedTLV)
             return .success()
         }
-        // HAP spec 9.92: Accessory Address carries the accessory's own address (same IP version
-        // as the controller address), not the controller's address echoed back.
+        // HAP spec 9.92/11.9: bind local RTP/RTCP sockets now and report their ports in the
+        // Accessory Address so the controller can send RTCP feedback (RR/PLI/TMMBR) back.
+        let localAddress = localAddress(for: setup.controllerAddress)
+        let controller = setup.controllerAddress
+        let transport: HAPUDPRTPTransport
+        do {
+            transport = try HAPUDPRTPTransport(
+                address: controller.address,
+                videoPort: controller.videoRTPPort,
+                audioPort: controller.audioRTPPort,
+                ipVersion: controller.ipVersion,
+                localAddress: localAddress
+            )
+        } catch {
+            return .failure(.unableToCommunicate)
+        }
+        if let previous = pendingSetups.removeValue(forKey: cameraID) {
+            previous.transport.close()
+        }
         let accessoryAddress = HAPLegacyEndpointAddress(
-            ipVersion: setup.controllerAddress.ipVersion,
-            address: localAddress(for: setup.controllerAddress),
-            videoRTPPort: setup.controllerAddress.videoRTPPort,
-            audioRTPPort: setup.controllerAddress.audioRTPPort
+            ipVersion: controller.ipVersion,
+            address: localAddress,
+            videoRTPPort: transport.localVideoPort,
+            audioRTPPort: transport.localAudioPort
         )
         let response = HAPLegacySetupEndpointsResponse.respond(
             to: setup,
             accessoryAddress: accessoryAddress
         )
-        pendingSetups[cameraID] = PendingSetup(request: setup, response: response, aid: request.aid)
+        pendingSetups[cameraID] = PendingSetup(
+            request: setup,
+            response: response,
+            aid: request.aid,
+            transport: transport
+        )
         overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(response.encodedTLV)
         return .success()
     }
@@ -230,6 +261,10 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         switch selected.sessionControl.command {
         case .end:
             stopStream(cameraID: cameraID, matching: sessionID)
+            if let pending = pendingSetups[cameraID], pending.request.sessionID == sessionID {
+                pendingSetups.removeValue(forKey: cameraID)
+                pending.transport.close()
+            }
             setStreamingStatus(cameraID: cameraID, state: .available)
             return .success()
         case .suspend:
@@ -239,7 +274,13 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         case .resume:
             if activeStreams[cameraID]?.sessionID == sessionID { return .success() }
             return selected.video == nil ? .failure(.invalidValueInRequest) : startStream(cameraID: cameraID, selected: selected)
-        case .start, .reconfigure:
+        case .reconfigure:
+            if let active = activeStreams[cameraID], active.sessionID == sessionID {
+                active.sink.reconfigure(video: selected.video)
+                return .success()
+            }
+            return startStream(cameraID: cameraID, selected: selected)
+        case .start:
             return startStream(cameraID: cameraID, selected: selected)
         }
     }
@@ -259,18 +300,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
               let audioKeys = pending.response.audioSRTP?.srtpKeys else {
             return .failure(.unableToCommunicate)
         }
-        let address = pending.request.controllerAddress
-        let transport: HAPUDPRTPTransport
-        do {
-            transport = try HAPUDPRTPTransport(
-                address: address.address,
-                videoPort: address.videoRTPPort,
-                audioPort: address.audioRTPPort,
-                ipVersion: address.ipVersion
-            )
-        } catch {
-            return .failure(.unableToCommunicate)
-        }
+        let transport = pending.transport
 
         stopStream(cameraID: cameraID, matching: nil)
         // The camera's native H.264 stream rarely matches the live resolution/profile the
@@ -284,22 +314,47 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             videoTranscoder = nil
         }
         let parameterSets = videoTranscoder == nil ? mediaRouter.cachedParameterSets(for: cameraID) : nil
-        let configuration = HAPLegacyStreamerConfiguration.make(
+        var configuration = HAPLegacyStreamerConfiguration.make(
             selected: selected,
             setupResponse: pending.response,
             parameterSets: parameterSets
         )
+        // The pending-setup session owns the bound UDP sockets so a restarted RTP stream can
+        // reuse the same local ports; they are closed when the HAP session ends.
+        configuration.closeTransportOnStop = false
+        let feedbackHandler: @Sendable (HAPRTCPFeedback) -> Void = { [weak videoTranscoder] feedback in
+            switch feedback {
+            case .keyFrameRequested(let channel) where channel == .video:
+                videoTranscoder?.requestKeyFrame()
+            case .packetLoss(let channel, let fractionLost) where channel == .video:
+                if fractionLost > 0.01 {
+                    videoTranscoder?.noteCongestion()
+                }
+            case .bitrateLimit(let channel, let bitrateBps) where channel == .video:
+                videoTranscoder?.setExternalBitrateCap(bitrateBps)
+            default:
+                break
+            }
+        }
         let streamer = HAPLegacyStreamer(
             configuration: configuration,
             videoSRTPKeys: videoKeys,
             audioSRTPKeys: audioKeys,
-            transport: transport
+            transport: transport,
+            feedbackHandler: feedbackHandler
         )
+        transport.setRTCPHandler { [weak streamer] datagram, channel in
+            guard let streamer else { return }
+            Task {
+                await streamer.handleRTCP(datagram, channel: channel)
+            }
+        }
         let audioEncoder = Self.makeAudioEncoder(selected.audio)
         let sink = HomeKitCameraStreamSink(
             streamer: streamer,
             audioEncoder: audioEncoder,
-            videoTranscoder: videoTranscoder
+            videoTranscoder: videoTranscoder,
+            audioPacketTime: selected.audio?.packetTime
         )
         mediaRouter.setSink(sink, for: cameraID)
         activeStreams[cameraID] = ActiveStream(sessionID: sessionID, sink: sink, aid: pending.aid)
@@ -364,14 +419,24 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private static func makeAudioEncoder(_ audio: HAPLegacySelectedAudioParameters?) -> HAPAudioEncoder? {
         // The advertised legacy profile offers Opus; other codecs fall back to video-only.
         guard let audio, audio.codecType == HAPLegacySelectedAudioParameters.codecOpus else { return nil }
-        let sampleRate = audio.sampleRate == HAPLegacySelectedAudioParameters.sampleRate16kHz ? 16_000 : 24_000
+        let sampleRate = audio.sampleRateHertz.flatMap { $0 == 16_000 || $0 == 24_000 ? $0 : nil } ?? 16_000
         let channels = min(max(Int(audio.channels), 1), 2)
-        return HAPAudioEncoder(
+        // HAP packets can request 20, 30, 40 or 60 ms. AudioToolbox supports 10/20/40/60 ms
+        // packets directly; 30 ms is assembled by HAPOpusPacketRepacketizer from 10 ms frames.
+        let requestedPacketTime = Int(audio.packetTime)
+        let encoderPacketTime: Int
+        switch requestedPacketTime {
+        case 10, 20, 40, 60: encoderPacketTime = requestedPacketTime
+        case 30: encoderPacketTime = 10
+        default: encoderPacketTime = 20
+        }
+        return HAPAudioEncoder(configuration: HAPAudioEncoderConfiguration(
             codec: .opus,
             sampleRate: sampleRate,
             channels: channels,
-            bitrate: channels > 1 ? 48_000 : 32_000
-        )
+            bitrate: channels > 1 ? 48_000 : 32_000,
+            opusPacketTimeMs: encoderPacketTime
+        ))
     }
 
     // MARK: - HomeKit Secure Video (classic Camera Recording Management)
