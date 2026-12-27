@@ -162,6 +162,24 @@ public struct EncodedVideoFrame: Sendable {
     }
 }
 
+/// One decoded video frame handed to the pipeline's decoded-frame tap.
+///
+/// `pixelBuffer` is the decoded frame (32BGRA for the H.264 reader loop). The struct keeps the
+/// pixel buffer alive for the duration of the tap callback, even if the callback hands it off to
+/// another queue synchronously; consumers that keep it longer must retain it themselves (the
+/// pipeline recycles decoder output buffers once the reader loop moves on).
+/// `timestamp` is the same monotonic presentation timestamp (90 kHz timescale, starting at zero)
+/// used by `EncodedVideoFrame.timestamp` and `AudioTapChunk.timestamp`.
+public struct DecodedVideoFrame: @unchecked Sendable {
+    public let pixelBuffer: CVPixelBuffer
+    public let timestamp: CMTime
+
+    public init(pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
+        self.pixelBuffer = pixelBuffer
+        self.timestamp = timestamp
+    }
+}
+
 /// One decoded PCM audio chunk handed to the pipeline's audio tap (for live streaming audio
 /// encoding, e.g. Opus / AAC-ELD for HomeKit). Fires for every decoded AAC/G.711 chunk regardless
 /// of whether a UI is consuming `PipelineUpdate.audio` from `updates()`.
@@ -568,6 +586,7 @@ public final class CameraPipeline: @unchecked Sendable {
     private let previewIntervalBox = PreviewIntervalBox()
     private let videoTapBox = TapBox<EncodedVideoFrame>()
     private let audioTapBox = TapBox<AudioTapChunk>()
+    private let decodedFrameTapBox = TapBox<DecodedVideoFrame>()
     /// When false the stream is decoded for live preview/recording but no Vision detection runs
     /// (used for the main stream when a separate low-resolution detection stream is configured).
     public let enableDetection: Bool
@@ -656,6 +675,28 @@ public final class CameraPipeline: @unchecked Sendable {
     /// until it is replaced or cleared; capture owners weakly.
     public func setAudioTap(_ tap: (@Sendable (AudioTapChunk) -> Void)?) {
         audioTapBox.set(tap)
+    }
+
+    /// Installs (or removes, with `nil`) a tap that receives every decoded video frame as a
+    /// `CVPixelBuffer` together with its presentation timestamp. It fires for every frame the
+    /// H.264 decoder produces, independent of preview throttling (`setPreviewInterval`),
+    /// `generatePreview` and detection (`enableDetection`). The pixel buffer stays alive while the
+    /// callback runs; copy or retain it (for example `CVPixelBufferRetain` / hand it to an encoder
+    /// that retains its input) before returning if it is needed afterwards. Intended for HomeKit
+    /// Secure Video recording encoders fed from the camera's main stream.
+    ///
+    /// Like the video and audio taps, the callback runs synchronously on the pipeline's reader
+    /// task and must return quickly (encode into a bounded queue, never block). The pipeline
+    /// retains the closure until it is replaced or cleared; capture owners weakly. The tap stays
+    /// installed across stream reconnects. Thread-safe: may be called at any time.
+    public func setDecodedFrameTap(_ tap: (@Sendable (CVPixelBuffer, CMTime) -> Void)?) {
+        if let tap {
+            decodedFrameTapBox.set { frame in
+                tap(frame.pixelBuffer, frame.timestamp)
+            }
+        } else {
+            decodedFrameTapBox.set(nil)
+        }
     }
 
     /// Used when detection runs on a separate pipeline: tells this pipeline's event-mode
@@ -967,6 +1008,13 @@ public final class CameraPipeline: @unchecked Sendable {
             }
 
             frameIndex += 1
+
+            // Decoded-frame tap (HKSV recording): every decoded frame on the recording timeline,
+            // before preview throttling and independently of detection/preview generation.
+            if let decodedTap = decodedFrameTapBox.current() {
+                decodedTap(DecodedVideoFrame(pixelBuffer: pixelBuffer, timestamp: presentationTime))
+            }
+
             if enableDetection {
                 mailbox.put(DetectionMailbox.Item(pixelBuffer: pixelBuffer, presentationTime: presentationTime, frameIndex: frameIndex))
                 wakeContinuation.yield()
