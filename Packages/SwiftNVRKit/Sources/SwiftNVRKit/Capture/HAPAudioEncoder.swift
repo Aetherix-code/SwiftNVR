@@ -13,11 +13,15 @@ public enum HAPAudioCodec: String, Sendable, CaseIterable {
     /// MPEG-4 ER AAC-ELD with 480-sample frames (HAP mandates a 480-sample block size):
     /// 30 ms at 16 kHz, 20 ms at 24 kHz.
     case aacELD
+    /// MPEG-4 AAC-LC with 1024-sample frames, used for classic HomeKit Secure Video recording
+    /// (raw access units, one per packet, no ADTS). Supported at 8, 16, 24, 32, 44.1 and 48 kHz.
+    case aacLC
 
     public var formatID: AudioFormatID {
         switch self {
         case .opus: kAudioFormatOpus
         case .aacELD: kAudioFormatMPEG4AAC_ELD
+        case .aacLC: kAudioFormatMPEG4AAC
         }
     }
 
@@ -25,6 +29,7 @@ public enum HAPAudioCodec: String, Sendable, CaseIterable {
         switch self {
         case .opus: "Opus"
         case .aacELD: "AAC-ELD"
+        case .aacLC: "AAC-LC"
         }
     }
 
@@ -37,6 +42,9 @@ public enum HAPAudioCodec: String, Sendable, CaseIterable {
         case .aacELD:
             // ER AAC-ELD frame length is 480 samples at both 16 kHz (30 ms) and 24 kHz (20 ms).
             return 480
+        case .aacLC:
+            // AAC-LC frame length is 1024 samples at every sample rate.
+            return 1024
         }
     }
 
@@ -51,11 +59,15 @@ public enum HAPAudioCodec: String, Sendable, CaseIterable {
     ///   RTP timestamp by 960 regardless of the 16/24 kHz capture rate.
     /// - AAC-ELD: the RTP clock is the codec sample rate, so a 480-sample frame advances the
     ///   timestamp by 480 (30 ms at 16 kHz, 20 ms at 24 kHz).
+    /// - AAC-LC: 1024 samples per frame at the codec sample rate. (Not used for HKSV recording,
+    ///   which carries raw access units with explicit timestamps, but kept as a sane value.)
     public func rtpTimestampIncrement(forSampleRate sampleRate: Int) -> Int {
         switch self {
         case .opus:
             return frameSampleCount(forSampleRate: sampleRate) * 48_000 / max(1, sampleRate)
         case .aacELD:
+            return frameSampleCount(forSampleRate: sampleRate)
+        case .aacLC:
             return frameSampleCount(forSampleRate: sampleRate)
         }
     }
@@ -68,10 +80,24 @@ public enum HAPAudioCodec: String, Sendable, CaseIterable {
 /// HomeKit expects Opus at 16 kHz or 24 kHz (20 ms packets) or AAC-ELD at 16 kHz (30 ms packets)
 /// and 24 kHz (20 ms packets), mono or stereo, in variable bit-rate mode.
 public struct HAPAudioEncoderConfiguration: Sendable, Equatable {
-    /// Codec sample rates that HomeKit audio streaming can advertise.
+    /// Codec sample rates that HomeKit audio streaming can advertise (Opus / AAC-ELD).
     public static let supportedSampleRates = [16_000, 24_000]
     /// Channel counts the encoder can produce.
     public static let supportedChannelCounts = [1, 2]
+
+    /// Sample rates supported by `codec`.
+    ///
+    /// - Opus and AAC-ELD: 16 kHz and 24 kHz (HomeKit live streaming rates).
+    /// - AAC-LC: every standard MPEG-4 sampling frequency in the 8...48 kHz range, as used for
+    ///   classic HomeKit Secure Video recordings.
+    public static func supportedSampleRates(for codec: HAPAudioCodec) -> [Int] {
+        switch codec {
+        case .opus, .aacELD:
+            return supportedSampleRates
+        case .aacLC:
+            return [8_000, 16_000, 24_000, 32_000, 44_100, 48_000]
+        }
+    }
 
     public var codec: HAPAudioCodec
     /// Encoded (codec) sample rate in Hz: 16000 or 24000. Input chunks at other rates are
@@ -80,8 +106,10 @@ public struct HAPAudioEncoderConfiguration: Sendable, Equatable {
     /// Encoded channel count: 1 or 2. Input chunks with other channel counts are mixed by
     /// AudioToolbox.
     public var channels: Int
-    /// Average target bitrate in bits per second; 0 selects the default (24 kbps mono,
-    /// 32 kbps stereo). Encoding is variable bit-rate per frame around this average.
+    /// Average target bitrate in bits per second; 0 selects the default (Opus / AAC-ELD:
+    /// 24 kbps mono, 32 kbps stereo; AAC-LC: 64 kbps mono, 96 kbps stereo; AudioToolbox may
+    /// clamp lower at low sample rates). Encoding is variable bit-rate per frame around this
+    /// average.
     public var bitrate: Int
 
     public init(
@@ -97,12 +125,19 @@ public struct HAPAudioEncoderConfiguration: Sendable, Equatable {
     }
 
     public var isValid: Bool {
-        Self.supportedSampleRates.contains(sampleRate) && Self.supportedChannelCounts.contains(channels)
+        Self.supportedSampleRates(for: codec).contains(sampleRate)
+            && Self.supportedChannelCounts.contains(channels)
     }
 
     /// Bitrate passed to `kAudioConverterEncodeBitRate`.
     public var resolvedBitrate: Int {
-        bitrate > 0 ? bitrate : (channels > 1 ? 32_000 : 24_000)
+        if bitrate > 0 { return bitrate }
+        switch codec {
+        case .opus, .aacELD:
+            return channels > 1 ? 32_000 : 24_000
+        case .aacLC:
+            return channels > 1 ? 96_000 : 64_000
+        }
     }
 
     /// PCM samples per encoded packet at `sampleRate`.
@@ -123,6 +158,7 @@ public struct HAPAudioFrame: Sendable, Equatable {
     /// Raw codec packet without RTP header:
     /// - Opus: one self-contained Opus packet (TOC byte + frames, RFC 6716).
     /// - AAC-ELD: one raw AAC-ELD access unit (no ADTS header).
+    /// - AAC-LC: one raw AAC-LC access unit (no ADTS header), as needed by classic HKSV.
     public let data: Data
     /// Presentation timestamp of the frame's first PCM sample. Derived from the timestamp passed
     /// with the first chunk given to `encode(_:timestamp:)` and advanced by `frameDuration` per
@@ -163,7 +199,7 @@ public struct HAPAudioFrame: Sendable, Equatable {
         switch codec {
         case .opus:
             return data
-        case .aacELD:
+        case .aacELD, .aacLC:
             let size = data.count
             var payload = Data(capacity: 4 + size)
             payload.append(0x00)
@@ -198,7 +234,8 @@ public enum HAPAudioEncoderError: Error, LocalizedError, Sendable {
 // MARK: - Encoder
 
 /// Encodes decoded PCM `AudioChunk`s (non-interleaved Float32) into RTP-ready Opus or AAC-ELD
-/// frames using AudioToolbox's `AudioConverter`.
+/// frames, or raw AAC-LC access units for classic HomeKit Secure Video recording, using
+/// AudioToolbox's `AudioConverter`.
 ///
 /// AudioToolbox resamples from the chunk's sample rate and channel layout to the configured codec
 /// format in the same conversion, so 16 kHz, 24 kHz or 48 kHz camera audio (mono or stereo) can be
@@ -215,6 +252,8 @@ public enum HAPAudioEncoderError: Error, LocalizedError, Sendable {
 ///   per frame without ADTS. Use `HAPAudioFrame.rtpPayload` for the RFC 3640 AAC-hbr framing.
 ///   `audioSpecificConfig` provides the 3-byte MPEG-4 AudioSpecificConfig out-of-band (e.g. SDP
 ///   `config=`), while `magicCookie` holds AudioToolbox's decoder cookie.
+/// - AAC-LC: 1024-sample MPEG-4 AAC-LC frames; one raw access unit per frame without ADTS.
+///   `audioSpecificConfig` provides the 2-byte MPEG-4 AudioSpecificConfig (object type 2).
 ///
 /// The class is thread-safe (`@unchecked Sendable` with an internal lock); `encode`, `flush` and
 /// `reset` may be called from any thread, but calls are serialized.
@@ -225,9 +264,13 @@ public final class HAPAudioEncoder: @unchecked Sendable {
     /// `kAudioConverterDecompressionMagicCookie`; for Opus it is CoreAudio's 28-byte Opus config
     /// (not an RFC 7845 OpusHead). Not transmitted in RTP.
     public let magicCookie: Data
-    /// MPEG-4 AudioSpecificConfig for AAC-ELD (3 bytes: audio object type 39 = ER AAC-ELD,
-    /// sampling-frequency index, channel configuration, frameLengthFlag 0 = 480 samples).
-    /// Nil for Opus. Out-of-band only; never inside the RTP payload.
+    /// MPEG-4 AudioSpecificConfig:
+    /// - AAC-ELD: 3 bytes (audio object type 39 = ER AAC-ELD, sampling-frequency index,
+    ///   channel configuration, frameLengthFlag 0 = 480 samples).
+    /// - AAC-LC: 2 bytes (audio object type 2, sampling-frequency index, channel configuration,
+    ///   GASpecificConfig flags 0), matching `AACAudioConfiguration.resolvedAudioSpecificConfig`.
+    /// - Opus: nil.
+    /// Out-of-band only; never inside the RTP payload.
     public let audioSpecificConfig: Data?
 
     public var codec: HAPAudioCodec { configuration.codec }
@@ -275,9 +318,20 @@ public final class HAPAudioEncoder: @unchecked Sendable {
         }
         self.configuration = configuration
         self.magicCookie = Self.magicCookie(from: created)
-        self.audioSpecificConfig = configuration.codec == .aacELD
-            ? Self.aacEldAudioSpecificConfig(sampleRate: configuration.sampleRate, channels: configuration.channels)
-            : nil
+        switch configuration.codec {
+        case .opus:
+            self.audioSpecificConfig = nil
+        case .aacELD:
+            self.audioSpecificConfig = Self.aacEldAudioSpecificConfig(
+                sampleRate: configuration.sampleRate,
+                channels: configuration.channels
+            )
+        case .aacLC:
+            self.audioSpecificConfig = Self.aacLCAudioSpecificConfig(
+                sampleRate: configuration.sampleRate,
+                channels: configuration.channels
+            )
+        }
         self.converter = created
         self.inputSampleRate = Double(configuration.sampleRate)
         self.inputChannels = configuration.channels
@@ -430,14 +484,24 @@ public final class HAPAudioEncoder: @unchecked Sendable {
         guard status == noErr, let created else {
             throw HAPAudioEncoderError.converterCreationFailed(status)
         }
-        // Best-effort average bitrate; an unsupported value keeps the codec default bitrate.
-        var bitrate = UInt32(clamping: configuration.resolvedBitrate)
-        _ = AudioConverterSetProperty(
-            created,
-            kAudioConverterEncodeBitRate,
-            UInt32(MemoryLayout<UInt32>.size),
-            &bitrate
-        )
+        // Best-effort average bitrate. AudioToolbox rejects bitrates outside the encoder's
+        // supported range for a given sample rate / channel count (e.g. AAC-LC at 16 kHz mono
+        // rejects 64 kbps, 8 kHz mono rejects 32 kbps), so step down by halving until accepted.
+        // If nothing is accepted the codec default bitrate remains.
+        var bitrate = UInt32(clamping: max(configuration.resolvedBitrate, 1))
+        while true {
+            var candidate = bitrate
+            let status = AudioConverterSetProperty(
+                created,
+                kAudioConverterEncodeBitRate,
+                UInt32(MemoryLayout<UInt32>.size),
+                &candidate
+            )
+            if status == noErr || bitrate <= 8_000 {
+                break
+            }
+            bitrate /= 2
+        }
         return created
     }
 
@@ -479,6 +543,26 @@ public final class HAPAudioEncoder: @unchecked Sendable {
             UInt8((bits >> 8) & 0xFF),
             UInt8(bits & 0xFF),
         ])
+    }
+
+    /// MPEG-4 AudioSpecificConfig for AAC-LC (audio object type 2):
+    /// 5-bit audioObjectType (2), 4-bit samplingFrequencyIndex, 4-bit channelConfiguration,
+    /// GASpecificConfig frameLengthFlag 0 (1024 samples), dependsOnCoreCoder 0, extensionFlag 0
+    /// -> 16 bits = 2 bytes.
+    private static func aacLCAudioSpecificConfig(sampleRate: Int, channels: Int) -> Data? {
+        let frequencyIndex: UInt16
+        switch sampleRate {
+        case 48_000: frequencyIndex = 3
+        case 44_100: frequencyIndex = 4
+        case 32_000: frequencyIndex = 5
+        case 24_000: frequencyIndex = 6
+        case 16_000: frequencyIndex = 8
+        case 8_000: frequencyIndex = 11
+        default: return nil
+        }
+        guard channels == 1 || channels == 2 else { return nil }
+        let value = UInt16((2 << 11) | (Int(frequencyIndex) << 7) | (channels << 3))
+        return Data([UInt8(value >> 8), UInt8(value & 0xFF)])
     }
 
     private func prepareInputLocked(sampleRate: Double, channels: Int) throws {

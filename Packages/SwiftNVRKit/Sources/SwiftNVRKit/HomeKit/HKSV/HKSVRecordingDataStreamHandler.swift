@@ -1,0 +1,274 @@
+import Foundation
+
+/// Serves classic HomeKit Secure Video recording streams over HomeKit Data Stream (`dataSend`).
+///
+/// The home hub opens a `dataSend.open` request (`type: "ipcamera.recording"`) on the HDS
+/// connection whose `Setup Data Stream Transport` session belongs to a camera. This handler
+/// answers the open, then sends the camera pipeline's fMP4 initialization segment, its
+/// prebuffer fragments and every subsequent fragment as `dataSend.data` events, chunked to the
+/// 256 KiB HDS chunk size. A hub `dataSend.close` / `dataSend.ack`, a closed HDS connection or
+/// `closeStream` ends the stream. One stream per camera is active at a time.
+public actor HKSVRecordingDataStreamHandler {
+    private struct ActiveStream {
+        let cameraID: String
+        let streamID: UInt64
+        let connection: HAPDataStreamConnection
+        let pipeline: HKSVRecordingPipeline
+        let attachmentID: UUID
+        var task: Task<Void, Never>?
+    }
+
+    private var activeByCamera: [String: ActiveStream] = [:]
+    private var pendingOpens: Set<String> = []
+
+    public init() {}
+
+    /// Number of recording streams currently open.
+    public func activeStreamCount() -> Int {
+        activeByCamera.count
+    }
+
+    /// Camera ID of the active recording stream on a connection, if any.
+    public func activeCameraID(forConnection connectionID: UUID) -> String? {
+        activeByCamera.first(where: { $0.value.connection.id == connectionID })?.key
+    }
+
+    // MARK: - HDS dataSend handlers
+
+    /// Handles a controller `dataSend.open` request for `ipcamera.recording`.
+    public func handleOpenRequest(
+        connection: HAPDataStreamConnection,
+        message: HDSMessage,
+        pipelineProvider: @escaping @Sendable (String) async -> HKSVRecordingPipeline?
+    ) async {
+        guard let requestID = message.id else { return }
+        guard let cameraID = await connection.sessionContext else {
+            await reject(connection: connection, requestID: requestID, reason: .notAllowed)
+            return
+        }
+        guard let open = HDSOpenRequest(message: message),
+              open.target == HDSOpenRequest.controllerTarget || open.target == "home hub",
+              open.type == HDSOpenRequest.cameraRecordingType else {
+            await reject(connection: connection, requestID: requestID, reason: .unexpectedFailure)
+            return
+        }
+        guard activeByCamera[cameraID] == nil, !pendingOpens.contains(cameraID) else {
+            await reject(connection: connection, requestID: requestID, reason: .busy)
+            return
+        }
+        pendingOpens.insert(cameraID)
+        defer { pendingOpens.remove(cameraID) }
+
+        guard let pipeline = await pipelineProvider(cameraID) else {
+            await reject(connection: connection, requestID: requestID, reason: .notAllowed)
+            return
+        }
+        do {
+            try await connection.send(HDSDataSend.openResponse(requestID: requestID))
+        } catch {
+            return
+        }
+        let attachment = await pipeline.attachStream(
+            prebufferDuration: pipeline.configuration.prebufferDuration
+        )
+        activeByCamera[cameraID] = ActiveStream(
+            cameraID: cameraID,
+            streamID: open.streamID,
+            connection: connection,
+            pipeline: pipeline,
+            attachmentID: attachment.id,
+            task: nil
+        )
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.runStream(
+                cameraID: cameraID,
+                connection: connection,
+                streamID: open.streamID,
+                pipeline: pipeline,
+                attachment: attachment
+            )
+        }
+        if activeByCamera[cameraID]?.attachmentID == attachment.id {
+            activeByCamera[cameraID]?.task = task
+        } else {
+            task.cancel()
+        }
+    }
+
+    /// Handles a controller `dataSend.close` event.
+    public func handleCloseEvent(connection: HAPDataStreamConnection, message: HDSMessage) async {
+        guard let parsed = HDSDataSend.parseCloseEvent(message) else { return }
+        await handleHubEnd(connection: connection, streamID: parsed.streamID)
+    }
+
+    /// Handles a controller `dataSend.ack` event. Hubs send it when they have received
+    /// `endOfStream`; like HAP-NodeJS and HAP-python, it ends the stream.
+    public func handleAckEvent(connection: HAPDataStreamConnection, message: HDSMessage) async {
+        guard let parsed = HDSDataSend.parseAckEvent(message) else { return }
+        await handleHubEnd(connection: connection, streamID: parsed.streamID)
+    }
+
+    /// Ends any stream running on a closed HDS connection.
+    public func connectionClosed(connectionID: UUID) async {
+        let cameraIDs = activeByCamera.filter { $0.value.connection.id == connectionID }.map(\.key)
+        for cameraID in cameraIDs {
+            await stopStream(cameraID: cameraID, reason: .normal, notifyHub: false)
+        }
+    }
+
+    /// Closes the camera's active recording stream (if any), telling the hub why.
+    public func closeStream(cameraID: String, reason: HDSCloseReason) async {
+        await stopStream(cameraID: cameraID, reason: reason, notifyHub: true)
+    }
+
+    /// Closes every active recording stream.
+    public func closeAll() async {
+        for cameraID in Array(activeByCamera.keys) {
+            await stopStream(cameraID: cameraID, reason: .cancelled, notifyHub: true)
+        }
+    }
+
+    // MARK: - Streaming
+
+    private func handleHubEnd(connection: HAPDataStreamConnection, streamID: UInt64) async {
+        guard let cameraID = await connection.sessionContext,
+              let active = activeByCamera[cameraID],
+              active.connection.id == connection.id,
+              active.streamID == streamID else { return }
+        await stopStream(cameraID: cameraID, reason: .normal, notifyHub: false)
+    }
+
+    private func reject(
+        connection: HAPDataStreamConnection,
+        requestID: UInt64,
+        reason: HDSCloseReason
+    ) async {
+        try? await connection.send(HDSDataSend.openProtocolErrorResponse(requestID: requestID, reason: reason))
+    }
+
+    private func runStream(
+        cameraID: String,
+        connection: HAPDataStreamConnection,
+        streamID: UInt64,
+        pipeline: HKSVRecordingPipeline,
+        attachment: HKSVRecordingStreamAttachment
+    ) async {
+        var sequenceNumber: UInt64 = 1
+        var sentInitialization = false
+        var closeReasonToSend: HDSCloseReason? = .cancelled
+        do {
+            if let initSegment = attachment.initializationSegment {
+                try await sendFragment(
+                    connection: connection,
+                    streamID: streamID,
+                    data: initSegment,
+                    dataType: .mediaInitialization,
+                    sequenceNumber: sequenceNumber
+                )
+                sentInitialization = true
+                sequenceNumber += 1
+            }
+            for segment in attachment.bufferedSegments {
+                if Task.isCancelled { break }
+                guard sentInitialization else { break }
+                try await sendFragment(
+                    connection: connection,
+                    streamID: streamID,
+                    data: segment.data,
+                    dataType: .mediaFragment,
+                    sequenceNumber: sequenceNumber
+                )
+                sequenceNumber += 1
+            }
+            if !Task.isCancelled {
+                streamLoop: for await event in attachment.events {
+                    if Task.isCancelled { break }
+                    switch event {
+                    case .initialization(let data):
+                        guard !sentInitialization else { continue }
+                        try await sendFragment(
+                            connection: connection,
+                            streamID: streamID,
+                            data: data,
+                            dataType: .mediaInitialization,
+                            sequenceNumber: sequenceNumber
+                        )
+                        sentInitialization = true
+                        sequenceNumber += 1
+                    case .segment(let segment):
+                        guard sentInitialization else { continue }
+                        try await sendFragment(
+                            connection: connection,
+                            streamID: streamID,
+                            data: segment.data,
+                            dataType: .mediaFragment,
+                            sequenceNumber: sequenceNumber
+                        )
+                        sequenceNumber += 1
+                    case .failed:
+                        closeReasonToSend = .unexpectedFailure
+                        break streamLoop
+                    }
+                }
+            }
+        } catch {
+            closeReasonToSend = nil
+        }
+        await finishActiveStream(
+            cameraID: cameraID,
+            attachmentID: attachment.id,
+            pipeline: pipeline,
+            closeReason: closeReasonToSend,
+            connection: connection,
+            streamID: streamID
+        )
+    }
+
+    private func sendFragment(
+        connection: HAPDataStreamConnection,
+        streamID: UInt64,
+        data: Data,
+        dataType: HDSDataSendPacketType,
+        sequenceNumber: UInt64
+    ) async throws {
+        let events = HDSDataSend.dataEvents(
+            streamID: streamID,
+            dataType: dataType,
+            dataSequenceNumber: sequenceNumber,
+            data: data,
+            endOfStream: false
+        )
+        for event in events {
+            if Task.isCancelled { throw CancellationError() }
+            try await connection.send(event)
+        }
+    }
+
+    private func finishActiveStream(
+        cameraID: String,
+        attachmentID: UUID,
+        pipeline: HKSVRecordingPipeline,
+        closeReason: HDSCloseReason?,
+        connection: HAPDataStreamConnection,
+        streamID: UInt64
+    ) async {
+        guard let active = activeByCamera[cameraID], active.attachmentID == attachmentID else { return }
+        activeByCamera[cameraID] = nil
+        if let closeReason {
+            try? await connection.send(HDSDataSend.closeEvent(streamID: streamID, reason: closeReason))
+        }
+        await pipeline.detachStream(id: attachmentID)
+    }
+
+    private func stopStream(cameraID: String, reason: HDSCloseReason, notifyHub: Bool) async {
+        guard let active = activeByCamera.removeValue(forKey: cameraID) else { return }
+        active.task?.cancel()
+        if notifyHub {
+            try? await active.connection.send(
+                HDSDataSend.closeEvent(streamID: active.streamID, reason: reason)
+            )
+        }
+        await active.pipeline.detachStream(id: active.attachmentID)
+    }
+}

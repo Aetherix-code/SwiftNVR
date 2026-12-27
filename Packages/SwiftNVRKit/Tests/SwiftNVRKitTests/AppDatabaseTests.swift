@@ -85,7 +85,7 @@ struct AppDatabaseTests {
         camera.recordingMode = .events
         camera.sendToInbox = true
         camera.useONVIFMotionTrigger = true
-        camera.homeKitMode = .hksv2
+        camera.homeKitEnabled = true
         try db.saveCamera(camera)
 
         let reloaded = try #require(try db.fetchCameras().first)
@@ -102,7 +102,7 @@ struct AppDatabaseTests {
         #expect(reloaded.recordingMode == .events)
         #expect(reloaded.sendToInbox)
         #expect(reloaded.useONVIFMotionTrigger)
-        #expect(reloaded.homeKitMode == .hksv2)
+        #expect(reloaded.homeKitEnabled)
         #expect(reloaded.isLive)
 
         var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())
@@ -369,5 +369,113 @@ struct AppDatabaseTests {
         #expect(loaded.width == width)
         #expect(loaded.height == height)
         #expect(SnapshotStore.load(path: path + ".missing") == nil)
+    }
+
+    @Test("HomeKit Secure Video per-camera state persists in SQLite")
+    func homeKitCameraRecordingStateRoundTrip() throws {
+        let db = try AppDatabase(inMemory: true)
+        let selected = try HKSVSelectedRecordingConfiguration(tlv: HKSVSelectedRecordingConfiguration(
+            recording: .default(prebufferMs: 4000, fragmentMs: 4000),
+            video: HKSVVideoRecordingConfiguration(
+                codecType: .h264,
+                profiles: [2],
+                levels: [2],
+                bitrateKbps: 2000,
+                iframeIntervalMs: 4000,
+                attributes: [HKSVVideoAttributes(width: 1920, height: 1080, frameRate: 30)]
+            ),
+            audio: HKSVAudioRecordingConfiguration(
+                codecType: .aacLC,
+                channels: 1,
+                bitrateMode: .variable,
+                sampleRates: [.khz16],
+                maxAudioBitrateKbps: 64
+            )
+        ).encoded)
+        #expect(selected.videoWidth == 1920)
+
+        var state = HKSVCameraRecordingState(
+            selectedConfigurationData: selected.encoded,
+            recordingActive: true,
+            recordingAudioActive: false,
+            homeKitCameraActive: true,
+            eventSnapshotsActive: false,
+            periodicSnapshotsActive: true
+        )
+        try db.saveHomeKitCameraRecordingState(state, cameraID: "cam-1")
+        let loaded = try #require(try db.homeKitCameraRecordingStates()["cam-1"])
+        #expect(loaded == state)
+        #expect(loaded.selectedConfiguration?.videoHeight == 1080)
+        #expect(loaded.selectedConfiguration?.audioSampleRateHz == 16_000)
+
+        state.recordingActive = false
+        state.recordingAudioActive = true
+        state.eventSnapshotsActive = true
+        try db.saveHomeKitCameraRecordingState(state, cameraID: "cam-1")
+        #expect(try db.homeKitCameraRecordingStates()["cam-1"] == state)
+
+        try db.deleteHomeKitCameraRecordingState(cameraID: "cam-1")
+        #expect(try db.homeKitCameraRecordingStates().isEmpty)
+    }
+
+    @Test("v18 migration converts homeKitMode to homeKitEnabled and creates the recording state table")
+    func v18Migration() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("swiftnvr-v18-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("legacy.sqlite").path
+        do {
+            let connection = try SQLiteConnection(path: path)
+            try connection.execute("CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
+            for version in ["v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17"] {
+                try connection.run(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                    [.text(version), .double(0)]
+                )
+            }
+            try connection.execute("""
+                CREATE TABLE camera (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    host TEXT NOT NULL,
+                    codec TEXT NOT NULL,
+                    resolution TEXT NOT NULL,
+                    isDetecting INTEGER NOT NULL,
+                    sortOrder INTEGER NOT NULL,
+                    detectionObjectsOverride TEXT,
+                    detectionConfidenceOverride REAL,
+                    detectionMinObjectSizeOverride REAL,
+                    detectionFPSOverride INTEGER,
+                    rtspURL TEXT NOT NULL,
+                    detectionURL TEXT,
+                    recordingMode TEXT NOT NULL DEFAULT 'off',
+                    sendToInbox INTEGER NOT NULL DEFAULT 0,
+                    useONVIFMotionTrigger INTEGER NOT NULL DEFAULT 0,
+                    homeKitMode TEXT NOT NULL DEFAULT 'off'
+                );
+                INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder, rtspURL, recordingMode, homeKitMode)
+                VALUES ('cam-on', 'Porch', 'RTSP', '192.168.1.2', 'H.264', '', 1, 0, 'rtsp://192.168.1.2/stream', 'events', 'legacyRTP');
+                INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder, rtspURL, recordingMode, homeKitMode)
+                VALUES ('cam-off', 'Garage', 'RTSP', '192.168.1.3', 'H.264', '', 1, 1, 'rtsp://192.168.1.3/stream', 'off', 'off');
+                INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder, rtspURL, recordingMode, homeKitMode)
+                VALUES ('cam-v2', 'Mamad', 'RTSP', '192.168.1.4', 'H.264', '', 1, 2, 'rtsp://192.168.1.4/stream', 'off', 'hksv2');
+                """)
+        }
+        let db = try AppDatabase(path: path)
+        let cameras = try db.fetchCameras()
+        #expect(cameras.first(where: { $0.id == "cam-on" })?.homeKitEnabled == true)
+        #expect(cameras.first(where: { $0.id == "cam-off" })?.homeKitEnabled == false)
+        #expect(cameras.first(where: { $0.id == "cam-v2" })?.homeKitEnabled == true)
+        #expect(try db.homeKitCameraRecordingStates().isEmpty)
+        try db.saveHomeKitCameraRecordingState(HKSVCameraRecordingState(), cameraID: "cam-on")
+        #expect(try db.homeKitCameraRecordingStates()["cam-on"] != nil)
+
+        let connection = try SQLiteConnection(path: path)
+        let columns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+        #expect(columns.contains("homeKitEnabled"))
+        #expect(!columns.contains("homeKitMode"))
+        let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
+        #expect(applied.contains("v18"))
     }
 }

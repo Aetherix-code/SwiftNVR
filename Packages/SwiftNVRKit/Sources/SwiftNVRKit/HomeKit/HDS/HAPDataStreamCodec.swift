@@ -133,7 +133,7 @@ public enum HDSCodec {
             encodeData(data, into: &bytes)
         case .uuid(let uuid):
             bytes.append(0x05)
-            bytes.append(contentsOf: HKSVUUID.data(from: uuid))
+            bytes.append(contentsOf: HAPUUIDBytes.data(from: uuid))
         case .date(let date):
             bytes.append(0x06)
             appendLittleEndian(date.timeIntervalSinceReferenceDate.bitPattern, to: &bytes)
@@ -273,7 +273,7 @@ public enum HDSCodec {
                 return .null
             case 0x05:
                 let raw = try readBytes(16)
-                let uuid = try HKSVUUID.requireUUID(Data(raw), field: "HDS UUID")
+                let uuid = try HAPUUIDBytes.requireUUID(Data(raw), field: "HDS UUID")
                 return track(.uuid(uuid))
             case 0x06:
                 let bits = try readUnsigned(UInt64.self)
@@ -836,22 +836,22 @@ public struct HAPDataStreamSetupRequest: Sendable, Equatable {
 
     public var encoded: Data {
         TLV8([
-            TLV8.Item(type: 0x01, value: HKSVTLV.uint8(command.rawValue)),
-            TLV8.Item(type: 0x02, value: HKSVTLV.uint8(transportType)),
+            TLV8.Item(type: 0x01, value: HAPTLV.uint8(command.rawValue)),
+            TLV8.Item(type: 0x02, value: HAPTLV.uint8(transportType)),
             TLV8.Item(type: 0x03, value: controllerKeySalt),
         ]).encoded
     }
 
     public static func decode(_ data: Data) throws -> HAPDataStreamSetupRequest {
-        let tlv = try HKSVTLV.decode(data)
-        let commandRaw = try HKSVTLV.requireUInt8(tlv, 0x01, "Setup Data Stream Transport.Session Command")
+        let tlv = try HAPTLV.decode(data)
+        let commandRaw = try HAPTLV.requireUInt8(tlv, 0x01, "Setup Data Stream Transport.Session Command")
         guard let command = Command(rawValue: commandRaw) else {
-            throw HKSV2TLVError.invalidValue(field: "Setup Data Stream Transport.Session Command", value: "\(commandRaw)")
+            throw HAPTLVError.invalidValue(field: "Setup Data Stream Transport.Session Command", value: "\(commandRaw)")
         }
-        let transportType = try HKSVTLV.requireUInt8(tlv, 0x02, "Setup Data Stream Transport.Transport Type")
-        let salt = try HKSVTLV.requireData(tlv, 0x03, "Setup Data Stream Transport.Controller Key Salt")
+        let transportType = try HAPTLV.requireUInt8(tlv, 0x02, "Setup Data Stream Transport.Transport Type")
+        let salt = try HAPTLV.requireData(tlv, 0x03, "Setup Data Stream Transport.Controller Key Salt")
         guard salt.count == keySaltLength else {
-            throw HKSV2TLVError.invalidFieldLength(
+            throw HAPTLVError.invalidFieldLength(
                 field: "Setup Data Stream Transport.Controller Key Salt", expected: "32", actual: salt.count
             )
         }
@@ -884,9 +884,9 @@ public struct HAPDataStreamSetupResponse: Sendable, Equatable {
     }
 
     public var encoded: Data {
-        var items: [TLV8.Item] = [TLV8.Item(type: 0x01, value: HKSVTLV.uint8(status.rawValue))]
+        var items: [TLV8.Item] = [TLV8.Item(type: 0x01, value: HAPTLV.uint8(status.rawValue))]
         if let listeningPort {
-            let parameters = TLV8([TLV8.Item(type: 0x01, value: HKSVTLV.uint16LE(listeningPort))]).encoded
+            let parameters = TLV8([TLV8.Item(type: 0x01, value: HAPTLV.uint16LE(listeningPort))]).encoded
             items.append(TLV8.Item(type: 0x02, value: parameters))
         }
         if let accessoryKeySalt {
@@ -896,20 +896,20 @@ public struct HAPDataStreamSetupResponse: Sendable, Equatable {
     }
 
     public static func decode(_ data: Data) throws -> HAPDataStreamSetupResponse {
-        let tlv = try HKSVTLV.decode(data)
-        let statusRaw = try HKSVTLV.requireUInt8(tlv, 0x01, "Setup Data Stream Transport Response.Status")
+        let tlv = try HAPTLV.decode(data)
+        let statusRaw = try HAPTLV.requireUInt8(tlv, 0x01, "Setup Data Stream Transport Response.Status")
         guard let status = HAPDataStreamSetupStatus(rawValue: statusRaw) else {
-            throw HKSV2TLVError.invalidValue(field: "Setup Data Stream Transport Response.Status", value: "\(statusRaw)")
+            throw HAPTLVError.invalidValue(field: "Setup Data Stream Transport Response.Status", value: "\(statusRaw)")
         }
         var port: UInt16?
         if let parametersData = tlv.value(ofType: 0x02) {
-            let parameters = try HKSVTLV.decode(parametersData)
-            port = try HKSVTLV.requireUInt16LE(parameters, 0x01, "Transport Session Parameters.TCP Listening Port")
+            let parameters = try HAPTLV.decode(parametersData)
+            port = try HAPTLV.requireUInt16LE(parameters, 0x01, "Transport Session Parameters.TCP Listening Port")
         }
         var salt: Data?
         if let saltData = tlv.value(ofType: 0x03) {
             guard saltData.count == HAPDataStreamSetupRequest.keySaltLength else {
-                throw HKSV2TLVError.invalidFieldLength(
+                throw HAPTLVError.invalidFieldLength(
                     field: "Setup Data Stream Transport Response.Accessory Key Salt", expected: "32", actual: saltData.count
                 )
             }

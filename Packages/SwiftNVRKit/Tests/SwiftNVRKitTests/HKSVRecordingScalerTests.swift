@@ -115,7 +115,7 @@ extension HKSVRecordingTests {
         #expect(HKSVFrameScalerConfiguration().height == 720)
         #expect(HKSVFrameScalerConfiguration(width: 1279, height: 720).validationError != nil)
         #expect(HKSVFrameScalerConfiguration(width: 8, height: 8).validationError != nil)
-        #expect(throws: HKSVFrameScalerError.invalidConfiguration("width and height must be even for 4:2:0 HEVC encoding")) {
+        #expect(throws: HKSVFrameScalerError.invalidConfiguration("width and height must be even for 4:2:0 encoding")) {
             _ = try HKSVFrameScaler(configuration: HKSVFrameScalerConfiguration(width: 641, height: 360))
         }
 
@@ -237,17 +237,4 @@ extension HKSVRecordingTests {
         }
     }
 
-    @Test func hevcCodecStringFormattingHelpers() {
-        // RFC 6381 lists general_profile_compatibility_flags bit-reversed: 0x60000000 -> 6.
-        #expect(HKSVHEVCCodecString.reverseBits32(0x6000_0000) == 6)
-        #expect(HKSVHEVCCodecString.reverseBits32(0x0000_0000) == 0)
-        #expect(HKSVHEVCCodecString.reverseBits32(0x8000_0000) == 1)
-        // Constraint bytes drop trailing zero bytes; all-zero flags are omitted.
-        #expect(HKSVHEVCCodecString.constraintBytes(0xB000_0000_0000) == "b0")
-        #expect(HKSVHEVCCodecString.constraintBytes(0x9000_0000_0000) == "90")
-        #expect(HKSVHEVCCodecString.constraintBytes(0xB000_0000_00FF) == "b000000000ff")
-        #expect(HKSVHEVCCodecString.constraintBytes(0x0000_0000_00FF) == "0000000000ff")
-        #expect(HKSVHEVCCodecString.constraintBytes(0) == nil)
-        #expect(HKSVHEVCCodecString.fallback == "hvc1.1.6.L93.b0")
-    }
 }

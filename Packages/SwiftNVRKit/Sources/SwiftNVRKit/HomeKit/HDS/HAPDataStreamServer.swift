@@ -35,12 +35,22 @@ public struct HAPDataStreamPreparedSession: Sendable, Equatable {
     public let port: UInt16
     public let accessoryKeySalt: Data
     public let keyMaterial: HDSKeyMaterial
+    /// Opaque owner tag supplied by the accessory (for camera HDS, the camera ID), exposed to
+    /// HDS message handlers on the identified connection.
+    public let context: String?
 
-    public init(id: UUID, port: UInt16, accessoryKeySalt: Data, keyMaterial: HDSKeyMaterial) {
+    public init(
+        id: UUID,
+        port: UInt16,
+        accessoryKeySalt: Data,
+        keyMaterial: HDSKeyMaterial,
+        context: String? = nil
+    ) {
         self.id = id
         self.port = port
         self.accessoryKeySalt = accessoryKeySalt
         self.keyMaterial = keyMaterial
+        self.context = context
     }
 }
 
@@ -48,6 +58,7 @@ public struct HAPDataStreamPreparedSession: Sendable, Equatable {
 struct HAPDataStreamIdentifiedSession: Sendable {
     let sessionID: UUID
     let keyMaterial: HDSKeyMaterial
+    let context: String?
 }
 
 /// Handler for incoming HDS events and requests.
@@ -147,7 +158,11 @@ public actor HAPDataStreamServer {
     ///   - hapSharedSecret: The 32-byte Pair Verify shared secret of the HAP connection that
     ///     received `Setup Data Stream Transport`.
     ///   - controllerKeySalt: The 32-byte salt from the setup write.
-    public func prepareSession(hapSharedSecret: Data, controllerKeySalt: Data) async throws -> HAPDataStreamPreparedSession {
+    public func prepareSession(
+        hapSharedSecret: Data,
+        controllerKeySalt: Data,
+        context: String? = nil
+    ) async throws -> HAPDataStreamPreparedSession {
         if preparedSessions.count >= configuration.maxPreparedSessions {
             throw HAPDataStreamError.sessionLimitReached
         }
@@ -163,7 +178,8 @@ public actor HAPDataStreamServer {
             id: id,
             port: port,
             accessoryKeySalt: accessoryKeySalt,
-            keyMaterial: keyMaterial
+            keyMaterial: keyMaterial,
+            context: context
         )
         let timeout = configuration.preparedSessionTimeout
         let timeoutTask = Task { [weak self] in
@@ -180,11 +196,12 @@ public actor HAPDataStreamServer {
     /// response TLV (`busy` or `genericError`).
     public func handleSetupDataStreamTransportWrite(
         _ writeValue: Data,
-        hapSharedSecret: Data
+        hapSharedSecret: Data,
+        context: String? = nil
     ) async throws -> Data {
         let request = try HAPDataStreamSetupRequest.decode(writeValue)
         guard request.transportType == HAPDataStreamSetupRequest.transportTypeHomeKitDataStream else {
-            throw HKSV2TLVError.invalidValue(
+            throw HAPTLVError.invalidValue(
                 field: "Setup Data Stream Transport.Transport Type",
                 value: "\(request.transportType)"
             )
@@ -192,7 +209,8 @@ public actor HAPDataStreamServer {
         do {
             let session = try await prepareSession(
                 hapSharedSecret: hapSharedSecret,
-                controllerKeySalt: request.controllerKeySalt
+                controllerKeySalt: request.controllerKeySalt,
+                context: context
             )
             let response = HAPDataStreamSetupResponse(
                 status: .success,
@@ -322,7 +340,11 @@ public actor HAPDataStreamServer {
             }
             entry.timeoutTask.cancel()
             preparedSessions.removeValue(forKey: id)
-            return HAPDataStreamIdentifiedSession(sessionID: id, keyMaterial: entry.session.keyMaterial)
+            return HAPDataStreamIdentifiedSession(
+                sessionID: id,
+                keyMaterial: entry.session.keyMaterial,
+                context: entry.session.context
+            )
         }
         return nil
     }
@@ -394,6 +416,9 @@ public actor HAPDataStreamConnection {
 
     private var frameBuffer = HDSFrameBuffer()
     private var keyMaterial: HDSKeyMaterial?
+    /// Owner tag of the prepared session that authenticated this connection (camera ID for HDS
+    /// sessions prepared by a camera's `Setup Data Stream Transport` handler).
+    public private(set) var sessionContext: String?
     private var readCounter: UInt64 = 0
     private var writeCounter: UInt64 = 0
     private var state: State = .unidentified
@@ -535,6 +560,7 @@ public actor HAPDataStreamConnection {
                     throw HAPDataStreamError.authenticationFailed
                 }
                 keyMaterial = identified.keyMaterial
+                sessionContext = identified.context
                 readCounter = 0
                 writeCounter = 0
                 state = .expectingHello

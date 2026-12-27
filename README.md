@@ -114,20 +114,16 @@ cd Packages/SwiftNVRKit && swift test
 - **HomeKit bridge** — **Settings → HomeKit** enables a native HomeKit Accessory Protocol
   bridge implemented with Network.framework and CryptoKit (no third-party HAP stack). It
   advertises a `_hap._tcp` bridge accessory with QR/setup code pairing (SRP Pair Setup,
-  Pair Verify, encrypted sessions, pairings and failed-attempt lockout), persists identity and
-  paired controllers in SQLite, and publishes bridged camera accessories with Accessory
-  Information, camera streaming/recording service profiles and a Motion sensor driven by
-  detection activity. Each camera has a **HomeKit** mode in its editor and in Settings →
-  HomeKit: **Off**, **Automatic**, **Legacy RTP** or **HKSV v2**. Multiple camera modes can
-  coexist in one bridge. Legacy RTP live view (H.264 + Opus over SRTP), camera snapshot
-  `/resource` requests, HomeKit Data Stream setup, and HKSV v2 (HAP 17.99) services are wired:
-  the v2 profile publishes Camera Capabilities, Global Operating Mode, Motion Zones, Buffer
-  Management, Multi-Tier RTP, WebRTC Stream Management, Recording Management, Key Management
-  and Client Certificate Management; the app handles CSR/certificate, Camera Key, publishing
-  point and buffer commands, and encodes a 720p HEVC + Opus buffer for CMAF clip upload.
-  Remaining HomeKit work: WebRTC live view and multi-tier RTP media, classic HDS dataSend
-  recording streams, multi-tier video ladder encoding, and validation against a real Apple
-  Home hub (certificate provisioning, CMAF ingest, HDS keys).
+  Pair Verify, encrypted sessions, pairings and failed-attempt lockout), persists identity,
+  paired controllers and per-camera HKSV state in SQLite, and publishes each camera that is
+  switched on in its editor or in Settings → HomeKit. An exposed camera appears as a bridged
+  accessory with live H.264 + Opus video/audio over SRTP (legacy RTP), `/resource` snapshots,
+  a Motion sensor driven by detection activity, and classic HomeKit Secure Video:
+  CameraOperatingMode, CameraRecordingManagement and DataStreamTransportManagement. The
+  recording pipeline re-encodes decoded camera frames with VideoToolbox H.264 at the hub's
+  selected resolution (1080p when the source allows, letterboxed otherwise) with AAC-LC audio,
+  muxes keyframe-aligned 4 s fragmented-MP4 fragments, keeps a prebuffer ring, and streams
+  them to the home hub over HDS `dataSend` when motion triggers a recording.
 - **RTSP keep-alive and recovery** — `GET_PARAMETER` keep-alives keep the camera session alive
   past its ~30 s timeout; a watchdog ends a stream that stops delivering packets and the app
   reconnects automatically after a drop. Detection runs in its own task so slow object classes
@@ -147,7 +143,7 @@ cd Packages/SwiftNVRKit && swift test
 ## Not implemented yet
 
 - H.265 streams (H.264 only)
-- HomeKit WebRTC live view / multi-tier RTP and real Apple Home hub validation (pairing, legacy RTP live view, snapshots, HKSV v2 services, provisioning and single-tier HKSV recording/CMAF upload are implemented)
+- Validation of HomeKit pairing, live view, snapshots and HKSV recording against a real Apple Home hub (implemented and verified locally with protocol probes; HKSV v2 / HAP 17.99 was removed)
 - Notifications and remote/pairing clients
 
 ## Building & distribution

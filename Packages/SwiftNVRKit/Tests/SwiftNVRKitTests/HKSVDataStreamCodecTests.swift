@@ -304,19 +304,19 @@ struct HKSVDataStreamCodecTests {
         #expect(HAPDataStreamSetupStatus.genericError.rawValue == 1)
 
         // Validation.
-        #expect(throws: HKSV2TLVError.self) {
+        #expect(throws: HAPTLVError.self) {
             _ = try HAPDataStreamSetupRequest.decode(hexData("010100020100")) // missing salt
         }
-        #expect(throws: HKSV2TLVError.self) {
+        #expect(throws: HAPTLVError.self) {
             _ = try HAPDataStreamSetupRequest.decode(hexData("0101000201000310") + Data(repeating: 0, count: 16)) // short salt
         }
-        #expect(throws: HKSV2TLVError.self) {
+        #expect(throws: HAPTLVError.self) {
             _ = try HAPDataStreamSetupRequest.decode(hexData("0101010201000320") + controllerSalt) // unknown command
         }
-        #expect(throws: HKSV2TLVError.self) {
+        #expect(throws: HAPTLVError.self) {
             _ = try HAPDataStreamSetupResponse.decode(Data([0x01, 0x01, 0x09])) // unknown status
         }
-        #expect(throws: HKSV2TLVError.self) {
+        #expect(throws: HAPTLVError.self) {
             _ = try HAPDataStreamSetupResponse.decode(Data([0x01, 0x01, 0x00, 0x03, 0x02, 0x00, 0x00])) // short salt
         }
     }
@@ -374,7 +374,7 @@ struct HKSVDataStreamCodecTests {
         #expect(parsedOpen.target == "controller")
         #expect(parsedOpen.type == "ipcamera.recording")
         #expect(parsedOpen.reason == "record")
-        #expect(parsedOpen.metadata?["sensorUUID"]?.dataValue == HKSVUUID.data(from: sensorUUID))
+        #expect(parsedOpen.metadata?["sensorUUID"]?.dataValue == HAPUUIDBytes.data(from: sensorUUID))
 
         // Snapshot open has no metadata unless given.
         let snapshotOpen = HDSOpenRequest(streamID: 3, type: HDSOpenRequest.cameraSnapshotType, reason: "snapshot")

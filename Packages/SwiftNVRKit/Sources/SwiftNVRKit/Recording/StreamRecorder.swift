@@ -740,7 +740,9 @@ private final class SegmentWriter {
         assetWriter.finishWriting {
             semaphore.signal()
         }
-        if semaphore.wait(timeout: .now() + 5) == .timedOut {
+        // Allow AVAssetWriter enough time to finalize the movie trailer under heavy system load;
+        // timing out too early discards the whole open clip.
+        if semaphore.wait(timeout: .now() + 15) == .timedOut {
             assetWriter.cancelWriting()
             try? FileManager.default.removeItem(at: url)
         } else if assetWriter.status != .completed {

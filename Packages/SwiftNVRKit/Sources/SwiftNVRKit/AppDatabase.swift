@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -82,7 +82,7 @@ public final class AppDatabase: @unchecked Sendable {
                         recordingMode TEXT NOT NULL DEFAULT 'off',
                         sendToInbox INTEGER NOT NULL DEFAULT 0,
                         useONVIFMotionTrigger INTEGER NOT NULL DEFAULT 0,
-                        homeKitMode TEXT NOT NULL DEFAULT 'off'
+                        homeKitEnabled INTEGER NOT NULL DEFAULT 0
                     );
                     CREATE TABLE event (
                         id TEXT PRIMARY KEY,
@@ -411,6 +411,42 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v18") {
+                try connection.transaction {
+                    // Per-camera HomeKit exposure is a simple on/off switch, and classic HKSV
+                    // recording state (hub-selected configuration and switches) is persisted.
+                    let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                    if !cameraColumns.contains("homeKitEnabled") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN homeKitEnabled INTEGER NOT NULL DEFAULT 0")
+                    }
+                    if cameraColumns.contains("homeKitMode") {
+                        try connection.execute("""
+                            UPDATE camera
+                            SET homeKitEnabled = CASE
+                                WHEN homeKitMode IS NOT NULL AND homeKitMode != 'off' THEN 1
+                                ELSE 0
+                            END
+                            """)
+                        try connection.execute("ALTER TABLE camera DROP COLUMN homeKitMode")
+                    }
+                    try connection.execute("""
+                        CREATE TABLE IF NOT EXISTS homekit_camera_recording (
+                            cameraID TEXT PRIMARY KEY,
+                            selectedConfiguration TEXT,
+                            recordingActive INTEGER NOT NULL DEFAULT 0,
+                            recordingAudioActive INTEGER NOT NULL DEFAULT 1,
+                            homeKitCameraActive INTEGER NOT NULL DEFAULT 1,
+                            eventSnapshotsActive INTEGER NOT NULL DEFAULT 1,
+                            periodicSnapshotsActive INTEGER NOT NULL DEFAULT 1
+                        );
+                        """)
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v18"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -522,7 +558,7 @@ public final class AppDatabase: @unchecked Sendable {
                 SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
                        detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
                        detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
-                       homeKitMode
+                       homeKitEnabled
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
@@ -546,7 +582,7 @@ public final class AppDatabase: @unchecked Sendable {
                     recordingMode: RecordingMode(rawValue: row.string(14)) ?? .off,
                     sendToInbox: row.bool(15),
                     useONVIFMotionTrigger: row.bool(16),
-                    homeKitMode: HomeKitMode(rawValue: row.string(17)) ?? .off
+                    homeKitEnabled: row.bool(17)
                 )
             }
         }
@@ -557,7 +593,7 @@ public final class AppDatabase: @unchecked Sendable {
             INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
                                detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
                                detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
-                               homeKitMode)
+                               homeKitEnabled)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
@@ -568,7 +604,7 @@ public final class AppDatabase: @unchecked Sendable {
                 detectionFPSOverride = excluded.detectionFPSOverride,
                 rtspURL = excluded.rtspURL, detectionURL = excluded.detectionURL, recordingMode = excluded.recordingMode,
                 sendToInbox = excluded.sendToInbox, useONVIFMotionTrigger = excluded.useONVIFMotionTrigger,
-                homeKitMode = excluded.homeKitMode
+                homeKitEnabled = excluded.homeKitEnabled
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -587,7 +623,7 @@ public final class AppDatabase: @unchecked Sendable {
                 .text(camera.recordingMode.rawValue),
                 .int(camera.sendToInbox ? 1 : 0),
                 .int(camera.useONVIFMotionTrigger ? 1 : 0),
-                .text(camera.homeKitMode.rawValue),
+                .int(camera.homeKitEnabled ? 1 : 0),
             ])
     }
 
@@ -866,6 +902,70 @@ public final class AppDatabase: @unchecked Sendable {
     public func deleteAllHomeKitPairings() throws {
         try withLock {
             try connection.execute("DELETE FROM homekit_pairing")
+        }
+    }
+
+    // MARK: - HomeKit Secure Video per-camera state
+
+    public func homeKitCameraRecordingStates() throws -> [String: HKSVCameraRecordingState] {
+        try withLock {
+            let rows = try connection.query("""
+                SELECT cameraID, selectedConfiguration, recordingActive, recordingAudioActive,
+                       homeKitCameraActive, eventSnapshotsActive, periodicSnapshotsActive
+                FROM homekit_camera_recording
+                """) { row in
+                let selectedData = row.optionalString(1).flatMap { Data(base64Encoded: $0) }
+                return (
+                    row.string(0),
+                    HKSVCameraRecordingState(
+                        selectedConfigurationData: selectedData,
+                        recordingActive: row.bool(2),
+                        recordingAudioActive: row.bool(3),
+                        homeKitCameraActive: row.bool(4),
+                        eventSnapshotsActive: row.bool(5),
+                        periodicSnapshotsActive: row.bool(6)
+                    )
+                )
+            }
+            return Dictionary(uniqueKeysWithValues: rows)
+        }
+    }
+
+    public func saveHomeKitCameraRecordingState(_ state: HKSVCameraRecordingState, cameraID: String) throws {
+        try withLock {
+            try connection.run("""
+                INSERT INTO homekit_camera_recording (cameraID, selectedConfiguration, recordingActive,
+                                                      recordingAudioActive, homeKitCameraActive, eventSnapshotsActive,
+                                                      periodicSnapshotsActive)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cameraID) DO UPDATE SET
+                    selectedConfiguration = excluded.selectedConfiguration,
+                    recordingActive = excluded.recordingActive,
+                    recordingAudioActive = excluded.recordingAudioActive,
+                    homeKitCameraActive = excluded.homeKitCameraActive,
+                    eventSnapshotsActive = excluded.eventSnapshotsActive,
+                    periodicSnapshotsActive = excluded.periodicSnapshotsActive
+                """, [
+                    .text(cameraID),
+                    state.selectedConfigurationData.map { .text($0.base64EncodedString()) } ?? .null,
+                    .int(state.recordingActive ? 1 : 0),
+                    .int(state.recordingAudioActive ? 1 : 0),
+                    .int(state.homeKitCameraActive ? 1 : 0),
+                    .int(state.eventSnapshotsActive ? 1 : 0),
+                    .int(state.periodicSnapshotsActive ? 1 : 0),
+                ])
+        }
+    }
+
+    public func deleteHomeKitCameraRecordingState(cameraID: String) throws {
+        try withLock {
+            try connection.run("DELETE FROM homekit_camera_recording WHERE cameraID = ?", [.text(cameraID)])
+        }
+    }
+
+    public func deleteAllHomeKitCameraRecordingStates() throws {
+        try withLock {
+            try connection.execute("DELETE FROM homekit_camera_recording")
         }
     }
 

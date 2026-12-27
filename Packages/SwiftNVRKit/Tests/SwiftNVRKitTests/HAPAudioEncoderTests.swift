@@ -192,6 +192,19 @@ struct HAPAudioEncoderTests {
     func codecMetadata() throws {
         #expect(HAPAudioCodec.opus.formatID == kAudioFormatOpus)
         #expect(HAPAudioCodec.aacELD.formatID == kAudioFormatMPEG4AAC_ELD)
+        #expect(HAPAudioCodec.aacLC.formatID == kAudioFormatMPEG4AAC)
+        #expect(HAPAudioCodec.aacLC.displayName == "AAC-LC")
+        #expect(HAPAudioCodec.aacLC.frameSampleCount(forSampleRate: 16_000) == 1024)
+        #expect(HAPAudioCodec.aacLC.frameSampleCount(forSampleRate: 48_000) == 1024)
+        #expect(HAPAudioCodec.aacLC.frameDuration(forSampleRate: 16_000) == 1024.0 / 16_000.0)
+        #expect(HAPAudioCodec.aacLC.frameDuration(forSampleRate: 48_000) == 1024.0 / 48_000.0)
+        #expect(HAPAudioCodec.aacLC.rtpTimestampIncrement(forSampleRate: 16_000) == 1024)
+
+        // Per-codec sample-rate support.
+        #expect(HAPAudioEncoderConfiguration.supportedSampleRates == [16_000, 24_000])
+        #expect(HAPAudioEncoderConfiguration.supportedSampleRates(for: .opus) == [16_000, 24_000])
+        #expect(HAPAudioEncoderConfiguration.supportedSampleRates(for: .aacELD) == [16_000, 24_000])
+        #expect(HAPAudioEncoderConfiguration.supportedSampleRates(for: .aacLC) == [8_000, 16_000, 24_000, 32_000, 44_100, 48_000])
 
         // Opus: 20 ms frames at 16/24 kHz; RTP clock is always 48 kHz (960 ticks per 20 ms).
         #expect(HAPAudioCodec.opus.frameSampleCount(forSampleRate: 16_000) == 320)
@@ -227,6 +240,46 @@ struct HAPAudioEncoderTests {
         let eld24Stereo = try #require(HAPAudioEncoder(codec: .aacELD, sampleRate: 24_000, channels: 2))
         // 24 kHz (index 6), stereo (2).
         #expect(eld24Stereo.audioSpecificConfig == Data([0xF8, 0xEC, 0x40]))
+
+        // AAC-LC: 2-byte ASC, object type 2, samplingFrequencyIndex, channelConfiguration, flags 0.
+        let lc16 = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 16_000, channels: 1))
+        #expect(lc16.frameSampleCount == 1024)
+        #expect(lc16.frameDuration == 1024.0 / 16_000.0)
+        #expect(lc16.rtpTimestampIncrement == 1024)
+        // (2 << 11) | (8 << 7) | (1 << 3) = 0x1408.
+        #expect(lc16.audioSpecificConfig == Data([0x14, 0x08]))
+        #expect(!lc16.magicCookie.isEmpty)
+
+        let lc16Stereo = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 16_000, channels: 2))
+        // (2 << 11) | (8 << 7) | (2 << 3) = 0x1410.
+        #expect(lc16Stereo.audioSpecificConfig == Data([0x14, 0x10]))
+
+        let lc48 = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 48_000, channels: 1))
+        // (2 << 11) | (3 << 7) | (1 << 3) = 0x1188.
+        #expect(lc48.audioSpecificConfig == Data([0x11, 0x88]))
+
+        let lc8 = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 8_000, channels: 1))
+        // (2 << 11) | (11 << 7) | (1 << 3) = 0x1588.
+        #expect(lc8.audioSpecificConfig == Data([0x15, 0x88]))
+
+        let lc32 = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 32_000, channels: 2))
+        // (2 << 11) | (5 << 7) | (2 << 3) = 0x1290.
+        #expect(lc32.audioSpecificConfig == Data([0x12, 0x90]))
+
+        let lc44 = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 44_100, channels: 2))
+        // (2 << 11) | (4 << 7) | (2 << 3) = 0x1210.
+        #expect(lc44.audioSpecificConfig == Data([0x12, 0x10]))
+
+        let lc24 = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 24_000, channels: 1))
+        // (2 << 11) | (6 << 7) | (1 << 3) = 0x1308.
+        #expect(lc24.audioSpecificConfig == Data([0x13, 0x08]))
+
+        // Default bitrates: 64k mono / 96k stereo for AAC-LC, existing defaults for Opus / AAC-ELD.
+        #expect(HAPAudioEncoderConfiguration(codec: .aacLC, sampleRate: 16_000, channels: 1).resolvedBitrate == 64_000)
+        #expect(HAPAudioEncoderConfiguration(codec: .aacLC, sampleRate: 16_000, channels: 2).resolvedBitrate == 96_000)
+        #expect(HAPAudioEncoderConfiguration(codec: .aacLC, sampleRate: 16_000, channels: 1, bitrate: 128_000).resolvedBitrate == 128_000)
+        #expect(HAPAudioEncoderConfiguration(codec: .opus, sampleRate: 24_000, channels: 1).resolvedBitrate == 24_000)
+        #expect(HAPAudioEncoderConfiguration(codec: .aacELD, sampleRate: 24_000, channels: 2).resolvedBitrate == 32_000)
     }
 
     @Test("unsupported configurations are rejected")
@@ -234,7 +287,18 @@ struct HAPAudioEncoderTests {
         #expect(HAPAudioEncoder(codec: .opus, sampleRate: 44_100, channels: 1) == nil)
         #expect(HAPAudioEncoder(codec: .opus, sampleRate: 24_000, channels: 3) == nil)
         #expect(HAPAudioEncoder(codec: .aacELD, sampleRate: 8_000, channels: 2) == nil)
+        #expect(HAPAudioEncoder(codec: .aacELD, sampleRate: 48_000, channels: 1) == nil)
         #expect(HAPAudioEncoder(configuration: HAPAudioEncoderConfiguration(codec: .opus, sampleRate: 48_000)) == nil)
+
+        // AAC-LC accepts the standard rates in 8...48 kHz but rejects others and bad channel counts.
+        #expect(HAPAudioEncoder(codec: .aacLC, sampleRate: 12_000, channels: 1) == nil)
+        #expect(HAPAudioEncoder(codec: .aacLC, sampleRate: 22_050, channels: 2) == nil)
+        #expect(HAPAudioEncoder(codec: .aacLC, sampleRate: 96_000, channels: 1) == nil)
+        #expect(HAPAudioEncoder(codec: .aacLC, sampleRate: 16_000, channels: 3) == nil)
+        #expect(HAPAudioEncoder(codec: .aacLC, sampleRate: 16_000, channels: 0) == nil)
+        #expect(HAPAudioEncoder(codec: .aacLC, sampleRate: 8_000, channels: 1) != nil)
+        #expect(HAPAudioEncoder(codec: .aacLC, sampleRate: 16_000, channels: 1) != nil)
+        #expect(HAPAudioEncoder(codec: .aacLC, sampleRate: 48_000, channels: 1) != nil)
     }
 
     @Test("AudioToolbox availability of Opus and AAC-ELD encoders")
@@ -245,6 +309,120 @@ struct HAPAudioEncoderTests {
         #expect(available.contains(.aacELD), "AAC-ELD encoder unavailable in AudioToolbox")
         #expect(HAPAudioEncoder(codec: .opus, sampleRate: 16_000, channels: 1) != nil)
         #expect(HAPAudioEncoder(codec: .aacELD, sampleRate: 24_000, channels: 1) != nil)
+        #expect(available.contains(.aacLC), "AAC-LC encoder unavailable in AudioToolbox")
+        #expect(HAPAudioEncoder.isCodecAvailable(.aacLC, sampleRate: 16_000, channels: 1))
+        #expect(HAPAudioEncoder.isCodecAvailable(.aacLC, sampleRate: 48_000, channels: 1))
+    }
+
+    @Test("AAC-LC 16 kHz mono encodes raw 1024-sample access units that decode back to the tone")
+    func aacLC16kMonoRoundTrip() throws {
+        let encoder = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 16_000, channels: 1))
+        #expect(encoder.audioSpecificConfig == Data([0x14, 0x08]))
+        let start = CMTime(value: 2, timescale: 1_000)
+        let chunks = makeToneChunks(sampleRate: 16_000, channels: 1, frameCount: 16_000, chunkFrames: 1_024, startTimestamp: start)
+
+        var frames: [HAPAudioFrame] = []
+        for entry in chunks {
+            frames += try encoder.encode(entry.chunk, timestamp: entry.timestamp)
+        }
+        frames += try encoder.flush()
+
+        // 1 s at 16 kHz = 15.625 AAC-LC frames of 1024 samples, plus converter priming/delay.
+        #expect(frames.count >= 16 && frames.count <= 19)
+        #expect(frames.allSatisfy { !$0.data.isEmpty })
+        #expect(frames.allSatisfy { $0.frameCount == 1024 && $0.sampleRate == 16_000 && $0.codec == .aacLC })
+
+        // Raw access units must not carry an ADTS header (0xFFF sync word with layer 00).
+        for frame in frames {
+            let bytes = [UInt8](frame.data.prefix(2))
+            #expect(!(bytes.count == 2 && bytes[0] == 0xFF && (bytes[1] & 0xF6) == 0xF0))
+        }
+
+        let firstTimestamp = try #require(frames.first?.timestamp)
+        #expect(CMTimeCompare(firstTimestamp, start) == 0)
+        var previousTimestamp: CMTime?
+        for (index, frame) in frames.enumerated() {
+            let timestamp = try #require(frame.timestamp)
+            let expected = CMTimeAdd(start, CMTime(value: CMTimeValue(index * 1024), timescale: 16_000))
+            #expect(CMTimeCompare(timestamp, expected) == 0)
+            if let previousTimestamp {
+                #expect(CMTimeCompare(timestamp, previousTimestamp) > 0)
+            }
+            previousTimestamp = timestamp
+        }
+        #expect(try encoder.flush().isEmpty)
+
+        let decoded = decodeWithAudioToolbox(
+            codec: .aacLC,
+            sampleRate: 16_000,
+            channels: 1,
+            frameSampleCount: 1024,
+            packets: frames.map(\.data),
+            cookie: encoder.magicCookie
+        )
+        #expect(decoded.frames >= 16_000)
+        #expect(abs(decoded.rms - 0.1768) < 0.03)
+    }
+
+    @Test("AAC-LC 48 kHz mono encodes 1024-sample frames and decodes back to the tone")
+    func aacLC48kMonoRoundTrip() throws {
+        let encoder = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 48_000, channels: 1))
+        #expect(encoder.audioSpecificConfig == Data([0x11, 0x88]))
+        let start = CMTime(value: 7, timescale: 1_000)
+        let chunks = makeToneChunks(sampleRate: 48_000, channels: 1, frameCount: 48_000, chunkFrames: 1_024, startTimestamp: start)
+
+        var frames: [HAPAudioFrame] = []
+        for entry in chunks {
+            frames += try encoder.encode(entry.chunk, timestamp: entry.timestamp)
+        }
+        frames += try encoder.flush()
+
+        // 1 s at 48 kHz = 46.875 frames of 1024 samples, plus converter priming/delay.
+        #expect(frames.count >= 47 && frames.count <= 50)
+        #expect(frames.allSatisfy { !$0.data.isEmpty })
+        #expect(frames.allSatisfy { $0.frameCount == 1024 && $0.sampleRate == 48_000 && $0.codec == .aacLC })
+        let firstTimestamp = try #require(frames.first?.timestamp)
+        #expect(CMTimeCompare(firstTimestamp, start) == 0)
+        for (index, frame) in frames.enumerated() {
+            let timestamp = try #require(frame.timestamp)
+            let expected = CMTimeAdd(start, CMTime(value: CMTimeValue(index * 1024), timescale: 48_000))
+            #expect(CMTimeCompare(timestamp, expected) == 0)
+        }
+
+        let decoded = decodeWithAudioToolbox(
+            codec: .aacLC,
+            sampleRate: 48_000,
+            channels: 1,
+            frameSampleCount: 1024,
+            packets: frames.map(\.data),
+            cookie: encoder.magicCookie
+        )
+        #expect(decoded.frames >= 48_000)
+        #expect(abs(decoded.rms - 0.1768) < 0.03)
+    }
+
+    @Test("AAC-LC 16 kHz stereo encodes and decodes both channels")
+    func aacLC16kStereoRoundTrip() throws {
+        let encoder = try #require(HAPAudioEncoder(codec: .aacLC, sampleRate: 16_000, channels: 2))
+        #expect(encoder.audioSpecificConfig == Data([0x14, 0x10]))
+        let chunks = makeToneChunks(sampleRate: 16_000, channels: 2, frameCount: 16_000, chunkFrames: 1_024)
+        var frames: [HAPAudioFrame] = []
+        for entry in chunks {
+            frames += try encoder.encode(entry.chunk, timestamp: entry.timestamp)
+        }
+        frames += try encoder.flush()
+        #expect(frames.count >= 16 && frames.count <= 19)
+        #expect(frames.allSatisfy { !$0.data.isEmpty && $0.frameCount == 1024 })
+        let decoded = decodeWithAudioToolbox(
+            codec: .aacLC,
+            sampleRate: 16_000,
+            channels: 2,
+            frameSampleCount: 1024,
+            packets: frames.map(\.data),
+            cookie: encoder.magicCookie
+        )
+        #expect(decoded.frames >= 16_000)
+        #expect(abs(decoded.rms - 0.1768) < 0.04)
     }
 
     @Test("Opus 24 kHz mono encodes 20 ms packets that decode back to the tone")

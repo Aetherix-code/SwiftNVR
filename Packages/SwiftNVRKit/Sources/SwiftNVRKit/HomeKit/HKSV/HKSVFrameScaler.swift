@@ -31,7 +31,7 @@ public struct HKSVFrameScalerConfiguration: Sendable, Equatable {
             return "width and height must be between 16 and 8192 pixels"
         }
         guard width % 2 == 0, height % 2 == 0 else {
-            return "width and height must be even for 4:2:0 HEVC encoding"
+            return "width and height must be even for 4:2:0 encoding"
         }
         return nil
     }

@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import Network
 import Testing
@@ -275,6 +276,37 @@ private func connectClient(port: UInt16, response: HAPDataStreamSetupResponse) a
 
 // MARK: - Tests
 
+private func feedHKSVTestMedia(
+    _ pipeline: HKSVRecordingPipeline,
+    startFrameIndex: Int,
+    frameCount: Int,
+    startAudioChunkIndex: Int,
+    audioChunkCount: Int
+) async throws {
+    var nextAudio = startAudioChunkIndex
+    let audioEnd = startAudioChunkIndex + audioChunkCount
+    func feedAudio(upTo frameEnd: Double) async throws {
+        while nextAudio < audioEnd, Double(nextAudio - startAudioChunkIndex + 1) * 0.02 <= frameEnd + 1e-9 {
+            let chunkIndex = nextAudio - startAudioChunkIndex
+            let chunk = hksvRecordingSineChunk(sampleIndex: chunkIndex * 320, frameCount: 320, sampleRate: 16_000)
+            try await pipeline.ingest(
+                audio: chunk,
+                timestamp: CMTime(value: CMTimeValue(chunkIndex * 320), timescale: 16_000)
+            )
+            nextAudio += 1
+        }
+    }
+    for offset in 0..<frameCount {
+        let frameIndex = startFrameIndex + offset
+        try await pipeline.ingest(
+            pixelBuffer: hksvMakePixelBuffer(width: 640, height: 360, frameIndex: frameIndex),
+            timestamp: CMTime(value: CMTimeValue(frameIndex * 3_000), timescale: 90_000)
+        )
+        try await feedAudio(upTo: Double(frameIndex + 1) / 30.0)
+    }
+    try await feedAudio(upTo: .infinity)
+}
+
 @Suite("HAP Data Stream loopback", .serialized)
 struct HKSVDataStreamLoopbackTests {
     @Test("handshake, concurrent dataSend streams and teardown over loopback TCP")
@@ -380,7 +412,7 @@ struct HKSVDataStreamLoopbackTests {
         let opens = await recorder.opens
         #expect(opens.map(\.streamID) == [9, 10])
         #expect(opens[0].reason == "record")
-        #expect(opens[0].metadata?["sensorUUID"]?.dataValue == HKSVUUID.data(from: sensorUUID))
+        #expect(opens[0].metadata?["sensorUUID"]?.dataValue == HAPUUIDBytes.data(from: sensorUUID))
         #expect(opens[1].type == "ipcamera.snapshot")
         #expect(opens[1].reason == "snapshot")
         #expect(opens[1].metadata == nil)
@@ -550,7 +582,7 @@ struct HKSVDataStreamLoopbackTests {
 
         // Invalid transport type is a TLV-level error rather than a busy response.
         let badTransport = HAPDataStreamSetupRequest(transportType: 1, controllerKeySalt: testControllerSalt)
-        await #expect(throws: HKSV2TLVError.self) {
+        await #expect(throws: HAPTLVError.self) {
             _ = try await server.handleSetupDataStreamTransportWrite(
                 badTransport.encoded, hapSharedSecret: testSharedSecret
             )
@@ -601,6 +633,181 @@ struct HKSVDataStreamLoopbackTests {
         let restarted = try await performSetup(server: server)
         #expect(restarted.response.status == .success)
         #expect(restarted.port != 0)
+        await server.stop()
+    }
+
+    @Test("classic HKSV dataSend recording streams init, prebuffer and live fragments over HDS")
+    func classicHKSVRecordingStream() async throws {
+        let selected = HKSVSelectedRecordingConfiguration(
+            recording: .default(prebufferMs: 1000, fragmentMs: 1000),
+            video: HKSVVideoRecordingConfiguration(
+                codecType: .h264,
+                profiles: [2],
+                levels: [2],
+                bitrateKbps: 800,
+                iframeIntervalMs: 1000,
+                attributes: [HKSVVideoAttributes(width: 640, height: 360, frameRate: 30)]
+            ),
+            audio: HKSVAudioRecordingConfiguration(
+                codecType: .aacLC,
+                channels: 1,
+                bitrateMode: .variable,
+                sampleRates: [.khz16],
+                maxAudioBitrateKbps: 64
+            )
+        )
+        let configuration = try #require(HKSVRecordingPipelineConfiguration(selected: selected))
+        let pipeline = try HKSVRecordingPipeline(configuration: configuration)
+        defer { Task { await pipeline.stop() } }
+        let server = makeServer()
+        let handler = HKSVRecordingDataStreamHandler()
+        await server.setRequestHandler(protocolName: HDSProtocolName.dataSend, topic: HDSTopic.open) { connection, message in
+            await handler.handleOpenRequest(connection: connection, message: message) { cameraID in
+                cameraID == "cam-test" ? pipeline : nil
+            }
+        }
+        await server.setEventHandler(protocolName: HDSProtocolName.dataSend, topic: HDSTopic.close) { connection, message in
+            await handler.handleCloseEvent(connection: connection, message: message)
+        }
+        await server.setEventHandler(protocolName: HDSProtocolName.dataSend, topic: HDSTopic.ack) { connection, message in
+            await handler.handleAckEvent(connection: connection, message: message)
+        }
+        await server.setConnectionCloseHandler { connectionID in
+            Task { await handler.connectionClosed(connectionID: connectionID) }
+        }
+        // Buffer 2.3 seconds before the hub opens the stream (init + two fragments).
+        try await feedHKSVTestMedia(
+            pipeline,
+            startFrameIndex: 0,
+            frameCount: 69,
+            startAudioChunkIndex: 0,
+            audioChunkCount: 115
+        )
+
+        let request = HAPDataStreamSetupRequest(controllerKeySalt: testControllerSalt)
+        let response = try HAPDataStreamSetupResponse.decode(
+            try await server.handleSetupDataStreamTransportWrite(
+                request.encoded,
+                hapSharedSecret: testSharedSecret,
+                context: "cam-test"
+            )
+        )
+        let port = try #require(response.listeningPort)
+        let accessorySalt = try #require(response.accessoryKeySalt)
+        let keys = try HDSKeyMaterial.derive(
+            hapSharedSecret: testSharedSecret,
+            controllerKeySalt: testControllerSalt,
+            accessoryKeySalt: accessorySalt
+        )
+        let client = HDSTestClient(port: port, keyMaterial: keys)
+        try await client.start()
+        try await client.send(HDSDataSend.helloRequest(id: 1))
+        #expect(try await client.receiveMessage().id == 1)
+
+        // Hub opens a recording stream.
+        try await client.send(HDSDataSend.openRequest(id: 42, streamID: 7))
+        let openResponse = try await client.receiveMessage()
+        #expect(openResponse.type == .response)
+        #expect(openResponse.id == 42)
+        #expect(openResponse.status == .success)
+        #expect(openResponse.body["status"]?.intValue == 0)
+
+        struct Reassembled {
+            var dataType: HDSDataSendPacketType?
+            var chunks: [UInt64: Data] = [:]
+            var isComplete = false
+        }
+        var packets: [UInt64: Reassembled] = [:]
+
+        func receiveDataEvent() async throws -> HDSDataSendEvent {
+            let message = try await client.receiveMessage()
+            let event = try #require(HDSDataSend.parseDataEvent(message))
+            #expect(event.streamID == 7)
+            #expect(event.packets.count == 1)
+            let packet = try #require(event.packets.first)
+            var entry = packets[packet.dataSequenceNumber] ?? Reassembled()
+            if entry.dataType == nil { entry.dataType = packet.dataType }
+            entry.chunks[packet.dataChunkSequenceNumber] = packet.data
+            if packet.isLastDataChunk { entry.isComplete = true }
+            packets[packet.dataSequenceNumber] = entry
+            return event
+        }
+
+        // Init + at least two prebuffer fragments.
+        var seenSequences: Set<UInt64> = []
+        while !(seenSequences.contains(1) && seenSequences.contains(2) && seenSequences.contains(3)) {
+            _ = try await receiveDataEvent()
+            seenSequences = Set(packets.keys)
+        }
+        let initData = try #require(packets[1]?.chunks.values.first)
+        #expect(packets[1]?.dataType == .mediaInitialization)
+        let initText = String(decoding: initData, as: UTF8.self)
+        #expect(initText.contains("ftyp") && initText.contains("moov") && initText.contains("avc1"))
+        let firstFragment = try #require(packets[2]?.chunks.values.first)
+        #expect(packets[2]?.dataType == .mediaFragment)
+        #expect(String(decoding: firstFragment.dropFirst(4).prefix(4), as: UTF8.self) == "moof")
+
+        // Motion continues: newly produced fragments arrive live with increasing sequence numbers.
+        try await feedHKSVTestMedia(
+            pipeline,
+            startFrameIndex: 70,
+            frameCount: 36,
+            startAudioChunkIndex: 116,
+            audioChunkCount: 60
+        )
+        var liveSequence: UInt64?
+        while liveSequence == nil {
+            _ = try await receiveDataEvent()
+            liveSequence = packets.keys.filter { $0 >= 4 }.max()
+        }
+        let live = try #require(liveSequence.flatMap { packets[$0] })
+        #expect(live.dataType == .mediaFragment)
+        #expect(live.isComplete)
+
+        // Hub closes the stream when motion stops.
+        try await client.send(HDSDataSend.closeEvent(streamID: 7, reason: .normal))
+        await expectEventually { await handler.activeStreamCount() == 0 }
+
+        // Open a second stream; the accessory closes it with a reason when recording is disabled.
+        try await client.send(HDSDataSend.openRequest(id: 43, streamID: 8))
+        let secondOpen = try await client.receiveMessage()
+        #expect(secondOpen.id == 43)
+        #expect(secondOpen.status == .success)
+        await handler.closeStream(cameraID: "cam-test", reason: .notAllowed)
+        var sawClose = false
+        while !sawClose {
+            let message = try await client.receiveMessage()
+            if let close = HDSDataSend.parseCloseEvent(message), close.streamID == 8 {
+                #expect(close.reason == .notAllowed)
+                sawClose = true
+            }
+        }
+        await expectEventually { await handler.activeStreamCount() == 0 }
+
+        // A stream open for a camera without an armed pipeline is refused with notAllowed.
+        let otherRequest = HAPDataStreamSetupRequest(controllerKeySalt: Data(repeating: 0x66, count: 32))
+        let otherResponse = try HAPDataStreamSetupResponse.decode(
+            try await server.handleSetupDataStreamTransportWrite(
+                otherRequest.encoded,
+                hapSharedSecret: testSharedSecret,
+                context: "cam-unknown"
+            )
+        )
+        let otherKeys = try HDSKeyMaterial.derive(
+            hapSharedSecret: testSharedSecret,
+            controllerKeySalt: Data(repeating: 0x66, count: 32),
+            accessoryKeySalt: try #require(otherResponse.accessoryKeySalt)
+        )
+        let otherClient = HDSTestClient(port: try #require(otherResponse.listeningPort), keyMaterial: otherKeys)
+        try await otherClient.start()
+        try await otherClient.send(HDSDataSend.helloRequest(id: 1))
+        _ = try await otherClient.receiveMessage()
+        try await otherClient.send(HDSDataSend.openRequest(id: 9, streamID: 99))
+        let rejected = try await otherClient.receiveMessage()
+        #expect(rejected.status == .protocolSpecificError)
+        #expect(rejected.body["status"]?.intValue == HDSCloseReason.notAllowed.rawValue)
+        await otherClient.close()
+        await client.close()
         await server.stop()
     }
 }

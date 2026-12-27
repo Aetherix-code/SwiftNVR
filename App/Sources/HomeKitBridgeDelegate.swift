@@ -6,8 +6,8 @@ import SwiftNVRKit
 ///
 /// Pairing/transport and accessory definitions live in SwiftNVRKit's HomeKit core. This delegate
 /// answers characteristic reads/writes, handles legacy RTP live-stream setup and `/resource`
-/// snapshots, and holds the current database snapshot. HKSV recording transport is wired in the
-/// HKSV integration layer.
+/// snapshots, and holds the HomeKit Secure Video recording state (selected recording
+/// configuration, recording/active switches, audio and snapshot toggles) per camera.
 @MainActor
 final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private struct PendingSetup {
@@ -22,49 +22,54 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         let aid: Int
     }
 
-    private struct HKSVProvisioning {
-        var keyPair: HAPClientKeyPair?
-        var clientIdentity: HAPCMAFClientIdentity?
-        var cameraKey: HAPCMAFContentKey?
-        var publishingPoint: HKSVCameraRecordingPublishingPoint?
-        var sessionCounter: HAPCMAFSessionCounter?
-        var uploader: HKSVClipUploader?
-        var bufferEvents: [HKSVBufferEvent] = []
-        var nextBufferEventSequence: UInt64 = 1
-    }
-
     var database: HAPAccessoryDatabase
     private let cameraIDByAID: [Int: String]
     private let mediaRouter: HomeKitMediaRouter
     private let dataStreamServer: HAPDataStreamServer
-    private let recordingPipelineProvider: @MainActor (String) -> HKSVRecordingPipeline?
     private let snapshotProvider: @MainActor (String, Int, Int) async -> Data?
     private let notifyCallback: @MainActor (Int, Int, HAPCharacteristicValue) -> Void
+    private let onHKSVStateChange: @MainActor (String, HKSVCameraRecordingState) -> Void
     private var overrides: [String: HAPCharacteristicValue] = [:]
     private var pendingSetups: [String: PendingSetup] = [:]
     private var activeStreams: [String: ActiveStream] = [:]
-    private var hksvProvisioning: [String: HKSVProvisioning] = [:]
+    private var hksvStates: [String: HKSVCameraRecordingState] = [:]
 
     init(
         database: HAPAccessoryDatabase,
         cameraIDByAID: [Int: String],
         mediaRouter: HomeKitMediaRouter,
         dataStreamServer: HAPDataStreamServer,
-        recordingPipelineProvider: @escaping @MainActor (String) -> HKSVRecordingPipeline?,
+        hksvStates: [String: HKSVCameraRecordingState],
         snapshotProvider: @escaping @MainActor (String, Int, Int) async -> Data?,
-        notifyCallback: @escaping @MainActor (Int, Int, HAPCharacteristicValue) -> Void
+        notifyCallback: @escaping @MainActor (Int, Int, HAPCharacteristicValue) -> Void,
+        onHKSVStateChange: @escaping @MainActor (String, HKSVCameraRecordingState) -> Void
     ) {
         self.database = database
         self.cameraIDByAID = cameraIDByAID
         self.mediaRouter = mediaRouter
         self.dataStreamServer = dataStreamServer
-        self.recordingPipelineProvider = recordingPipelineProvider
+        self.hksvStates = hksvStates
         self.snapshotProvider = snapshotProvider
         self.notifyCallback = notifyCallback
+        self.onHKSVStateChange = onHKSVStateChange
     }
 
     func accessoryDatabase() async -> HAPAccessoryDatabase {
         database
+    }
+
+    /// Current persisted HomeKit Secure Video state for all cameras known to this delegate.
+    func hksvStateSnapshot() -> [String: HKSVCameraRecordingState] {
+        hksvStates
+    }
+
+    /// Recording pipeline inputs for a camera when HomeKit recording is switched on and configured.
+    func recordingPipelineRequest(for cameraID: String) -> (selected: HKSVSelectedRecordingConfiguration, audioEnabled: Bool)? {
+        guard let state = hksvStates[cameraID],
+              state.recordingActive,
+              state.homeKitCameraActive,
+              let selected = state.selectedConfiguration else { return nil }
+        return (selected, state.recordingAudioActive)
     }
 
     func readCharacteristic(_ request: HAPCharacteristicReadRequest) async -> HAPCharacteristicReadResult {
@@ -72,8 +77,32 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         if let override = overrides[key] {
             return .success(override)
         }
+        if let cameraID = cameraIDByAID[request.aid], let state = hksvStates[cameraID] {
+            switch request.characteristic.type {
+            case HAPCharacteristicType.selectedCameraRecordingConfiguration:
+                return .success(.tlv8(state.selectedConfigurationData ?? Data()))
+            case HAPCharacteristicType.homeKitCameraActive:
+                return .success(.uint(state.homeKitCameraActive ? 1 : 0))
+            case HAPCharacteristicType.eventSnapshotsActive:
+                return .success(.uint(state.eventSnapshotsActive ? 1 : 0))
+            case HAPCharacteristicType.periodicSnapshotsActive:
+                return .success(.uint(state.periodicSnapshotsActive ? 1 : 0))
+            case HAPCharacteristicType.recordingAudioActive:
+                return .success(.uint(state.recordingAudioActive ? 1 : 0))
+            case HAPCharacteristicType.statusActive:
+                return .success(.bool(state.homeKitCameraActive))
+            case HAPCharacteristicType.active
+                where serviceType(aid: request.aid, iid: request.iid) == HAPServiceType.cameraRecordingManagement:
+                return .success(.uint(state.recordingActive ? 1 : 0))
+            default:
+                break
+            }
+        }
         if request.characteristic.type == HAPCharacteristicType.setupEndpoints {
             return .success(.tlv8(HAPLegacySetupEndpointsResponse.notConfigured.encodedTLV))
+        }
+        if request.characteristic.type == HAPCharacteristicType.selectedCameraRecordingConfiguration {
+            return .success(.tlv8(Data()))
         }
         guard let value = Self.convert(request.characteristic.value, format: request.characteristic.format) else {
             return .failure(.unableToCommunicate)
@@ -91,44 +120,19 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             return handleSelectedRTPStreamConfiguration(request)
         case HAPCharacteristicType.setupDataStreamTransport:
             return await handleSetupDataStreamTransport(request)
-        case HAPCharacteristicType.cameraClientCSR:
-            return handleCameraClientCSR(request)
-        case HAPCharacteristicType.cameraClientCertificate:
-            return handleCameraClientCertificate(request)
-        case HAPCharacteristicType.cameraKey:
-            return handleCameraKey(request)
-        case HAPCharacteristicType.cameraRecordingPublishingPoint:
-            return handleCameraRecordingPublishingPoint(request)
-        case HAPCharacteristicType.bufferUploadCommand:
-            return await handleBufferUploadCommand(request)
-        case HAPCharacteristicType.bufferEventCommand:
-            return handleBufferEventCommand(request)
-        case HAPCharacteristicType.bufferActivityCommand:
-            guard case .tlv8(let data)? = request.value,
-                  (try? HKSVBufferActivityCommand.decode(data)) != nil else {
-                return .failure(.invalidValueInRequest)
-            }
-            return .success()
-        case HAPCharacteristicType.selectedCameraRecordingConfiguration,
-             HAPCharacteristicType.rtpStreamingControl,
-             HAPCharacteristicType.webRTCSolicitOffer,
-             HAPCharacteristicType.webRTCProvideAnswer,
-             HAPCharacteristicType.webRTCStreamingControl,
-             HAPCharacteristicType.webRTCReoffer,
-             HAPCharacteristicType.webRTCUpdateSession:
-            // HKSV media/recording and WebRTC transport hooks are not wired yet.
-            return .failure(.unableToCommunicate)
+        case HAPCharacteristicType.selectedCameraRecordingConfiguration:
+            return handleSelectedRecordingConfiguration(request)
+        case HAPCharacteristicType.recordingAudioActive:
+            return handleRecordingAudioActive(request)
+        case HAPCharacteristicType.homeKitCameraActive:
+            return handleHomeKitCameraActive(request)
+        case HAPCharacteristicType.eventSnapshotsActive, HAPCharacteristicType.periodicSnapshotsActive:
+            return handleSnapshotsActive(request)
+        case HAPCharacteristicType.active
+            where serviceType(aid: request.aid, iid: request.iid) == HAPServiceType.cameraRecordingManagement:
+            return handleRecordingActive(request)
         default:
-            guard request.characteristic.perms.contains(.pairedWrite) else {
-                return .failure(.readOnly)
-            }
-            if let value = request.value {
-                overrides[Self.key(aid: request.aid, iid: request.iid)] = value
-            }
-            if request.responseRequested, let value = request.value {
-                return .success(value)
-            }
-            return .success()
+            return defaultWrite(request)
         }
     }
 
@@ -169,7 +173,6 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             stopStream(cameraID: cameraID, matching: nil)
         }
         pendingSetups.removeAll()
-        hksvProvisioning.removeAll()
         mediaRouter.removeAll()
     }
 
@@ -302,6 +305,12 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             .iid
     }
 
+    private func serviceType(aid: Int, iid: Int) -> String? {
+        database.accessory(aid: aid)?.services.first { service in
+            service.iid == iid || service.characteristics.contains(where: { $0.iid == iid })
+        }?.type
+    }
+
     private static func makeAudioEncoder(_ audio: HAPLegacySelectedAudioParameters?) -> HAPAudioEncoder? {
         // The advertised legacy profile offers Opus; other codecs fall back to video-only.
         guard let audio, audio.codecType == HAPLegacySelectedAudioParameters.codecOpus else { return nil }
@@ -310,15 +319,20 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         return HAPAudioEncoder(codec: .opus, sampleRate: sampleRate, channels: channels)
     }
 
-    // MARK: - HKSV v2 provisioning
+    // MARK: - HomeKit Secure Video (classic Camera Recording Management)
 
     private func handleSetupDataStreamTransport(_ request: HAPCharacteristicWriteRequest) async -> HAPCharacteristicWriteResult {
         guard case .tlv8(let data)? = request.value,
+              let cameraID = cameraIDByAID[request.aid],
               let sharedSecret = request.pairVerifySharedSecret else {
             return .failure(.unableToCommunicate)
         }
         do {
-            let response = try await dataStreamServer.handleSetupDataStreamTransportWrite(data, hapSharedSecret: sharedSecret)
+            let response = try await dataStreamServer.handleSetupDataStreamTransportWrite(
+                data,
+                hapSharedSecret: sharedSecret,
+                context: cameraID
+            )
             overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(response)
             return .success(.tlv8(response))
         } catch {
@@ -326,211 +340,126 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         }
     }
 
-    private func handleCameraClientCSR(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
+    private func handleSelectedRecordingConfiguration(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
         guard case .tlv8(let data)? = request.value,
-              let cameraID = cameraIDByAID[request.aid],
-              let csrRequest = try? HKSVCameraClientCSRRequest.decode(data) else {
+              let cameraID = cameraIDByAID[request.aid] else {
             return .failure(.invalidValueInRequest)
         }
-        do {
-            var state = hksvProvisioning[cameraID] ?? HKSVProvisioning()
-            if state.keyPair == nil {
-                state.keyPair = try HAPClientKeyPair.generateP256(
-                    commonName: "SwiftNVR \(cameraID)",
-                    permanent: true,
-                    label: "SwiftNVR-HKSV-\(cameraID)"
-                )
-            }
-            guard let keyPair = state.keyPair else { return .failure(.unableToCommunicate) }
-            let response = try keyPair.csrResponse(for: csrRequest)
-            hksvProvisioning[cameraID] = state
-            return .success(.tlv8(response.encoded))
-        } catch {
-            return .failure(.unableToCommunicate)
-        }
-    }
-
-    private func handleCameraClientCertificate(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
-        guard case .tlv8(let data)? = request.value,
-              let cameraID = cameraIDByAID[request.aid],
-              let certificate = try? HKSVCameraClientCertificate.decode(data),
-              var state = hksvProvisioning[cameraID],
-              let keyPair = state.keyPair else {
+        guard let selected = try? HKSVSelectedRecordingConfiguration(tlv: data) else {
             return .failure(.invalidValueInRequest)
         }
-        do {
-            state.clientIdentity = try keyPair.installClientCertificate(certificate.certificate, caDER: certificate.ca)
-            state.uploader = nil
-            hksvProvisioning[cameraID] = state
-            setCharacteristicValue(
-                cameraID: cameraID,
-                type: HAPCharacteristicType.cameraClientCertificateStatus,
-                value: .tlv8(HKSVCameraClientCertificateStatus(needsUpdate: false).encoded),
-                notify: true
-            )
-            return .success()
-        } catch {
-            return .failure(.unableToCommunicate)
+        var state = stateForCamera(cameraID)
+        state.selectedConfigurationData = data
+        setState(state, cameraID: cameraID)
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(data)
+        if request.characteristic.perms.contains(.notify) {
+            notifyCallback(request.aid, request.iid, .tlv8(data))
         }
-    }
-
-    private func handleCameraKey(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
-        guard case .tlv8(let data)? = request.value,
-              let cameraID = cameraIDByAID[request.aid],
-              let key = try? HKSVCameraKey.decode(data) else {
-            return .failure(.invalidValueInRequest)
-        }
-        let contentKey = HAPCMAFContentKey(characteristic: key)
-        var state = hksvProvisioning[cameraID] ?? HKSVProvisioning()
-        state.cameraKey = contentKey
-        state.uploader = nil
-        hksvProvisioning[cameraID] = state
-        setCharacteristicValue(
-            cameraID: cameraID,
-            type: HAPCharacteristicType.cameraKeyID,
-            value: .tlv8(HKSVCameraKeyID(keyID: contentKey.keyIdentifier).encoded),
-            notify: true
-        )
+        _ = selected
         return .success()
     }
 
-    private func handleCameraRecordingPublishingPoint(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
-        guard case .tlv8(let data)? = request.value,
-              let cameraID = cameraIDByAID[request.aid],
-              let point = try? HKSVCameraRecordingPublishingPoint.decode(data) else {
+    private func handleRecordingActive(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
+        guard let cameraID = cameraIDByAID[request.aid],
+              let active = Self.boolValue(request.value) else {
             return .failure(.invalidValueInRequest)
         }
-        var state = hksvProvisioning[cameraID] ?? HKSVProvisioning()
-        state.publishingPoint = point
-        state.uploader = nil
-        hksvProvisioning[cameraID] = state
+        var state = stateForCamera(cameraID)
+        state.recordingActive = active
+        setState(state, cameraID: cameraID)
+        let value = HAPCharacteristicValue.uint(active ? 1 : 0)
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = value
+        if request.characteristic.perms.contains(.notify) {
+            notifyCallback(request.aid, request.iid, value)
+        }
         return .success()
     }
 
-    private func handleBufferUploadCommand(_ request: HAPCharacteristicWriteRequest) async -> HAPCharacteristicWriteResult {
-        guard case .tlv8(let data)? = request.value,
-              let cameraID = cameraIDByAID[request.aid],
-              let command = try? HKSVBufferUploadCommand.decode(data) else {
+    private func handleRecordingAudioActive(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
+        guard let cameraID = cameraIDByAID[request.aid],
+              let enabled = Self.boolValue(request.value) else {
             return .failure(.invalidValueInRequest)
         }
-        guard let pipeline = recordingPipelineProvider(cameraID),
-              var state = hksvProvisioning[cameraID],
-              let cameraKey = state.cameraKey,
-              let publishingPoint = state.publishingPoint else {
-            return .failure(.unableToCommunicate)
+        var state = stateForCamera(cameraID)
+        state.recordingAudioActive = enabled
+        setState(state, cameraID: cameraID)
+        let value = HAPCharacteristicValue.uint(enabled ? 1 : 0)
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = value
+        if request.characteristic.perms.contains(.notify) {
+            notifyCallback(request.aid, request.iid, value)
         }
-        do {
-            if state.sessionCounter == nil {
-                state.sessionCounter = HAPCMAFSessionCounter(
-                    defaults: .standard,
-                    key: "\(HAPCMAFSessionCounter.defaultDefaultsKey).\(cameraID)"
-                )
-            }
-            if state.uploader == nil {
-                let configuration = HKSVClipUploaderConfiguration(
-                    publishingPoint: publishingPoint,
-                    cameraKey: cameraKey,
-                    sensorUUID: AppModel.stableSensorUUID(cameraID)
-                )
-                state.uploader = try HKSVClipUploader(
-                    configuration: configuration,
-                    sessionCounter: state.sessionCounter ?? HAPCMAFSessionCounter(startingAt: 0),
-                    clientIdentity: state.clientIdentity
-                )
-            }
-            hksvProvisioning[cameraID] = state
-            guard let uploader = state.uploader else { return .failure(.unableToCommunicate) }
-            let sensorUUID = AppModel.stableSensorUUID(cameraID)
-            let result = try await pipeline.handleBufferUploadCommand(
-                command,
-                uploader: uploader,
-                sensorUUID: sensorUUID,
-                now: Date(),
-                validate: false
-            )
-            let clipID = result?.sessionFolder ?? command.sessionID
-            if command.command == .start {
-                queueBufferEvent(cameraID, payload: .cmafSessionStart(sessionID: command.sessionID))
-            } else {
-                queueBufferEvent(cameraID, payload: .cmafSessionStart(sessionID: command.sessionID))
-                queueBufferEvent(cameraID, payload: .cmafSessionStop(sessionID: command.sessionID))
-            }
-            let response = HKSVBufferUploadResponse(clipID: clipID)
-            return .success(.tlv8(response.encoded))
-        } catch {
-            let mapped: HKSVCMAFError
-            if let cmaf = error as? HAPCMAFError, case .httpFailure(let status, _) = cmaf, status == 503 {
-                mapped = .httpServiceUnavailable
-            } else {
-                mapped = .unknown
-            }
-            queueBufferEvent(cameraID, payload: .cmafError(sessionID: command.sessionID, error: mapped))
-            return .failure(.unableToCommunicate)
-        }
+        return .success()
     }
 
-    private func handleBufferEventCommand(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
-        guard case .tlv8(let data)? = request.value,
-              let cameraID = cameraIDByAID[request.aid],
-              let command = try? HKSVBufferEventCommand.decode(data) else {
+    private func handleHomeKitCameraActive(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
+        guard let cameraID = cameraIDByAID[request.aid],
+              let active = Self.boolValue(request.value) else {
             return .failure(.invalidValueInRequest)
         }
-        var state = hksvProvisioning[cameraID] ?? HKSVProvisioning()
-        let response: HKSVBufferEventResponse
-        switch command.command {
-        case .query:
-            var events = state.bufferEvents.filter { event in
-                if let after = command.sequenceNumber { return event.sequenceNumber > after }
-                return true
-            }
-            if let limit = command.limit {
-                events = Array(events.prefix(max(0, Int(min(limit, UInt64(Int.max))))))
-            }
-            response = HKSVBufferEventResponse(events: events)
-        case .acknowledge:
-            if let sequence = command.sequenceNumber {
-                state.bufferEvents.removeAll { $0.sequenceNumber <= sequence }
-            }
-            response = HKSVBufferEventResponse(events: [])
+        var state = stateForCamera(cameraID)
+        state.homeKitCameraActive = active
+        setState(state, cameraID: cameraID)
+        let value = HAPCharacteristicValue.uint(active ? 1 : 0)
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = value
+        if request.characteristic.perms.contains(.notify) {
+            notifyCallback(request.aid, request.iid, value)
         }
-        hksvProvisioning[cameraID] = state
-        return .success(.tlv8(response.encoded))
-    }
-
-    /// Queues a HomeKit motion buffer event for cameras publishing HKSV v2 services.
-    func handleHKSVMotion(cameraID: String, active: Bool) {
-        guard cameraIDByAID.values.contains(cameraID) else { return }
-        queueBufferEvent(cameraID, payload: .motion(active: active))
-    }
-
-    private func queueBufferEvent(_ cameraID: String, payload: HKSVBufferEvent.Payload) {
-        var state = hksvProvisioning[cameraID] ?? HKSVProvisioning()
-        let sequence = state.nextBufferEventSequence
-        state.nextBufferEventSequence += 1
-        state.bufferEvents.append(HKSVBufferEvent(sequenceNumber: sequence, payload: payload))
-        if state.bufferEvents.count > 64 {
-            state.bufferEvents.removeFirst(state.bufferEvents.count - 64)
+        // The MotionSensor StatusActive mirrors the camera's activity detection switch.
+        if let statusIID = characteristicIID(aid: request.aid, type: HAPCharacteristicType.statusActive) {
+            overrides[Self.key(aid: request.aid, iid: statusIID)] = .bool(active)
+            notifyCallback(request.aid, statusIID, .bool(active))
         }
-        hksvProvisioning[cameraID] = state
-        setCharacteristicValue(
-            cameraID: cameraID,
-            type: HAPCharacteristicType.bufferEventSequenceNumber,
-            value: .uint(sequence),
-            notify: true
-        )
+        return .success()
     }
 
-    private func setCharacteristicValue(
-        cameraID: String,
-        type: String,
-        value: HAPCharacteristicValue,
-        notify: Bool
-    ) {
-        guard let aid = cameraIDByAID.first(where: { $0.value == cameraID })?.key,
-              let iid = characteristicIID(aid: aid, type: type) else { return }
-        overrides[Self.key(aid: aid, iid: iid)] = value
-        if notify {
-            notifyCallback(aid, iid, value)
+    private func handleSnapshotsActive(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
+        guard let cameraID = cameraIDByAID[request.aid],
+              let enabled = Self.boolValue(request.value) else {
+            return .failure(.invalidValueInRequest)
+        }
+        var state = stateForCamera(cameraID)
+        if request.characteristic.type == HAPCharacteristicType.eventSnapshotsActive {
+            state.eventSnapshotsActive = enabled
+        } else {
+            state.periodicSnapshotsActive = enabled
+        }
+        setState(state, cameraID: cameraID)
+        let value = HAPCharacteristicValue.uint(enabled ? 1 : 0)
+        overrides[Self.key(aid: request.aid, iid: request.iid)] = value
+        if request.characteristic.perms.contains(.notify) {
+            notifyCallback(request.aid, request.iid, value)
+        }
+        return .success()
+    }
+
+    private func defaultWrite(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {
+        guard request.characteristic.perms.contains(.pairedWrite) else {
+            return .failure(.readOnly)
+        }
+        if let value = request.value {
+            overrides[Self.key(aid: request.aid, iid: request.iid)] = value
+        }
+        if request.responseRequested, let value = request.value {
+            return .success(value)
+        }
+        return .success()
+    }
+
+    private func stateForCamera(_ cameraID: String) -> HKSVCameraRecordingState {
+        hksvStates[cameraID] ?? HKSVCameraRecordingState()
+    }
+
+    private func setState(_ state: HKSVCameraRecordingState, cameraID: String) {
+        hksvStates[cameraID] = state
+        onHKSVStateChange(cameraID, state)
+    }
+
+    private static func boolValue(_ value: HAPCharacteristicValue?) -> Bool? {
+        switch value {
+        case .bool(let flag): return flag
+        case .uint(let raw) where raw == 0 || raw == 1: return raw == 1
+        case .int(let raw) where raw == 0 || raw == 1: return raw == 1
+        default: return nil
         }
     }
 

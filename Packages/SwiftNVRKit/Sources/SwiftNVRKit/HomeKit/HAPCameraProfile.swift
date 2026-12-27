@@ -1,36 +1,6 @@
 import Foundation
 
-// MARK: - Profiles
-
-/// Per-camera HomeKit exposure mode stored by the app.
-public enum HAPCameraMode: String, Codable, Sendable, CaseIterable {
-    /// The camera is not exposed to HomeKit at all (no accessory is built for it).
-    case off
-    /// The bridge chooses the richest mode the host supports: HKSV v2 when the database is built
-    /// with `supportsHKSV: true`, legacy RTP otherwise.
-    case automatic
-    /// Live view through `CameraRTPStreamManagement` (H.264 RTP/SRTP), snapshots and motion.
-    case legacyRTP
-    /// Live view plus HomeKit Secure Video recording services: `CameraOperatingMode`,
-    /// `CameraRecordingManagement` (HEVC + fragmented MP4), and `DataStreamTransportManagement`.
-    case hksv2
-
-    /// Resolves the services to advertise, or nil when the camera is hidden.
-    public func runtimeProfile(supportsHKSV: Bool) -> HAPCameraRuntimeProfile? {
-        switch self {
-        case .off: return nil
-        case .legacyRTP: return .legacyRTP
-        case .hksv2: return .hksv2
-        case .automatic: return supportsHKSV ? .hksv2 : .legacyRTP
-        }
-    }
-}
-
-/// Resolved set of camera services to build into the accessory database.
-public enum HAPCameraRuntimeProfile: String, Sendable, Equatable {
-    case legacyRTP
-    case hksv2
-}
+// MARK: - Legacy RTP streaming profile
 
 /// One video resolution/frame-rate offered by a camera.
 public struct HAPVideoResolution: Codable, Sendable, Hashable {
@@ -105,83 +75,6 @@ public struct HAPLegacyStreamingProfile: Codable, Sendable, Equatable {
     public static let `default` = HAPLegacyStreamingProfile()
 }
 
-/// Video codec for HomeKit Secure Video recordings (fragmented MP4).
-public enum HAPRecordingVideoCodec: UInt8, Codable, Sendable, Equatable {
-    case h264 = 0
-    case hevc = 1
-}
-
-/// Audio codec entry for HKSV recording configurations.
-public struct HAPRecordingAudioCodecConfiguration: Codable, Sendable, Equatable {
-    /// 0 = AAC-LC, 1 = AAC-ELD.
-    public var codecType: UInt8
-    public var channels: UInt8
-    /// 0 = variable bit rate, 1 = constant bit rate.
-    public var bitrateMode: UInt8
-    /// Sample rate IDs: 0 = 8 kHz, 1 = 16 kHz, 2 = 24 kHz, 3 = 32 kHz, 4 = 44.1 kHz, 5 = 48 kHz.
-    public var sampleRates: [UInt8]
-
-    public init(codecType: UInt8, channels: UInt8 = 1, bitrateMode: UInt8 = 0, sampleRates: [UInt8]) {
-        self.codecType = codecType
-        self.channels = channels
-        self.bitrateMode = bitrateMode
-        self.sampleRates = sampleRates
-    }
-
-    public static let aacLC = HAPRecordingAudioCodecConfiguration(codecType: 0, sampleRates: [1, 2, 5])
-    public static let aacELD = HAPRecordingAudioCodecConfiguration(codecType: 1, sampleRates: [1, 2, 5])
-}
-
-/// Capabilities advertised by `CameraRecordingManagement` for HKSV (classic Camera Event Recording).
-public struct HAPRecordingProfile: Codable, Sendable, Equatable {
-    public var videoCodec: HAPRecordingVideoCodec
-    /// Codec profile IDs offered in `SupportedVideoRecordingConfiguration`.
-    ///
-    /// For H.264: 0 = baseline, 1 = main, 2 = high. For HEVC the classic HAP specification does
-    /// not publish the numeric profile/level table, so the values are configurable and default to
-    /// `[0]`; verify them against a real home hub before relying on HEVC recording.
-    public var profiles: [UInt8]
-    /// Codec level IDs. For H.264: 0 = 3.1, 1 = 3.2, 2 = 4.0. For HEVC: configurable, default `[0]`.
-    public var levels: [UInt8]
-    public var resolutions: [HAPVideoResolution]
-    public var audioCodecs: [HAPRecordingAudioCodecConfiguration]
-    /// Pre-buffer length in milliseconds (at least 4000 for HKSV).
-    public var prebufferLengthMs: UInt32
-    /// Length of one fragmented MP4 fragment in milliseconds (typically 4000).
-    public var fragmentLengthMs: UInt32
-    /// Bit mask: 0x01 motion, 0x02 doorbell.
-    public var eventTriggerOptions: UInt64
-    /// Initial value of the `RecordingAudioActive` characteristic.
-    public var recordingAudioActive: Bool
-
-    public init(
-        videoCodec: HAPRecordingVideoCodec,
-        profiles: [UInt8],
-        levels: [UInt8],
-        resolutions: [HAPVideoResolution] = [.hd1080p30, .hd720p30, .vga30, .qvga15],
-        audioCodecs: [HAPRecordingAudioCodecConfiguration] = [.aacLC],
-        prebufferLengthMs: UInt32 = 4000,
-        fragmentLengthMs: UInt32 = 4000,
-        eventTriggerOptions: UInt64 = 0x01,
-        recordingAudioActive: Bool = true
-    ) {
-        self.videoCodec = videoCodec
-        self.profiles = profiles
-        self.levels = levels
-        self.resolutions = resolutions
-        self.audioCodecs = audioCodecs
-        self.prebufferLengthMs = prebufferLengthMs
-        self.fragmentLengthMs = fragmentLengthMs
-        self.eventTriggerOptions = eventTriggerOptions
-        self.recordingAudioActive = recordingAudioActive
-    }
-
-    /// HEVC + fragmented MP4 defaults for ``HAPCameraMode/hksv2``.
-    public static let defaultHKSVv2 = HAPRecordingProfile(videoCodec: .hevc, profiles: [0], levels: [0])
-    /// H.264 + fragmented MP4 defaults for classic HKSV on H.264 cameras.
-    public static let hksvH264 = HAPRecordingProfile(videoCodec: .h264, profiles: [0, 1, 2], levels: [0, 1, 2])
-}
-
 /// Description of one bridged camera used to build its accessory database entries.
 public struct HAPCameraAccessorySpec: Sendable, Equatable {
     /// Stable app-side identifier (camera database ID); used as the default serial number.
@@ -193,71 +86,49 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
     public var firmwareRevision: String
     /// Serial number reported in Accessory Information (defaults to `id` when nil).
     public var serialNumber: String?
-    public var mode: HAPCameraMode
     public var streaming: HAPLegacyStreamingProfile
-    public var recording: HAPRecordingProfile
-    /// Adds a MotionSensor service (MotionDetected) that the app can drive with ``HAPServer/notify(aid:iid:value:)``.
-    public var exposeMotionSensor: Bool
 
     public init(
         id: String,
         name: String,
-        mode: HAPCameraMode,
         manufacturer: String = "SwiftNVR",
         model: String = "SwiftNVR Camera",
         firmwareRevision: String = "1.0.0",
         serialNumber: String? = nil,
-        streaming: HAPLegacyStreamingProfile = .default,
-        recording: HAPRecordingProfile = .defaultHKSVv2,
-        exposeMotionSensor: Bool = true
+        streaming: HAPLegacyStreamingProfile = .default
     ) {
         self.id = id
         self.name = name
-        self.mode = mode
         self.manufacturer = manufacturer
         self.model = model
         self.firmwareRevision = firmwareRevision
         self.serialNumber = serialNumber
         self.streaming = streaming
-        self.recording = recording
-        self.exposeMotionSensor = exposeMotionSensor
     }
 }
 
 // MARK: - Builder
 
-/// Builds the bridge and bridged IP camera accessory database and the TLV8 configuration values
-/// for the camera characteristics.
+/// Builds the bridge and bridged IP camera accessory database for classic HomeKit Secure Video
+/// plus legacy RTP live streaming.
 ///
-/// What this helper provides: accessory/service/characteristic definitions with the right types,
-/// formats, permissions and static TLV8 capability values (`SupportedVideoStreamConfiguration`,
-/// `SupportedAudioStreamConfiguration`, `SupportedRTPConfiguration`,
-/// `SupportedCameraRecordingConfiguration`, `SupportedVideoRecordingConfiguration`,
-/// `SupportedAudioRecordingConfiguration`, `SupportedDataStreamTransportConfiguration`).
-///
-/// What remains for the app layer at runtime (deliberately not implemented or faked here):
-/// - `SetupEndpoints` / `SelectedRTPStreamConfiguration` writes and the RTP/SRTP + SRTP key
-///   negotiation, H.264/audio packetization and snapshot JPEG delivery for live view.
-/// - `SelectedCameraRecordingConfiguration`, `SetupDataStreamTransport` and the HomeKit Data
-///   Stream (HDS) TCP transport that carries fMP4 initialization segments and fragments for HKSV,
-///   i.e. the actual HEVC/AAC recording pipeline and prebuffer.
-/// - Driving `MotionDetected`, `StreamingStatus`, `Active`, `HomeKitCameraActive`,
-///   `RecordingAudioActive` and the other writable state characteristics through characteristic
-///   read/write callbacks and ``HAPServer/notify(aid:iid:value:)``.
+/// Every camera accessory carries Accessory Information, `CameraRTPStreamManagement` (live
+/// H.264/Opus RTP over SRTP), `Microphone`, `CameraOperatingMode`, a `MotionSensor`,
+/// `DataStreamTransportManagement` and `CameraRecordingManagement` (H.264/AAC fragmented MP4
+/// recording). `CameraRecordingManagement` is linked to the MotionSensor and
+/// DataStreamTransportManagement services, as required by HomeKit Secure Video validation.
 public enum HAPCameraAccessoryBuilder {
-    /// Builds the bridge accessory (aid 1) plus one bridged camera accessory per camera whose
-    /// resolved mode is not `.off`. Cameras are numbered from aid 2 in array order.
+    /// Builds the bridge accessory (aid 1) plus one bridged camera accessory per camera, numbered
+    /// from aid 2 in array order.
     public static func bridgeDatabase(
         identity: HAPBridgeIdentity,
         cameras: [HAPCameraAccessorySpec],
-        supportsHKSV: Bool = false,
         firmwareRevision: String = "1.0.0"
     ) -> HAPAccessoryDatabase {
         var accessories: [HAPAccessory] = [bridgeAccessory(identity: identity, firmwareRevision: firmwareRevision)]
         var nextAID = 2
         for spec in cameras {
-            guard let runtime = spec.mode.runtimeProfile(supportsHKSV: supportsHKSV) else { continue }
-            accessories.append(cameraAccessory(aid: nextAID, spec: spec, runtime: runtime))
+            accessories.append(cameraAccessory(aid: nextAID, spec: spec))
             nextAID += 1
         }
         return HAPAccessoryDatabase(accessories: accessories)
@@ -284,8 +155,8 @@ public enum HAPCameraAccessoryBuilder {
         return HAPAccessory(aid: 1, services: [information, protocolInformation])
     }
 
-    /// Builds one bridged camera accessory with the services for the resolved runtime profile.
-    public static func cameraAccessory(aid: Int, spec: HAPCameraAccessorySpec, runtime: HAPCameraRuntimeProfile) -> HAPAccessory {
+    /// Builds one bridged camera accessory with live RTP and classic HomeKit Secure Video services.
+    public static func cameraAccessory(aid: Int, spec: HAPCameraAccessorySpec) -> HAPAccessory {
         let builder = NodeBuilder()
         var services: [HAPService] = []
 
@@ -301,7 +172,7 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(information)
 
-        // CameraRTPStreamManagement (live view for both legacy RTP and HKSV).
+        // CameraRTPStreamManagement (live view over legacy H.264/Opus RTP/SRTP).
         let streamingStatus = TLV8([TLV8.Item(type: 0x01, value: Data([0x00]))]).encoded
         let rtp = builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
             [
@@ -325,63 +196,79 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(rtp)
 
-        if runtime == .hksv2 {
-            let operatingMode = builder.service(HAPServiceType.cameraOperatingMode) { node in
-                [
-                    node.characteristic(HAPCharacteristicType.homeKitCameraActive, [.pairedRead, .pairedWrite, .notify], .uint8, value: .int(1)),
-                    node.characteristic(HAPCharacteristicType.eventSnapshotsActive, [.pairedRead, .pairedWrite, .notify], .uint8, value: .int(1)),
-                    node.characteristic(HAPCharacteristicType.periodicSnapshotsActive, [.pairedRead, .pairedWrite, .notify], .uint8, value: .int(1)),
-                    node.characteristic(HAPCharacteristicType.cameraOperatingModeIndicator, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(0)),
-                    node.characteristic(HAPCharacteristicType.manuallyDisabled, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(0)),
-                ]
-            }
-            services.append(operatingMode)
-
-            let recording = builder.service(HAPServiceType.cameraRecordingManagement) { node in
-                [
-                    node.characteristic(HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8, value: .int(0)),
-                    node.characteristic(
-                        HAPCharacteristicType.recordingAudioActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
-                        value: .int(spec.recording.recordingAudioActive ? 1 : 0)
-                    ),
-                    node.characteristic(
-                        HAPCharacteristicType.supportedCameraRecordingConfiguration, [.pairedRead, .notify], .tlv8,
-                        value: .string(supportedCameraRecordingConfiguration(spec.recording).base64EncodedString())
-                    ),
-                    node.characteristic(
-                        HAPCharacteristicType.supportedVideoRecordingConfiguration, [.pairedRead, .notify], .tlv8,
-                        value: .string(supportedVideoRecordingConfiguration(spec.recording).base64EncodedString())
-                    ),
-                    node.characteristic(
-                        HAPCharacteristicType.supportedAudioRecordingConfiguration, [.pairedRead, .notify], .tlv8,
-                        value: .string(supportedAudioRecordingConfiguration(spec.recording).base64EncodedString())
-                    ),
-                    node.characteristic(HAPCharacteristicType.selectedCameraRecordingConfiguration, [.pairedRead, .pairedWrite, .notify], .tlv8),
-                ]
-            }
-            services.append(recording)
-
-            let dataStream = builder.service(HAPServiceType.dataStreamTransportManagement) { node in
-                [
-                    node.characteristic(
-                        HAPCharacteristicType.supportedDataStreamTransportConfiguration, [.pairedRead], .tlv8,
-                        value: .string(supportedDataStreamTransportConfiguration().base64EncodedString())
-                    ),
-                    node.characteristic(HAPCharacteristicType.setupDataStreamTransport, [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
-                    node.characteristic(HAPCharacteristicType.version, [.pairedRead], .string, value: .string("1.0")),
-                ]
-            }
-            services.append(dataStream)
+        // Microphone (HAP cameras expose audio input; live audio is carried in the RTP stream).
+        let microphone = builder.service(HAPServiceType.microphone) { node in
+            [
+                node.characteristic(HAPCharacteristicType.mute, [.pairedRead, .pairedWrite, .notify], .bool, value: .bool(false)),
+                node.characteristic(
+                    HAPCharacteristicType.volume, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(100), unit: "percentage", minValue: 0, maxValue: 100, minStep: 1
+                ),
+            ]
         }
+        services.append(microphone)
 
-        if spec.exposeMotionSensor {
-            let motion = builder.service(HAPServiceType.motionSensor) { node in
-                [
-                    node.characteristic(HAPCharacteristicType.motionDetected, [.pairedRead, .notify], .bool, value: .bool(false)),
-                ]
-            }
-            services.append(motion)
+        // CameraOperatingMode (recording/camera switches controlled from the Home app).
+        let operatingMode = builder.service(HAPServiceType.cameraOperatingMode) { node in
+            [
+                node.characteristic(HAPCharacteristicType.eventSnapshotsActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(1)),
+                node.characteristic(HAPCharacteristicType.homeKitCameraActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(1)),
+                node.characteristic(HAPCharacteristicType.periodicSnapshotsActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(1)),
+                node.characteristic(HAPCharacteristicType.cameraOperatingModeIndicator, [.pairedRead, .pairedWrite, .notify, .timedWrite], .bool, value: .bool(false)),
+                node.characteristic(
+                    HAPCharacteristicType.manuallyDisabled, [.pairedRead, .notify], .uint8,
+                    value: .int(0), minValue: 0, maxValue: 1, minStep: 1
+                ),
+            ]
         }
+        services.append(operatingMode)
+
+        // MotionSensor (HKSV event trigger; StatusActive mirrors HomeKitCameraActive).
+        let motion = builder.service(HAPServiceType.motionSensor) { node in
+            [
+                node.characteristic(HAPCharacteristicType.motionDetected, [.pairedRead, .notify], .bool, value: .bool(false)),
+                node.characteristic(HAPCharacteristicType.statusActive, [.pairedRead, .notify], .bool, value: .bool(true)),
+            ]
+        }
+        services.append(motion)
+
+        // DataStreamTransportManagement (HDS TCP transport for recording fragments).
+        let dataStream = builder.service(HAPServiceType.dataStreamTransportManagement) { node in
+            [
+                node.characteristic(
+                    HAPCharacteristicType.supportedDataStreamTransportConfiguration, [.pairedRead], .tlv8,
+                    value: .string(supportedDataStreamTransportConfiguration().base64EncodedString())
+                ),
+                node.characteristic(HAPCharacteristicType.setupDataStreamTransport, [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPCharacteristicType.version, [.pairedRead], .string, value: .string("1.0")),
+            ]
+        }
+        services.append(dataStream)
+
+        // CameraRecordingManagement (classic HKSV, H.264 + AAC fragmented MP4 over HDS dataSend).
+        let recording = builder.service(
+            HAPServiceType.cameraRecordingManagement,
+            linkedServices: [motion.iid, dataStream.iid]
+        ) { node in
+            [
+                node.characteristic(HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8, value: .int(0)),
+                node.characteristic(HAPCharacteristicType.recordingAudioActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8, value: .int(1)),
+                node.characteristic(
+                    HAPCharacteristicType.supportedCameraRecordingConfiguration, [.pairedRead, .notify], .tlv8,
+                    value: .string(HKSVRecordingCapabilities.supportedCameraRecordingConfiguration().base64EncodedString())
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.supportedVideoRecordingConfiguration, [.pairedRead, .notify], .tlv8,
+                    value: .string(HKSVRecordingCapabilities.supportedVideoRecordingConfiguration().base64EncodedString())
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.supportedAudioRecordingConfiguration, [.pairedRead, .notify], .tlv8,
+                    value: .string(HKSVRecordingCapabilities.supportedAudioRecordingConfiguration().base64EncodedString())
+                ),
+                node.characteristic(HAPCharacteristicType.selectedCameraRecordingConfiguration, [.pairedRead, .pairedWrite, .notify], .tlv8),
+            ]
+        }
+        services.append(recording)
 
         return HAPAccessory(aid: aid, services: services)
     }
@@ -422,50 +309,6 @@ public enum HAPCameraAccessoryBuilder {
     /// `SupportedRTPConfiguration`: `0x02` SRTP crypto suite entries (one per suite).
     public static func supportedRTPConfiguration(cryptoSuites: [UInt8] = [0]) -> Data {
         list(0x02, cryptoSuites.map { Data([$0]) })
-    }
-
-    /// `SupportedCameraRecordingConfiguration`: pre-buffer length (uint32 LE), event trigger bit
-    /// mask (uint64 LE), and one fragmented-MP4 media container configuration (`0x03`).
-    public static func supportedCameraRecordingConfiguration(_ profile: HAPRecordingProfile = .defaultHKSVv2) -> Data {
-        let containerParameters = TLV8([
-            TLV8.Item(type: 0x01, value: littleEndian(profile.fragmentLengthMs)),
-        ]).encoded
-        let container = TLV8([
-            TLV8.Item(type: 0x01, value: Data([0x00])), // container type: fragmented MP4
-            TLV8.Item(type: 0x02, value: containerParameters),
-        ]).encoded
-        return TLV8([
-            TLV8.Item(type: 0x01, value: littleEndian(profile.prebufferLengthMs)),
-            TLV8.Item(type: 0x02, value: littleEndian(profile.eventTriggerOptions)),
-            TLV8.Item(type: 0x03, value: container),
-        ]).encoded
-    }
-
-    /// `SupportedVideoRecordingConfiguration`: `0x01` codec configuration(s) with codec type
-    /// (0 H.264, 1 HEVC), profile/level lists and video attributes per resolution.
-    public static func supportedVideoRecordingConfiguration(_ profile: HAPRecordingProfile = .defaultHKSVv2) -> Data {
-        let parameters = list(0x01, profile.profiles.map { Data([$0]) }) + list(0x02, profile.levels.map { Data([$0]) })
-        let codec = TLV8([
-            TLV8.Item(type: 0x01, value: Data([profile.videoCodec.rawValue])),
-            TLV8.Item(type: 0x02, value: parameters),
-        ]).encoded + list(0x03, profile.resolutions.map(videoAttributesTLV))
-        return list(0x01, [codec])
-    }
-
-    /// `SupportedAudioRecordingConfiguration`: one `0x01` audio codec configuration per codec
-    /// (0 AAC-LC, 1 AAC-ELD) with channels, bitrate mode and sample rates.
-    public static func supportedAudioRecordingConfiguration(_ profile: HAPRecordingProfile = .defaultHKSVv2) -> Data {
-        let codecs = profile.audioCodecs.map { codec -> Data in
-            let parameters = TLV8([
-                TLV8.Item(type: 0x01, value: Data([codec.channels])),
-                TLV8.Item(type: 0x02, value: Data([codec.bitrateMode])),
-            ]).encoded + list(0x03, codec.sampleRates.map { Data([$0]) })
-            return TLV8([
-                TLV8.Item(type: 0x01, value: Data([codec.codecType])),
-                TLV8.Item(type: 0x02, value: parameters),
-            ]).encoded
-        }
-        return list(0x01, codecs)
     }
 
     /// `SupportedDataStreamTransportConfiguration`: one transfer transport configuration
@@ -542,9 +385,16 @@ private final class NodeBuilder {
     func service(
         _ type: String,
         primary: Bool? = nil,
+        linkedServices: [Int] = [],
         _ characteristics: (NodeBuilder) -> [HAPCharacteristic]
     ) -> HAPService {
         let serviceIID = allocateIID()
-        return HAPService(iid: serviceIID, type: type, characteristics: characteristics(self), primary: primary)
+        return HAPService(
+            iid: serviceIID,
+            type: type,
+            characteristics: characteristics(self),
+            primary: primary,
+            linkedServices: linkedServices
+        )
     }
 }

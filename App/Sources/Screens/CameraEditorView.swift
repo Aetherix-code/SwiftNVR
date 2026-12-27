@@ -20,7 +20,7 @@ struct CameraEditorView: View {
     @State private var fpsIndex = 1
     @State private var recordingMode: RecordingMode = .off
     @State private var useONVIFMotionTrigger = false
-    @State private var homeKitMode: HomeKitMode = .off
+    @State private var homeKitEnabled: Bool = false
     @State private var errorMessage: String?
     @State private var loaded = false
     @State private var confirmDelete = false
@@ -282,49 +282,20 @@ struct CameraEditorView: View {
             VStack(alignment: .leading, spacing: 8) {
                 CardHeader(
                     title: "HomeKit",
-                    subtitle: "How this camera is exposed to Apple Home through the SwiftNVR bridge"
+                    subtitle: "Expose this camera to Apple Home through the SwiftNVR bridge"
                 )
-                ForEach(HomeKitMode.allCases, id: \.self) { option in
-                    homeKitModeOption(option)
-                }
+                InlineSwitchRow(
+                    label: "Show in Apple Home",
+                    isOn: $homeKitEnabled,
+                    tint: Theme.green,
+                    showsDivider: false
+                )
+                Text("Adds live H.264 video and audio, snapshots, motion notifications and HomeKit Secure Video recording (up to 1080p) through the HomeKit bridge.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+                    .lineSpacing(1)
             }
         }
-    }
-
-    private func homeKitModeOption(_ option: HomeKitMode) -> some View {
-        let selected = homeKitMode == option
-        return Button {
-            homeKitMode = option
-        } label: {
-            HStack(alignment: .top, spacing: 9) {
-                ZStack {
-                    Circle()
-                        .strokeBorder(selected ? Theme.blue : Theme.lineStrong, lineWidth: 1.5)
-                        .frame(width: 16, height: 16)
-                    if selected {
-                        Circle().fill(Theme.blue).frame(width: 8, height: 8)
-                    }
-                }
-                .padding(.top, 1)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(option.title)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                    Text(option.description)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.text3)
-                        .multilineTextAlignment(.leading)
-                        .lineSpacing(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(9)
-            .background(Theme.fill(selected ? 0.06 : 0.025), in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Theme.blue.opacity(0.6) : Theme.line, lineWidth: 1))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     private var onvifStatusText: String? {
@@ -449,7 +420,7 @@ struct CameraEditorView: View {
         isDetecting = camera.isDetecting
         recordingMode = camera.recordingMode
         useONVIFMotionTrigger = camera.useONVIFMotionTrigger
-        homeKitMode = camera.homeKitMode
+        homeKitEnabled = camera.homeKitEnabled
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
         useCustomDetection = camera.hasCustomDetection
         customObjects = Camera.normalizedObjects(resolved.enabledObjects)
@@ -478,7 +449,7 @@ struct CameraEditorView: View {
                 detectionOverride: override,
                 recordingMode: recordingMode,
                 useONVIFMotionTrigger: useONVIFMotionTrigger,
-                homeKitMode: homeKitMode
+                homeKitEnabled: homeKitEnabled
             )
             dismiss()
         } catch {

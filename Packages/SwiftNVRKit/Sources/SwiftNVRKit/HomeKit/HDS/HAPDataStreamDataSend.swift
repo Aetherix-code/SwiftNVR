@@ -130,12 +130,12 @@ public struct HDSOpenRequest: Sendable, Equatable {
         ]
         if let reason { body["reason"] = .string(reason) }
         if var metadataDictionary = metadata?.dictionaryValue {
-            if let sensorUUID { metadataDictionary["sensorUUID"] = .data(HKSVUUID.data(from: sensorUUID)) }
+            if let sensorUUID { metadataDictionary["sensorUUID"] = .data(HAPUUIDBytes.data(from: sensorUUID)) }
             body["metadata"] = .dictionary(metadataDictionary)
         } else if let metadata {
             body["metadata"] = metadata
         } else if let sensorUUID {
-            body["metadata"] = .dictionary(["sensorUUID": .data(HKSVUUID.data(from: sensorUUID))])
+            body["metadata"] = .dictionary(["sensorUUID": .data(HAPUUIDBytes.data(from: sensorUUID))])
         }
         return .request(protocolName: HDSProtocolName.dataSend, topic: HDSTopic.open, id: id, body: .dictionary(body))
     }

@@ -47,6 +47,8 @@ public enum HAPServiceType {
     public static let cameraOperatingMode = "21A"
     public static let dataStreamTransportManagement = "129"
     public static let motionSensor = "85"
+    public static let microphone = "112"
+    public static let speaker = "113"
 }
 
 /// Apple-defined HAP characteristic types used by the bridge and camera profiles.
@@ -421,12 +423,35 @@ public struct HAPService: Codable, Sendable, Equatable {
     public var characteristics: [HAPCharacteristic]
     /// Marks the primary service of an accessory (`"primary": true`).
     public var primary: Bool?
+    /// Instance IDs of services linked to this service (`"linked": [iid, ...]`), for example a
+    /// camera recording service linked to its MotionSensor and DataStreamTransportManagement.
+    public var linkedServices: [Int]
 
-    public init(iid: Int, type: String, characteristics: [HAPCharacteristic], primary: Bool? = nil) {
+    public init(
+        iid: Int,
+        type: String,
+        characteristics: [HAPCharacteristic],
+        primary: Bool? = nil,
+        linkedServices: [Int] = []
+    ) {
         self.iid = iid
         self.type = HAPUUID.canonical(type)
         self.characteristics = characteristics
         self.primary = primary
+        self.linkedServices = linkedServices
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case iid, type, characteristics, primary, linkedServices
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.iid = try container.decode(Int.self, forKey: .iid)
+        self.type = try container.decode(String.self, forKey: .type)
+        self.characteristics = try container.decode([HAPCharacteristic].self, forKey: .characteristics)
+        self.primary = try container.decodeIfPresent(Bool.self, forKey: .primary)
+        self.linkedServices = try container.decodeIfPresent([Int].self, forKey: .linkedServices) ?? []
     }
 }
 
@@ -498,7 +523,8 @@ public struct HAPAccessoryDatabase: Codable, Sendable, Equatable {
                             value: serializedValue
                         )
                     },
-                    primary: service.primary
+                    primary: service.primary,
+                    linked: service.linkedServices.isEmpty ? nil : service.linkedServices
                 )
             })
         })
@@ -522,6 +548,7 @@ private struct ServicePayload: Encodable {
     let type: String
     let characteristics: [CharacteristicPayload]
     let primary: Bool?
+    let linked: [Int]?
 }
 
 private struct CharacteristicPayload: Encodable {

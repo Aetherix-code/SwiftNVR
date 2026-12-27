@@ -289,8 +289,7 @@ struct HAPStreamingProtocolTests {
         // Matches the static TLV the accessory database builder ships for a free stream.
         #expect(HAPCameraAccessoryBuilder.cameraAccessory(
             aid: 2,
-            spec: HAPCameraAccessorySpec(id: "cam", name: "Cam", mode: .legacyRTP),
-            runtime: .legacyRTP
+            spec: HAPCameraAccessorySpec(id: "cam", name: "Cam")
         ).services
             .first(where: { $0.type == HAPServiceType.cameraRTPStreamManagement })?
             .characteristics.first(where: { $0.type == HAPCharacteristicType.streamingStatus })?

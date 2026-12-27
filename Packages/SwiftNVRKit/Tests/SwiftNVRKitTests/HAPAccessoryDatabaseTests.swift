@@ -168,8 +168,8 @@ struct HAPAccessoryDatabaseTests {
 
 @Suite("HAP camera accessory profiles")
 struct HAPCameraProfileTests {
-    private func spec(_ id: String, name: String, mode: HAPCameraMode, exposeMotionSensor: Bool = true) -> HAPCameraAccessorySpec {
-        HAPCameraAccessorySpec(id: id, name: name, mode: mode, exposeMotionSensor: exposeMotionSensor)
+    private func spec(_ id: String, name: String) -> HAPCameraAccessorySpec {
+        HAPCameraAccessorySpec(id: id, name: name)
     }
 
     private func characteristic(_ accessory: HAPAccessory, serviceType: String, characteristicType: String) -> HAPCharacteristic? {
@@ -180,35 +180,17 @@ struct HAPCameraProfileTests {
         accessory.services.first(where: { $0.type == serviceType })?.characteristics.map(\.type) ?? []
     }
 
-    @Test("camera modes resolve to the right runtime profile")
-    func modeResolution() {
-        #expect(HAPCameraMode.off.runtimeProfile(supportsHKSV: true) == nil)
-        #expect(HAPCameraMode.legacyRTP.runtimeProfile(supportsHKSV: true) == .legacyRTP)
-        #expect(HAPCameraMode.legacyRTP.runtimeProfile(supportsHKSV: false) == .legacyRTP)
-        #expect(HAPCameraMode.hksv2.runtimeProfile(supportsHKSV: false) == .hksv2)
-        #expect(HAPCameraMode.automatic.runtimeProfile(supportsHKSV: false) == .legacyRTP)
-        #expect(HAPCameraMode.automatic.runtimeProfile(supportsHKSV: true) == .hksv2)
-        #expect(Set(HAPCameraMode.allCases.map(\.rawValue)) == ["off", "automatic", "legacyRTP", "hksv2"])
-    }
-
-    @Test("bridge database assigns aids and services according to each camera's mode")
+    @Test("bridge database assigns aids and publishes classic HKSV camera services")
     func bridgeDatabaseShape() throws {
         let identity = makeTestIdentity(name: "SwiftNVR Bridge")
-        let cameras = [
-            spec("off-cam", name: "Garage", mode: .off),
-            spec("auto-cam", name: "Front Door", mode: .automatic),
-            spec("legacy-cam", name: "Back Yard", mode: .legacyRTP),
-            spec("hksv-cam", name: "Driveway", mode: .hksv2),
-        ]
-        let legacyOnly = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: cameras, supportsHKSV: false)
-        #expect(legacyOnly.accessories.map(\.aid) == [1, 2, 3, 4])
-        #expect(legacyOnly.accessories[1].services.first?.characteristics.first(where: { $0.type == HAPCharacteristicType.name })?.value == .string("Front Door"))
-
-        let withHKSV = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: cameras, supportsHKSV: true)
-        #expect(withHKSV.accessories.map(\.aid) == [1, 2, 3, 4])
+        let database = HAPCameraAccessoryBuilder.bridgeDatabase(
+            identity: identity,
+            cameras: [spec("cam-1", name: "Front Door"), spec("cam-2", name: "Driveway")]
+        )
+        #expect(database.accessories.map(\.aid) == [1, 2, 3])
 
         // Bridge accessory (aid 1).
-        let bridge = withHKSV.accessories[0]
+        let bridge = database.accessories[0]
         #expect(bridge.services.map(\.type) == ["3E", "A2"])
         #expect(characteristicTypes(bridge, serviceType: "3E") == ["14", "23", "20", "21", "30", "52"])
         #expect(characteristicTypes(bridge, serviceType: "A2") == ["37"])
@@ -216,19 +198,16 @@ struct HAPCameraProfileTests {
         #expect(characteristic(bridge, serviceType: "3E", characteristicType: "23")?.value == .string("SwiftNVR Bridge"))
         #expect(characteristic(bridge, serviceType: "3E", characteristicType: "30")?.value == .string(identity.deviceID))
 
-        // automatic -> legacyRTP without HKSV support, -> hksv2 with HKSV support.
-        let automaticLegacy = legacyOnly.accessories[1]
-        #expect(automaticLegacy.services.map(\.type) == ["3E", "110", "85"])
-        let automaticHKSV = withHKSV.accessories[1]
-        #expect(automaticHKSV.services.map(\.type) == ["3E", "110", "21A", "204", "129", "85"])
-
-        let legacy = withHKSV.accessories[2]
-        #expect(legacy.services.map(\.type) == ["3E", "110", "85"])
-        let hksv = withHKSV.accessories[3]
-        #expect(hksv.services.map(\.type) == ["3E", "110", "21A", "204", "129", "85"])
+        // Camera accessory (aid 2).
+        let camera = database.accessories[1]
+        #expect(camera.services.map(\.type) == ["3E", "110", "112", "21A", "85", "129", "204"])
+        let motion = try #require(camera.services.first(where: { $0.type == "85" }))
+        let dataStream = try #require(camera.services.first(where: { $0.type == "129" }))
+        let recording = try #require(camera.services.first(where: { $0.type == "204" }))
+        #expect(recording.linkedServices == [motion.iid, dataStream.iid])
 
         // Instance IDs are unique (and increasing) within every accessory.
-        for accessory in withHKSV.accessories {
+        for accessory in database.accessories {
             let serviceIIDs = accessory.services.map(\.iid)
             let characteristicIIDs = accessory.services.flatMap { $0.characteristics.map(\.iid) }
             let all = serviceIIDs + characteristicIIDs
@@ -247,14 +226,13 @@ struct HAPCameraProfileTests {
         }
     }
 
-    @Test("camera services expose the expected characteristics and permissions")
+    @Test("camera services expose the expected characteristics, formats and permissions")
     func cameraServiceCharacteristics() throws {
         let identity = makeTestIdentity()
-        let cameraSpec = HAPCameraAccessorySpec(id: "cam-1", name: "Porch", mode: .hksv2, firmwareRevision: "2.3.4")
+        let cameraSpec = HAPCameraAccessorySpec(id: "cam-1", name: "Porch", firmwareRevision: "2.3.4")
         let database = HAPCameraAccessoryBuilder.bridgeDatabase(
             identity: identity,
             cameras: [cameraSpec],
-            supportsHKSV: true,
             firmwareRevision: "9.9.9"
         )
         #expect(database.accessories[0].services[0].characteristics.first(where: { $0.type == "52" })?.value == .string("9.9.9"))
@@ -274,33 +252,36 @@ struct HAPCameraProfileTests {
         #expect(characteristic(camera, serviceType: "110", characteristicType: "118")?.value == nil)
         #expect(characteristic(camera, serviceType: "110", characteristicType: "B0")?.value == .int(1))
 
+        // Microphone.
+        #expect(characteristicTypes(camera, serviceType: "112") == ["11A", "119"])
+        #expect(characteristic(camera, serviceType: "112", characteristicType: "11A")?.format == .bool)
+        #expect(characteristic(camera, serviceType: "112", characteristicType: "119")?.format == .uint8)
+        #expect(characteristic(camera, serviceType: "112", characteristicType: "119")?.value == .int(100))
+
         // CameraOperatingMode.
-        #expect(characteristicTypes(camera, serviceType: "21A") == ["21B", "223", "225", "21D", "227"])
-        #expect(characteristic(camera, serviceType: "21A", characteristicType: "227")?.perms == [.pairedRead, .pairedWrite, .notify, .timedWrite])
+        #expect(characteristicTypes(camera, serviceType: "21A") == ["223", "21B", "225", "21D", "227"])
+        #expect(characteristic(camera, serviceType: "21A", characteristicType: "21B")?.perms == [.pairedRead, .pairedWrite, .notify, .timedWrite])
+        #expect(characteristic(camera, serviceType: "21A", characteristicType: "21D")?.format == .bool)
+        #expect(characteristic(camera, serviceType: "21A", characteristicType: "227")?.perms == [.pairedRead, .notify])
+
+        // MotionSensor.
+        #expect(characteristicTypes(camera, serviceType: "85") == ["22", "75"])
+        #expect(characteristic(camera, serviceType: "85", characteristicType: "22")?.format == .bool)
+        #expect(characteristic(camera, serviceType: "85", characteristicType: "22")?.value == .bool(false))
+        #expect(characteristic(camera, serviceType: "85", characteristicType: "75")?.value == .bool(true))
+
+        // DataStreamTransportManagement.
+        #expect(characteristicTypes(camera, serviceType: "129") == ["130", "131", "37"])
+        #expect(characteristic(camera, serviceType: "129", characteristicType: "131")?.perms == [.pairedRead, .pairedWrite, .writeResponse])
+        #expect(characteristic(camera, serviceType: "129", characteristicType: "37")?.value == .string("1.0"))
 
         // CameraRecordingManagement.
         #expect(characteristicTypes(camera, serviceType: "204") == ["B0", "226", "205", "206", "207", "209"])
         #expect(characteristic(camera, serviceType: "204", characteristicType: "B0")?.value == .int(0))
         #expect(characteristic(camera, serviceType: "204", characteristicType: "226")?.perms == [.pairedRead, .pairedWrite, .notify, .timedWrite])
+        #expect(characteristic(camera, serviceType: "204", characteristicType: "205")?.perms == [.pairedRead, .notify])
         #expect(characteristic(camera, serviceType: "204", characteristicType: "209")?.perms == [.pairedRead, .pairedWrite, .notify])
-        #expect(characteristic(camera, serviceType: "204", characteristicType: "209")?.value == nil)
-
-        // DataStreamTransportManagement.
-        #expect(characteristicTypes(camera, serviceType: "129") == ["130", "131", "37"])
-        #expect(characteristic(camera, serviceType: "129", characteristicType: "37")?.value == .string("1.0"))
-
-        // MotionSensor.
-        #expect(characteristicTypes(camera, serviceType: "85") == ["22"])
-        #expect(characteristic(camera, serviceType: "85", characteristicType: "22")?.format == .bool)
-        #expect(characteristic(camera, serviceType: "85", characteristicType: "22")?.value == .bool(false))
-
-        // A camera with motion disabled omits the sensor service.
-        let noMotion = HAPCameraAccessoryBuilder.bridgeDatabase(
-            identity: identity,
-            cameras: [spec("cam-2", name: "Quiet", mode: .legacyRTP, exposeMotionSensor: false)],
-            supportsHKSV: false
-        )
-        #expect(noMotion.accessories[1].services.map(\.type) == ["3E", "110"])
+        #expect(characteristic(camera, serviceType: "204", characteristicType: "205")?.format == .tlv8)
     }
 
     @Test("legacy streaming TLV configuration decodes to the expected fields")
@@ -342,9 +323,9 @@ struct HAPCameraProfileTests {
         #expect(rtpBoth.items.contains(where: { $0.type == 0x00 && $0.value.isEmpty }))
     }
 
-    @Test("HKSV recording TLV configurations advertise HEVC/fMP4 by default")
+    @Test("classic HKSV recording configuration advertises H.264/AAC fragmented MP4 at 1080p")
     func recordingTLV() throws {
-        let cameraConfig = try TLV8(data: HAPCameraAccessoryBuilder.supportedCameraRecordingConfiguration())
+        let cameraConfig = try TLV8(data: HKSVRecordingCapabilities.supportedCameraRecordingConfiguration())
         #expect(cameraConfig.value(ofType: 0x01) == Data([0xA0, 0x0F, 0x00, 0x00])) // 4000 ms LE
         let triggers = try #require(cameraConfig.value(ofType: 0x02))
         #expect(triggers == Data([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])) // motion, uint64 LE
@@ -353,38 +334,38 @@ struct HAPCameraProfileTests {
         let containerParameters = try TLV8(data: try #require(container.value(ofType: 0x02)))
         #expect(containerParameters.value(ofType: 0x01) == Data([0xA0, 0x0F, 0x00, 0x00])) // 4000 ms fragments
 
-        let videoConfig = try TLV8(data: HAPCameraAccessoryBuilder.supportedVideoRecordingConfiguration())
-        let codec = try TLV8(data: try #require(videoConfig.value(ofType: 0x01)))
-        #expect(codec.byte(ofType: 0x01) == 1) // HEVC
-        let codecParameters = try TLV8(data: try #require(codec.value(ofType: 0x02)))
-        #expect(codecParameters.values(ofType: 0x01).compactMap(\.first) == [0])
-        #expect(codecParameters.values(ofType: 0x02).compactMap(\.first) == [0])
-        #expect(codec.values(ofType: 0x03).count == 4)
-        let h264 = try TLV8(data: HAPCameraAccessoryBuilder.supportedVideoRecordingConfiguration(.hksvH264))
-        let h264Codec = try TLV8(data: try #require(h264.value(ofType: 0x01)))
-        #expect(h264Codec.byte(ofType: 0x01) == 0) // H.264
-        #expect(try TLV8(data: try #require(h264Codec.value(ofType: 0x02))).values(ofType: 0x01).compactMap(\.first) == [0, 1, 2])
+        let videoConfigurations = try HKSVVideoRecordingConfiguration.decodeSupportedList(
+            HKSVRecordingCapabilities.supportedVideoRecordingConfiguration()
+        )
+        let video = try #require(videoConfigurations.first)
+        #expect(video.codecType == .h264)
+        #expect(video.profiles == [0, 1, 2])
+        #expect(video.levels == [0, 1, 2])
+        let attributes = Set(video.attributes.map { "\($0.width)x\($0.height)@\($0.frameRate)" })
+        #expect(attributes.contains("1920x1080@30"))
+        #expect(attributes.contains("1280x720@30"))
+        #expect(attributes.contains("640x360@15"))
 
-        let audioConfig = try TLV8(data: HAPCameraAccessoryBuilder.supportedAudioRecordingConfiguration())
-        let audioCodec = try TLV8(data: try #require(audioConfig.value(ofType: 0x01)))
-        #expect(audioCodec.byte(ofType: 0x01) == 0) // AAC-LC
-        let audioParameters = try TLV8(data: try #require(audioCodec.value(ofType: 0x02)))
-        #expect(audioParameters.byte(ofType: 0x01) == 1) // channels
-        #expect(audioParameters.byte(ofType: 0x02) == 0) // variable bitrate
-        #expect(audioParameters.values(ofType: 0x03).compactMap(\.first) == [1, 2, 5]) // 16, 24, 48 kHz
+        let audioConfigurations = try HKSVAudioRecordingConfiguration.decodeSupportedList(
+            HKSVRecordingCapabilities.supportedAudioRecordingConfiguration()
+        )
+        let audio = try #require(audioConfigurations.first)
+        #expect(audio.codecType == .aacLC)
+        #expect(audio.channels == 1)
+        #expect(audio.bitrateMode == .variable)
+        #expect(audio.sampleRates == [.khz16])
 
         let dataStream = try TLV8(data: HAPCameraAccessoryBuilder.supportedDataStreamTransportConfiguration())
         let transport = try TLV8(data: try #require(dataStream.value(ofType: 0x01)))
         #expect(transport.byte(ofType: 0x01) == 0) // HomeKit Data Stream
     }
 
-    @Test("built database serializes to valid /accessories JSON with capability values embedded")
+    @Test("built database serializes to valid /accessories JSON with linked services and capability values")
     func databaseJSON() throws {
         let identity = makeTestIdentity()
         let database = HAPCameraAccessoryBuilder.bridgeDatabase(
             identity: identity,
-            cameras: [spec("cam-1", name: "Porch", mode: .legacyRTP)],
-            supportsHKSV: false
+            cameras: [spec("cam-1", name: "Porch")]
         )
         let json = try database.accessoriesJSONData()
         let root = try #require(try JSONSerialization.jsonObject(with: json) as? [String: Any])
@@ -403,6 +384,12 @@ struct HAPCameraProfileTests {
         #expect(setupEndpoints["value"] is NSNull)
         #expect(setupEndpoints["perms"] as? [String] == ["pr", "pw"])
         #expect(supportedVideo["perms"] as? [String] == ["pr"])
+
+        let recording = try #require(services.first(where: { ($0["type"] as? String) == "204" }))
+        let linked = try #require(recording["linked"] as? [Int])
+        let motion = try #require(services.first(where: { ($0["type"] as? String) == "85" }))
+        let dataStream = try #require(services.first(where: { ($0["type"] as? String) == "129" }))
+        #expect(linked == [motion["iid"] as? Int, dataStream["iid"] as? Int])
 
         // Static camera capability values are readable through the DB model as typed values.
         let videoCharacteristic = try #require(database.characteristic(aid: 2, iid: supportedVideo["iid"] as! Int))

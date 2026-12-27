@@ -107,7 +107,7 @@ struct HomeKitSettingsPanel: View {
                     }
                     .padding(.top, 8)
                 } else {
-                    Text("Enable the bridge, then add SwiftNVR in the Home app and choose a HomeKit mode for each camera below.")
+                    Text("Enable the bridge, then add SwiftNVR in the Home app and turn on the cameras you want to expose below.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.text3)
                         .lineSpacing(1)
@@ -251,10 +251,10 @@ struct HomeKitSettingsPanel: View {
             VStack(alignment: .leading, spacing: 0) {
                 CardHeader(
                     title: "Cameras",
-                    subtitle: "Choose how each camera is exposed to Apple Home — legacy RTP (H.264) or HKSV v2 (HomeKit Secure Video)"
+                    subtitle: "Choose which cameras are exposed to Apple Home"
                 )
 
-                Text("Pairing, legacy RTP live view, snapshots and HKSV v2 recording provisioning are active. WebRTC live view is not implemented yet.")
+                Text("Enabled cameras appear in Apple Home with live view, snapshots, motion notifications and HomeKit Secure Video recording up to 1080p.")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text3)
                     .lineSpacing(1)
@@ -286,40 +286,20 @@ struct HomeKitSettingsPanel: View {
                 Text(camera.name)
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
-                Text(camera.homeKitMode.description)
+                Text(camera.homeKitEnabled ? "Live view, snapshots, motion and HKSV recording (up to 1080p)" : "Not exposed to Apple Home")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text3)
                     .lineLimit(1)
             }
             Spacer(minLength: 12)
-            Menu {
-                ForEach(HomeKitMode.allCases, id: \.self) { mode in
-                    Button {
-                        model.setCameraHomeKitMode(camera.id, mode)
-                    } label: {
-                        if camera.homeKitMode == mode {
-                            Label(mode.title, systemImage: "checkmark")
-                        } else {
-                            Text(mode.title)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(camera.homeKitMode.title)
-                        .font(.system(size: 12, weight: .medium))
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Theme.text3)
-                }
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 9)
-                .frame(height: 26)
-                .background(Theme.fill(0.06), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.line, lineWidth: 1))
-            }
-            .menuIndicator(.hidden)
-            .fixedSize()
+            ToggleSwitch(
+                isOn: Binding(
+                    get: { camera.homeKitEnabled },
+                    set: { model.setCameraHomeKitEnabled(camera.id, $0) }
+                ),
+                tint: Theme.green
+            )
+            .accessibilityLabel("\(camera.name) in Apple Home")
         }
     }
 }

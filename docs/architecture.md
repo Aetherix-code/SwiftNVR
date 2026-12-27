@@ -34,13 +34,13 @@ on-device through Apple frameworks, and state lives in a local database edited i
 | Events | `DetectionEvent` rows with start time, duration, zone, review state, snapshot path |
 | Tooling | `nvr-probe` CLI (same handshake + decode check as the app) |
 
-## Data model (SQLite schema v17)
+## Data model (SQLite schema v18)
 
 - `camera` — id, name, model, host, codec, resolution (from the decoded stream), isDetecting,
   sortOrder, detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
   detectionFPSOverride, rtspURL, detectionURL (optional substream for detection), recordingMode
   (off | continuous | events), sendToInbox (opt-in, default 0), useONVIFMotionTrigger,
-  homeKitMode (off | automatic | legacyRTP | hksv2).
+  homeKitEnabled (0/1, whether the camera is exposed through the HomeKit bridge).
 - `event` — id, title, objectClass (person | animal | vehicle | text), confidence, cameraID,
   cameraName, boxes (JSON), startedAt, duration, zone, reviewed, summary, snapshotPath, tags
   (JSON; e.g. ["face"], vehicle type). The legacy `face` object class is migrated to
@@ -64,7 +64,9 @@ v13 adds `motionSensitivity` (maps to MotionDetector pixel threshold / minimum c
 v14 adds `camera.useONVIFMotionTrigger`; v15 adds `camera.homeKitMode`; v16 creates
 `homekit_bridge` (bridge identity, setup code/ID, Ed25519 key material, port, configuration and
 state numbers) and `homekit_pairing` (paired controllers); v17 adds the bridge `deviceID` and
-`failedAttempts` counter for HAP Pair Setup lockout.
+`failedAttempts` counter for HAP Pair Setup lockout; v18 replaces `camera.homeKitMode` with the
+`homeKitEnabled` on/off column and creates `homekit_camera_recording` (per-camera selected HKSV
+recording configuration, recording/audio/camera/snapshot toggles).
 `AppModel.applyAppearance()` sets `NSApplication.shared.appearance` (nil/aqua/darkAqua) and
 RootView mirrors it with `.preferredColorScheme`; `Theme` tokens are dynamic `NSColor`
 providers so surfaces, text and borders adapt automatically in light and dark modes.
@@ -76,13 +78,15 @@ events, and the Inbox can mark all currently filtered events reviewed at once.
 `SwiftNVRKit/HomeKit/` implements a HAP accessory server in pure Swift (Network.framework +
 CryptoKit): SRP Pair Setup/Verify, encrypted sessions, pairings, Bonjour `_hap._tcp`, accessory
 database and characteristic callbacks, legacy camera RTP/SRTP streaming (H.264 + Opus +
-snapshots), HKSV v2 (HAP 17.99) service profiles, HKSV Data Stream (HDS) transport, PKCS#10 CSR
-and mTLS CMAF uploader, HEVC encoder, fragmented-MP4 muxer and a per-camera HKSV recording
-buffer. `HAPSQLitePairingStore` persists bridge identity, pairings and failed-auth attempts in
-the `homekit_bridge`/`homekit_pairing` tables. The app (`HomeKitBridgeDelegate`,
+snapshots), classic HomeKit Secure Video services (CameraOperatingMode,
+CameraRecordingManagement with linked MotionSensor and DataStreamTransportManagement), the HDS
+dataSend transport, a VideoToolbox H.264 encoder, AAC-LC audio encoding, a fragmented-MP4
+muxer, a per-camera HKSV recording pipeline with keyframe-aligned fragment ring buffer, and the
+dataSend recording stream handler. `HAPSQLitePairingStore` persists bridge identity, pairings
+and failed-auth attempts in the `homekit_bridge`/`homekit_pairing` tables; per-camera HKSV
+state lives in `homekit_camera_recording`. The app (`HomeKitBridgeDelegate`,
 `HomeKitMediaStreaming`, `HomeKitSettingsPanel`) wires camera pipeline taps, live RTP streams,
-snapshots, motion notifications, provisioning and CMAF clip upload; per-camera `HomeKitMode`
-selects Off, Automatic, Legacy RTP or HKSV v2.
+snapshots, motion notifications and the per-camera HomeKit on/off toggle.
 
 ## Recording pipeline
 

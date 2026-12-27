@@ -3,124 +3,35 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-// MARK: - Parameter sets
-
-/// HEVC decoder configuration parameter sets (VPS, SPS, PPS).
-///
-/// Each value is a raw NAL unit including its 2-byte HEVC NAL unit header, without a start code
-/// (`00 00 01` / `00 00 00 01`) or a length prefix. NAL unit types are 32 (VPS), 33 (SPS) and
-/// 34 (PPS).
-public struct HEVCParameterSets: Sendable, Equatable {
-    public let vps: Data
-    public let sps: Data
-    public let pps: Data
-
-    public init(vps: Data, sps: Data, pps: Data) {
-        self.vps = vps
-        self.sps = sps
-        self.pps = pps
-    }
-
-    /// Extracts VPS/SPS/PPS from a CoreMedia/VideoToolbox HEVC format description.
-    public init(formatDescription: CMVideoFormatDescription) throws {
-        var count = 0
-        let countStatus = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
-            formatDescription,
-            parameterSetIndex: 0,
-            parameterSetPointerOut: nil,
-            parameterSetSizeOut: nil,
-            parameterSetCountOut: &count,
-            nalUnitHeaderLengthOut: nil
-        )
-        guard countStatus == noErr, count > 0 else {
-            throw HEVCEncoderError.parameterSetExtractionFailed(countStatus)
-        }
-
-        var vps: Data?
-        var sps: Data?
-        var pps: Data?
-        for index in 0..<count {
-            var pointer: UnsafePointer<UInt8>?
-            var size = 0
-            let status = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
-                formatDescription,
-                parameterSetIndex: index,
-                parameterSetPointerOut: &pointer,
-                parameterSetSizeOut: &size,
-                parameterSetCountOut: nil,
-                nalUnitHeaderLengthOut: nil
-            )
-            guard status == noErr, let pointer, size > 0 else {
-                throw HEVCEncoderError.parameterSetExtractionFailed(status)
-            }
-            let data = Data(bytes: pointer, count: size)
-            guard let first = data.first else { continue }
-            switch Self.nalUnitType(first) {
-            case 32: vps = data
-            case 33: sps = data
-            case 34: pps = data
-            default: break
-            }
-        }
-        guard let vps, let sps, let pps else {
-            throw HEVCEncoderError.incompleteParameterSets
-        }
-        self.init(vps: vps, sps: sps, pps: pps)
-    }
-
-    /// True when all three NAL units are non-empty and carry the expected NAL unit types
-    /// (VPS = 32, SPS = 33, PPS = 34).
-    public var isValid: Bool {
-        guard let vpsType = vps.first.map(Self.nalUnitType), vpsType == 32,
-              let spsType = sps.first.map(Self.nalUnitType), spsType == 33,
-              let ppsType = pps.first.map(Self.nalUnitType), ppsType == 34 else {
-            return false
-        }
-        return true
-    }
-
-    /// All three parameter sets in VPS, SPS, PPS order.
-    public var all: [Data] { [vps, sps, pps] }
-
-    static func nalUnitType(_ firstByte: UInt8) -> Int {
-        Int((firstByte >> 1) & 0x3F)
-    }
-}
-
 // MARK: - Encoded frame
 
-/// One HEVC access unit produced by `HEVCEncoder`.
+/// One H.264 access unit produced by `H264Encoder`.
 ///
-/// NAL unit layout is **AVCC/HVCC length-prefixed**: `data` is the concatenation of 4-byte
-/// big-endian NAL unit lengths followed by the NAL unit bytes (no start codes). This is the
-/// format expected in fragmented-MP4 `mdat` samples (with a 4-byte `lengthSizeMinusOne = 3`
-/// in `hvcC`/`avcC`). `nalUnits` exposes the individual raw NAL units.
+/// NAL unit layout is **AVCC length-prefixed**: `data` is the concatenation of 4-byte big-endian
+/// NAL unit lengths followed by the NAL unit bytes (no start codes). This is the format expected
+/// in fragmented-MP4 `mdat` samples (with a 4-byte `lengthSizeMinusOne = 3` in `avcC`).
+/// `nalUnits` exposes the individual raw NAL units.
 ///
-/// For sync samples (keyframes), `nalUnits` and `data` are prefixed with the active VPS, SPS and
-/// PPS when `HEVCEncoderConfiguration.prependParameterSetsToKeyFrames` is true (the default), so
-/// every keyframe is self-contained. Non-sync samples contain only the encoded VCL/SEI NAL units.
-/// The same parameter sets are also available separately in `parameterSets` and as a
-/// deterministic `formatDescription` suitable for `hvcC` generation and decoding.
-public struct EncodedHEVCFrame: @unchecked Sendable {
+/// For sync samples (keyframes / IDR), `nalUnits` and `data` are prefixed with the active SPS
+/// and PPS when `H264EncoderConfiguration.prependParameterSetsToKeyFrames` is true (the
+/// default), so every keyframe is self-contained. Non-sync samples contain only the encoded
+/// VCL/SEI NAL units. The same parameter sets are also available separately in `parameterSets`.
+public struct EncodedH264Frame: @unchecked Sendable {
     /// AVCC length-prefixed access unit (4-byte big-endian lengths per NAL unit).
     public let data: Data
-    /// Raw NAL units in decode order, including VPS/SPS/PPS on sync samples when enabled.
+    /// Raw NAL units in decode order, including SPS/PPS on sync samples when enabled.
     public let nalUnits: [Data]
-    /// Presentation timestamp passed to `HEVCEncoder.encode(_:presentationTimestamp:duration:)`.
+    /// Presentation timestamp passed to `H264Encoder.encode(_:presentationTimestamp:duration:)`.
     public let presentationTimestamp: CMTime
-    /// Sample duration (from VideoToolbox when valid, otherwise the requested duration or
-    /// `1 / framesPerSecond`).
+    /// Sample duration (from VideoToolbox when valid, otherwise `1 / framesPerSecond`).
     public let duration: CMTime
-    /// True for random-access (keyframe / IRAP) samples. The first frame emitted by an encoder
+    /// True for random-access (keyframe / IDR) samples. The first frame emitted by an encoder
     /// instance is always a sync sample.
     public let isSyncSample: Bool
-    /// True when `nalUnits` contains VPS, SPS and PPS NAL units.
+    /// True when `nalUnits` contains both SPS and PPS NAL units.
     public let containsParameterSets: Bool
-    /// Active VPS/SPS/PPS at the time this frame was emitted.
-    public let parameterSets: HEVCParameterSets?
-    /// Deterministic HEVC format description rebuilt from `parameterSets` (4-byte NAL unit
-    /// length field, no extensions), or nil if parameter sets were not available yet.
-    public let formatDescription: CMVideoFormatDescription?
+    /// Active SPS/PPS at the time this frame was emitted.
+    public let parameterSets: H264ParameterSets?
 
     public init(
         data: Data,
@@ -129,8 +40,7 @@ public struct EncodedHEVCFrame: @unchecked Sendable {
         duration: CMTime,
         isSyncSample: Bool,
         containsParameterSets: Bool? = nil,
-        parameterSets: HEVCParameterSets? = nil,
-        formatDescription: CMVideoFormatDescription? = nil
+        parameterSets: H264ParameterSets? = nil
     ) {
         self.data = data
         self.nalUnits = nalUnits
@@ -140,44 +50,51 @@ public struct EncodedHEVCFrame: @unchecked Sendable {
         if let containsParameterSets {
             self.containsParameterSets = containsParameterSets
         } else {
-            let types = Set(nalUnits.compactMap { $0.first.map(HEVCParameterSets.nalUnitType) })
-            self.containsParameterSets = types.contains(32) && types.contains(33) && types.contains(34)
+            let types = Set(nalUnits.compactMap { $0.first.map(Self.nalUnitType) })
+            self.containsParameterSets = types.contains(7) && types.contains(8)
         }
         self.parameterSets = parameterSets
-        self.formatDescription = formatDescription
     }
 
     /// Alias for `isSyncSample`.
     public var isKeyframe: Bool { isSyncSample }
     /// Number of bytes in `data`.
     public var byteCount: Int { data.count }
+
+    /// H.264 NAL unit type (lower 5 bits of the 1-byte NAL unit header).
+    static func nalUnitType(_ firstByte: UInt8) -> Int {
+        Int(firstByte & 0x1F)
+    }
 }
 
 // MARK: - Configuration
 
-/// HEVC profile/level requested from VideoToolbox.
-public enum HEVCProfileLevel: String, Sendable, Equatable, CaseIterable {
-    /// HEVC Main profile (8-bit 4:2:0), automatic level: `kVTProfileLevel_HEVC_Main_AutoLevel`.
-    case mainAutoLevel = "HEVC_Main_AutoLevel"
-    /// HEVC Main 10 profile, automatic level: `kVTProfileLevel_HEVC_Main10_AutoLevel`.
-    /// Not used by default; 8-bit camera input should stay on Main and 10-bit output has not
-    /// been validated with the HKSV pipeline.
-    case main10AutoLevel = "HEVC_Main10_AutoLevel"
+/// H.264 profile requested from VideoToolbox.
+public enum H264Profile: String, Sendable, Equatable, CaseIterable {
+    /// Constrained Baseline / Baseline profile, automatic level:
+    /// `kVTProfileLevel_H264_Baseline_AutoLevel`. Widest decoder compatibility.
+    case baseline
+    /// Main profile, automatic level: `kVTProfileLevel_H264_Main_AutoLevel`.
+    case main
+    /// High profile, automatic level: `kVTProfileLevel_H264_High_AutoLevel`. Default; classic
+    /// HomeKit Secure Video H.264 recordings use High profile at 1080p.
+    case high
 
     var vtValue: CFString {
         switch self {
-        case .mainAutoLevel: kVTProfileLevel_HEVC_Main_AutoLevel
-        case .main10AutoLevel: kVTProfileLevel_HEVC_Main10_AutoLevel
+        case .baseline: kVTProfileLevel_H264_Baseline_AutoLevel
+        case .main: kVTProfileLevel_H264_Main_AutoLevel
+        case .high: kVTProfileLevel_H264_High_AutoLevel
         }
     }
 }
 
-/// Configuration for `HEVCEncoder`.
+/// Configuration for `H264Encoder`.
 ///
 /// Defaults target low-latency HomeKit Secure Video recording: real-time encoding with no frame
-/// reordering (no B-frames, so decode order equals presentation order), 8-bit HEVC Main profile
-/// at automatic level, a 2 second keyframe interval and hardware encoding when available.
-public struct HEVCEncoderConfiguration: Sendable, Equatable {
+/// reordering (no B-frames, so decode order equals presentation order), H.264 High profile at
+/// automatic level, a 2 second keyframe interval and hardware encoding when available.
+public struct H264EncoderConfiguration: Sendable, Equatable {
     /// Encoded width in pixels. Must be even and at least 16.
     public var width: Int
     /// Encoded height in pixels. Must be even and at least 16.
@@ -191,16 +108,16 @@ public struct HEVCEncoderConfiguration: Sendable, Equatable {
     public var keyFrameInterval: Int?
     /// Maximum keyframe interval in seconds (`MaxKeyFrameIntervalDuration`). Default 2.0.
     public var keyFrameIntervalDuration: TimeInterval
-    public var profileLevel: HEVCProfileLevel
-    /// Request a hardware HEVC encoder (`EnableHardwareAcceleratedVideoEncoder`). When false, or
+    public var profile: H264Profile
+    /// Request a hardware H.264 encoder (`EnableHardwareAcceleratedVideoEncoder`). When false, or
     /// when no hardware encoder exists and `requireHardwareAcceleration` is false, VideoToolbox
     /// chooses its default (possibly software) encoder.
     public var preferHardwareAcceleration: Bool
-    /// Require a hardware HEVC encoder (`RequireHardwareAcceleratedVideoEncoder`); session
+    /// Require a hardware H.264 encoder (`RequireHardwareAcceleratedVideoEncoder`); session
     /// creation fails when no hardware encoder is available.
     public var requireHardwareAcceleration: Bool
-    /// Prepend VPS/SPS/PPS NAL units to every sync sample (default true) so keyframes are
-    /// self-contained outside the out-of-band `hvcC` record.
+    /// Prepend SPS/PPS NAL units to every sync sample (default true) so keyframes are
+    /// self-contained outside the out-of-band `avcC` record.
     public var prependParameterSetsToKeyFrames: Bool
     /// Hint VideoToolbox to prioritize encoding speed over quality (best effort).
     public var prioritizeEncodingSpeedOverQuality: Bool
@@ -212,7 +129,7 @@ public struct HEVCEncoderConfiguration: Sendable, Equatable {
         averageBitRate: Int = 2_000_000,
         keyFrameInterval: Int? = nil,
         keyFrameIntervalDuration: TimeInterval = 2.0,
-        profileLevel: HEVCProfileLevel = .mainAutoLevel,
+        profile: H264Profile = .high,
         preferHardwareAcceleration: Bool = true,
         requireHardwareAcceleration: Bool = false,
         prependParameterSetsToKeyFrames: Bool = true,
@@ -224,7 +141,7 @@ public struct HEVCEncoderConfiguration: Sendable, Equatable {
         self.averageBitRate = averageBitRate
         self.keyFrameInterval = keyFrameInterval
         self.keyFrameIntervalDuration = keyFrameIntervalDuration
-        self.profileLevel = profileLevel
+        self.profile = profile
         self.preferHardwareAcceleration = preferHardwareAcceleration
         self.requireHardwareAcceleration = requireHardwareAcceleration
         self.prependParameterSetsToKeyFrames = prependParameterSetsToKeyFrames
@@ -247,7 +164,7 @@ public struct HEVCEncoderConfiguration: Sendable, Equatable {
             return "width and height must be between 16 and 8192 pixels"
         }
         guard width % 2 == 0, height % 2 == 0 else {
-            return "width and height must be even for 4:2:0 HEVC encoding"
+            return "width and height must be even for 4:2:0 H.264 encoding"
         }
         guard framesPerSecond.isFinite, framesPerSecond > 0, framesPerSecond <= 240 else {
             return "framesPerSecond must be greater than 0 and at most 240"
@@ -267,7 +184,7 @@ public struct HEVCEncoderConfiguration: Sendable, Equatable {
 
 // MARK: - Errors
 
-public enum HEVCEncoderError: Error, LocalizedError, Sendable, Equatable {
+public enum H264EncoderError: Error, LocalizedError, Sendable, Equatable {
     case invalidConfiguration(String)
     case sessionCreationFailed(OSStatus)
     case propertyNotSupported(String, OSStatus)
@@ -285,17 +202,17 @@ public enum HEVCEncoderError: Error, LocalizedError, Sendable, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration(let message):
-            "Invalid HEVC encoder configuration: \(message)."
+            "Invalid H.264 encoder configuration: \(message)."
         case .sessionCreationFailed(let status):
-            "Could not create the HEVC compression session (VideoToolbox status \(status))."
+            "Could not create the H.264 compression session (VideoToolbox status \(status))."
         case .propertyNotSupported(let key, let status):
-            "VideoToolbox rejected HEVC encoder property \(key) (status \(status))."
+            "VideoToolbox rejected H.264 encoder property \(key) (status \(status))."
         case .parameterSetExtractionFailed(let status):
-            "Could not read HEVC parameter sets from the format description (status \(status))."
+            "Could not read H.264 parameter sets from the format description (status \(status))."
         case .incompleteParameterSets:
-            "The HEVC format description does not contain VPS, SPS and PPS parameter sets."
+            "The H.264 format description does not contain both SPS and PPS parameter sets."
         case .missingParameterSets:
-            "A sync HEVC frame was produced before parameter sets were available."
+            "A sync H.264 frame was produced before parameter sets were available."
         case .unsupportedPixelBufferFormat(let format):
             "Unsupported pixel buffer format \(format); use 32BGRA, 420f or 420v."
         case .pixelBufferDimensionMismatch(let expectedWidth, let expectedHeight, let actualWidth, let actualHeight):
@@ -307,22 +224,22 @@ public enum HEVCEncoderError: Error, LocalizedError, Sendable, Equatable {
         case .malformedEncodedData:
             "VideoToolbox returned encoded data that is not valid length-prefixed NAL units."
         case .encodeFailed(let status):
-            "HEVC encoding failed (VideoToolbox status \(status))."
+            "H.264 encoding failed (VideoToolbox status \(status))."
         case .encoderInvalidated:
-            "The HEVC encoder has been invalidated."
+            "The H.264 encoder has been invalidated."
         }
     }
 }
 
 // MARK: - Encoder
 
-/// Thread-safe VideoToolbox HEVC encoder for HomeKit Secure Video recording.
+/// Thread-safe VideoToolbox H.264 encoder for classic HomeKit Secure Video recording.
 ///
 /// Accepts decoded `CVPixelBuffer` frames in 32BGRA, 420f (full-range NV12) or 420v (video-range
-/// NV12) format whose dimensions match the configuration, and emits `EncodedHEVCFrame` values
+/// NV12) format whose dimensions match the configuration, and emits `EncodedH264Frame` values
 /// with AVCC length-prefixed NAL units, the original presentation timestamp and sync-sample
-/// flags. All pixel formats are handed to `VTCompressionSession` unchanged; on Apple silicon
-/// VideoToolbox accepts all three directly for the HEVC hardware encoder.
+/// flags. All pixel formats are handed to `VTCompressionSession` unchanged; VideoToolbox
+/// converts 32BGRA and accepts both NV12 variants for the H.264 encoder.
 ///
 /// Behaviour:
 /// - The first frame of a session (including the first frame after `flush()`) is always forced
@@ -337,26 +254,25 @@ public enum HEVCEncoderError: Error, LocalizedError, Sendable, Equatable {
 ///
 /// `@unchecked Sendable`: all session access is serialized by an internal lock, and output
 /// callbacks only touch a separate thread-safe queue.
-public final class HEVCEncoder: @unchecked Sendable {
-    public let configuration: HEVCEncoderConfiguration
+public final class H264Encoder: @unchecked Sendable {
+    public let configuration: H264EncoderConfiguration
     /// True when VideoToolbox reports that the created session uses a hardware encoder.
     public let isHardwareAccelerated: Bool
 
     private let lock = NSLock()
-    private let outputQueue = HEVCOutputQueue()
+    private let outputQueue = H264OutputQueue()
     private var session: VTCompressionSession?
     private var invalidated = false
     private var needsForcedKeyFrame = true
-    private var activeParameterSets: HEVCParameterSets?
-    private var activeFormatDescription: CMVideoFormatDescription?
+    private var activeParameterSets: H264ParameterSets?
     private var framesSubmitted = 0
     private var framesEmitted = 0
 
     // MARK: Init
 
-    public init(configuration: HEVCEncoderConfiguration) throws {
+    public init(configuration: H264EncoderConfiguration) throws {
         if let error = configuration.validationError {
-            throw HEVCEncoderError.invalidConfiguration(error)
+            throw H264EncoderError.invalidConfiguration(error)
         }
         let created = try Self.makeSession(configuration: configuration)
         self.configuration = configuration
@@ -371,19 +287,19 @@ public final class HEVCEncoder: @unchecked Sendable {
 
     // MARK: Capabilities
 
-    /// Whether VideoToolbox can create an HEVC compression session for `width` x `height` on
+    /// Whether VideoToolbox can create an H.264 compression session for `width` x `height` on
     /// this Mac (hardware preferred, software fallback allowed).
-    public static func isHEVCEncodingAvailable(width: Int = 640, height: Int = 360) -> Bool {
-        let configuration = HEVCEncoderConfiguration(width: width, height: height)
+    public static func isH264EncodingAvailable(width: Int = 1920, height: Int = 1080) -> Bool {
+        let configuration = H264EncoderConfiguration(width: width, height: height)
         guard let created = try? makeSession(configuration: configuration) else { return false }
         VTCompressionSessionInvalidate(created.session)
         return true
     }
 
-    /// Whether VideoToolbox can create a hardware-accelerated HEVC compression session for
+    /// Whether VideoToolbox can create a hardware-accelerated H.264 compression session for
     /// `width` x `height` on this Mac.
-    public static func isHardwareHEVCEncodingAvailable(width: Int = 640, height: Int = 360) -> Bool {
-        var configuration = HEVCEncoderConfiguration(width: width, height: height)
+    public static func isHardwareH264EncodingAvailable(width: Int = 1920, height: Int = 1080) -> Bool {
+        var configuration = H264EncoderConfiguration(width: width, height: height)
         configuration.requireHardwareAcceleration = true
         guard let created = try? makeSession(configuration: configuration) else { return false }
         VTCompressionSessionInvalidate(created.session)
@@ -392,20 +308,12 @@ public final class HEVCEncoder: @unchecked Sendable {
 
     // MARK: State
 
-    /// Active HEVC parameter sets (VPS/SPS/PPS), available after the first frame with a format
+    /// Active H.264 parameter sets (SPS/PPS), available after the first frame with a format
     /// description has been emitted.
-    public var parameterSets: HEVCParameterSets? {
+    public var parameterSets: H264ParameterSets? {
         lock.lock()
         defer { lock.unlock() }
         return activeParameterSets
-    }
-
-    /// Deterministic HEVC format description built from `parameterSets` (4-byte NAL length
-    /// field, no extensions), available after the first encoded frame.
-    public var formatDescription: CMVideoFormatDescription? {
-        lock.lock()
-        defer { lock.unlock() }
-        return activeFormatDescription
     }
 
     /// True after `invalidate()` has been called.
@@ -431,39 +339,37 @@ public final class HEVCEncoder: @unchecked Sendable {
     ///   - presentationTimestamp: Presentation timestamp stored on the output frame unchanged.
     ///   - duration: Sample duration; defaults to `configuration.frameDuration`.
     ///   - forceKeyFrame: Force this frame to be a sync sample (IDR).
-    /// - Returns: Zero or more encoded frames. VideoToolbox may buffer a few frames internally
-    ///   (for example, 320x180 sessions on Apple silicon held back up to four frames in testing,
-    ///   while 640x360 returned one frame per input), so `encode` can return zero, one or several
-    ///   frames; call `flush()` at end of stream to drain everything. Frames are always returned
-    ///   in submission (presentation) order.
+    /// - Returns: Zero or more encoded frames. VideoToolbox may buffer a few frames internally,
+    ///   so `encode` can return zero, one or several frames; call `flush()` at end of stream to
+    ///   drain everything. Frames are always returned in submission (presentation) order.
     @discardableResult
     public func encode(
         _ pixelBuffer: CVPixelBuffer,
         presentationTimestamp: CMTime,
         duration: CMTime? = nil,
         forceKeyFrame: Bool = false
-    ) throws -> [EncodedHEVCFrame] {
+    ) throws -> [EncodedH264Frame] {
         lock.lock()
         defer { lock.unlock() }
         guard !invalidated, let session else {
-            throw HEVCEncoderError.encoderInvalidated
+            throw H264EncoderError.encoderInvalidated
         }
         guard presentationTimestamp.isValid, presentationTimestamp.isNumeric else {
-            throw HEVCEncoderError.invalidTimestamp
+            throw H264EncoderError.invalidTimestamp
         }
         let frameDuration = duration ?? configuration.frameDuration
         guard frameDuration.isValid, frameDuration.isNumeric, CMTimeCompare(frameDuration, .zero) > 0 else {
-            throw HEVCEncoderError.invalidDuration
+            throw H264EncoderError.invalidDuration
         }
 
         let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
         guard Self.supportedPixelFormats.contains(format) else {
-            throw HEVCEncoderError.unsupportedPixelBufferFormat(format)
+            throw H264EncoderError.unsupportedPixelBufferFormat(format)
         }
         let actualWidth = CVPixelBufferGetWidth(pixelBuffer)
         let actualHeight = CVPixelBufferGetHeight(pixelBuffer)
         guard actualWidth == configuration.width, actualHeight == configuration.height else {
-            throw HEVCEncoderError.pixelBufferDimensionMismatch(
+            throw H264EncoderError.pixelBufferDimensionMismatch(
                 expectedWidth: configuration.width,
                 expectedHeight: configuration.height,
                 actualWidth: actualWidth,
@@ -488,7 +394,7 @@ public final class HEVCEncoder: @unchecked Sendable {
             queue.append(status: status, sampleBuffer: sampleBuffer)
         }
         guard status == noErr else {
-            throw HEVCEncoderError.encodeFailed(status)
+            throw H264EncoderError.encodeFailed(status)
         }
         framesSubmitted += 1
         needsForcedKeyFrame = false
@@ -508,20 +414,20 @@ public final class HEVCEncoder: @unchecked Sendable {
     /// Calls `VTCompressionSessionCompleteFrames` and returns every output frame not yet
     /// returned by `encode`. The encoder remains usable; the next encoded frame is forced to be
     /// a keyframe. Returns an empty array for an invalidated encoder.
-    public func flush() throws -> [EncodedHEVCFrame] {
+    public func flush() throws -> [EncodedH264Frame] {
         lock.lock()
         defer { lock.unlock() }
         guard !invalidated, let session else { return [] }
         let status = VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
         guard status == noErr else {
-            throw HEVCEncoderError.encodeFailed(status)
+            throw H264EncoderError.encodeFailed(status)
         }
         needsForcedKeyFrame = true
         return try drainOutputLocked()
     }
 
     /// Tears down the compression session. Idempotent; `encode` throws
-    /// `HEVCEncoderError.encoderInvalidated` afterwards.
+    /// `H264EncoderError.encoderInvalidated` afterwards.
     public func invalidate() {
         lock.lock()
         defer { lock.unlock() }
@@ -544,7 +450,7 @@ public final class HEVCEncoder: @unchecked Sendable {
     ]
 
     private static func makeSession(
-        configuration: HEVCEncoderConfiguration
+        configuration: H264EncoderConfiguration
     ) throws -> (session: VTCompressionSession, isHardwareAccelerated: Bool) {
         var session: VTCompressionSession?
         var creationStatus: OSStatus = noErr
@@ -569,13 +475,13 @@ public final class HEVCEncoder: @unchecked Sendable {
         }
 
         guard creationStatus == noErr, let session else {
-            throw HEVCEncoderError.sessionCreationFailed(creationStatus)
+            throw H264EncoderError.sessionCreationFailed(creationStatus)
         }
 
         let required: [(CFString, CFTypeRef)] = [
             (kVTCompressionPropertyKey_RealTime, kCFBooleanTrue),
             (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
-            (kVTCompressionPropertyKey_ProfileLevel, configuration.profileLevel.vtValue),
+            (kVTCompressionPropertyKey_ProfileLevel, configuration.profile.vtValue),
             (kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: configuration.framesPerSecond)),
             (kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: Int32(clamping: configuration.averageBitRate))),
             (kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: Int32(clamping: configuration.resolvedKeyFrameInterval))),
@@ -585,11 +491,11 @@ public final class HEVCEncoder: @unchecked Sendable {
             let status = VTSessionSetProperty(session, key: key, value: value)
             guard status == noErr else {
                 VTCompressionSessionInvalidate(session)
-                throw HEVCEncoderError.propertyNotSupported(key as String, status)
+                throw H264EncoderError.propertyNotSupported(key as String, status)
             }
         }
 
-        // Low-latency hints and a hard rate ceiling are best effort: not every encoder supports
+        // Low-latency hint and a hard rate ceiling are best effort: not every encoder supports
         // them, and the required properties above already guarantee real-time, reorder-free output.
         if configuration.prioritizeEncodingSpeedOverQuality {
             _ = VTSessionSetProperty(
@@ -610,7 +516,7 @@ public final class HEVCEncoder: @unchecked Sendable {
     }
 
     private static func createSession(
-        configuration: HEVCEncoderConfiguration,
+        configuration: H264EncoderConfiguration,
         specification: CFDictionary?,
         session: inout VTCompressionSession?
     ) -> OSStatus {
@@ -618,7 +524,7 @@ public final class HEVCEncoder: @unchecked Sendable {
             allocator: kCFAllocatorDefault,
             width: Int32(configuration.width),
             height: Int32(configuration.height),
-            codecType: kCMVideoCodecType_HEVC,
+            codecType: kCMVideoCodecType_H264,
             encoderSpecification: specification,
             imageBufferAttributes: nil,
             compressedDataAllocator: nil,
@@ -647,9 +553,9 @@ public final class HEVCEncoder: @unchecked Sendable {
 
     // MARK: Output processing
 
-    private func drainOutputLocked() throws -> [EncodedHEVCFrame] {
+    private func drainOutputLocked() throws -> [EncodedH264Frame] {
         let output = outputQueue.takeAll()
-        var frames: [EncodedHEVCFrame] = []
+        var frames: [EncodedH264Frame] = []
         frames.reserveCapacity(output.buffers.count)
         var firstError: OSStatus?
         for sampleBuffer in output.buffers {
@@ -660,29 +566,25 @@ public final class HEVCEncoder: @unchecked Sendable {
         }
         framesEmitted += frames.count
         if let firstError {
-            throw HEVCEncoderError.encodeFailed(firstError)
+            throw H264EncoderError.encodeFailed(firstError)
         }
         return frames
     }
 
-    private func makeFrameLocked(from sampleBuffer: CMSampleBuffer) throws -> EncodedHEVCFrame {
+    private func makeFrameLocked(from sampleBuffer: CMSampleBuffer) throws -> EncodedH264Frame {
         // Parameter sets: prefer the sample buffer's format description; fall back to cached
         // sets from a previous frame when the output carries none.
         if let sourceFormat = CMSampleBufferGetFormatDescription(sampleBuffer),
-           let extracted = try? HEVCParameterSets(formatDescription: sourceFormat) {
-            if extracted != activeParameterSets || activeFormatDescription == nil {
-                let description = try Self.makeFormatDescription(from: extracted)
-                activeParameterSets = extracted
-                activeFormatDescription = description
-            }
+           let extracted = try? Self.parameterSets(from: sourceFormat) {
+            activeParameterSets = extracted
         }
 
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
-            throw HEVCEncoderError.malformedEncodedData
+            throw H264EncoderError.malformedEncodedData
         }
         let length = CMBlockBufferGetDataLength(dataBuffer)
         guard length > 0 else {
-            throw HEVCEncoderError.malformedEncodedData
+            throw H264EncoderError.malformedEncodedData
         }
         var data = Data(count: length)
         let copyStatus: OSStatus = data.withUnsafeMutableBytes { raw in
@@ -690,30 +592,30 @@ public final class HEVCEncoder: @unchecked Sendable {
             return CMBlockBufferCopyDataBytes(dataBuffer, atOffset: 0, dataLength: length, destination: base)
         }
         guard copyStatus == kCMBlockBufferNoErr else {
-            throw HEVCEncoderError.encodeFailed(copyStatus)
+            throw H264EncoderError.encodeFailed(copyStatus)
         }
 
         var nalUnits = try Self.parseNALUnits(from: data)
         guard !nalUnits.isEmpty else {
-            throw HEVCEncoderError.malformedEncodedData
+            throw H264EncoderError.malformedEncodedData
         }
 
         let isSyncSample = Self.isSyncSample(sampleBuffer, nalUnits: nalUnits)
-        let presentTypes = Set(nalUnits.compactMap { $0.first.map(HEVCParameterSets.nalUnitType) })
-        var containsParameterSets = presentTypes.contains(32) || presentTypes.contains(33) || presentTypes.contains(34)
+        let presentTypes = Set(nalUnits.compactMap { $0.first.map(EncodedH264Frame.nalUnitType) })
+        var containsParameterSets = presentTypes.contains(7) && presentTypes.contains(8)
 
         if isSyncSample, configuration.prependParameterSetsToKeyFrames {
             guard let sets = activeParameterSets else {
-                throw HEVCEncoderError.missingParameterSets
+                throw H264EncoderError.missingParameterSets
             }
-            let hasAllParameterSets = presentTypes.isSuperset(of: [32, 33, 34])
+            let hasAllParameterSets = presentTypes.isSuperset(of: [7, 8])
             if !hasAllParameterSets {
-                // Always emit VPS, SPS, PPS in that order at the front of a keyframe, dropping
-                // any partial or duplicate in-band parameter sets from the encoder output.
-                nalUnits = sets.all + nalUnits.filter { nal in
+                // Always emit SPS then PPS at the front of a keyframe, dropping any partial or
+                // duplicate in-band parameter sets from the encoder output.
+                nalUnits = sets.sps + sets.pps + nalUnits.filter { nal in
                     guard let first = nal.first else { return true }
-                    let type = HEVCParameterSets.nalUnitType(first)
-                    return type != 32 && type != 33 && type != 34
+                    let type = EncodedH264Frame.nalUnitType(first)
+                    return type != 7 && type != 8
                 }
                 containsParameterSets = true
             }
@@ -725,7 +627,7 @@ public final class HEVCEncoder: @unchecked Sendable {
 
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         guard timestamp.isValid, timestamp.isNumeric else {
-            throw HEVCEncoderError.invalidTimestamp
+            throw H264EncoderError.invalidTimestamp
         }
         let outputDuration = CMSampleBufferGetDuration(sampleBuffer)
         let duration: CMTime
@@ -735,69 +637,81 @@ public final class HEVCEncoder: @unchecked Sendable {
             duration = configuration.frameDuration
         }
 
-        return EncodedHEVCFrame(
+        return EncodedH264Frame(
             data: avccData,
             nalUnits: nalUnits,
             presentationTimestamp: timestamp,
             duration: duration,
             isSyncSample: isSyncSample,
             containsParameterSets: containsParameterSets,
-            parameterSets: activeParameterSets,
-            formatDescription: activeFormatDescription
+            parameterSets: activeParameterSets
         )
     }
 
     private static func isSyncSample(_ sampleBuffer: CMSampleBuffer, nalUnits: [Data]) -> Bool {
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
            let first = attachments.first {
-            let notSync = (first[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false
-            return !notSync
+            if let number = first[kCMSampleAttachmentKey_NotSync] as? NSNumber {
+                return !number.boolValue
+            }
+            if let flag = first[kCMSampleAttachmentKey_NotSync] as? Bool {
+                return !flag
+            }
         }
-        // Fallback: an IRAP picture (BLA/IDR/CRA, NAL unit types 16...21).
+        // Fallback: an IDR picture carries NAL unit type 5.
         return nalUnits.contains { nal in
             guard let first = nal.first else { return false }
-            let type = HEVCParameterSets.nalUnitType(first)
-            return (16...21).contains(type)
+            return EncodedH264Frame.nalUnitType(first) == 5
         }
     }
 
-    private static func makeFormatDescription(from parameterSets: HEVCParameterSets) throws -> CMVideoFormatDescription {
-        let sets = parameterSets.all
-        var flat: [UInt8] = []
-        var sizes: [Int] = []
-        flat.reserveCapacity(sets.reduce(0) { $0 + $1.count })
-        for set in sets {
-            flat.append(contentsOf: set)
-            sizes.append(set.count)
+    /// Extracts SPS and PPS from a CoreMedia/VideoToolbox H.264 format description.
+    static func parameterSets(from formatDescription: CMVideoFormatDescription) throws -> H264ParameterSets {
+        var count = 0
+        let countStatus = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+            formatDescription,
+            parameterSetIndex: 0,
+            parameterSetPointerOut: nil,
+            parameterSetSizeOut: nil,
+            parameterSetCountOut: &count,
+            nalUnitHeaderLengthOut: nil
+        )
+        guard countStatus == noErr, count > 0 else {
+            throw H264EncoderError.parameterSetExtractionFailed(countStatus)
         }
 
-        // All parameter sets live in one contiguous buffer for the duration of the call;
-        // CMVideoFormatDescriptionCreateFromHEVCParameterSets copies them.
-        let result: (OSStatus, CMVideoFormatDescription?) = flat.withUnsafeBufferPointer { buffer -> (OSStatus, CMVideoFormatDescription?) in
-            guard let base = buffer.baseAddress else { return (-1, nil) }
-            var pointers: [UnsafePointer<UInt8>] = []
-            pointers.reserveCapacity(sizes.count)
-            var offset = 0
-            for size in sizes {
-                pointers.append(base.advanced(by: offset))
-                offset += size
-            }
-            var description: CMVideoFormatDescription?
-            let status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                allocator: kCFAllocatorDefault,
-                parameterSetCount: pointers.count,
-                parameterSetPointers: pointers,
-                parameterSetSizes: sizes,
-                nalUnitHeaderLength: 4,
-                extensions: nil,
-                formatDescriptionOut: &description
+        var sps: [Data] = []
+        var pps: [Data] = []
+        for index in 0..<count {
+            var pointer: UnsafePointer<UInt8>?
+            var size = 0
+            let status = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                formatDescription,
+                parameterSetIndex: index,
+                parameterSetPointerOut: &pointer,
+                parameterSetSizeOut: &size,
+                parameterSetCountOut: nil,
+                nalUnitHeaderLengthOut: nil
             )
-            return (status, description)
+            guard status == noErr, let pointer, size > 0 else {
+                throw H264EncoderError.parameterSetExtractionFailed(status)
+            }
+            let data = Data(bytes: pointer, count: size)
+            guard let first = data.first else { continue }
+            switch EncodedH264Frame.nalUnitType(first) {
+            case 7: sps.append(data)
+            case 8: pps.append(data)
+            default: break
+            }
         }
-        guard result.0 == noErr, let description = result.1 else {
-            throw HEVCEncoderError.parameterSetExtractionFailed(result.0)
+        guard !sps.isEmpty, !pps.isEmpty else {
+            throw H264EncoderError.incompleteParameterSets
         }
-        return description
+        let sets = H264ParameterSets(sps: sps, pps: pps)
+        guard sets.isValid else {
+            throw H264EncoderError.incompleteParameterSets
+        }
+        return sets
     }
 
     /// Parses VideoToolbox output into NAL units. Length-prefixed (4-byte AVCC) output is the
@@ -806,26 +720,27 @@ public final class HEVCEncoder: @unchecked Sendable {
     /// AVCC is tried first: a first NAL unit whose length is 256...511 bytes (0x0000_01xx) has a
     /// big-endian length prefix that begins with `00 00 01`, which must not be mistaken for an
     /// Annex-B start code. The AVCC layout is accepted only when it consumes the buffer exactly
-    /// and every unit has a plausible single-layer HEVC NAL header; otherwise the data is parsed
-    /// as Annex-B.
+    /// and every unit has a plausible H.264 NAL header; otherwise the data is parsed as Annex-B.
     static func parseNALUnits(from data: Data) throws -> [Data] {
         let bytes = [UInt8](data)
         guard !bytes.isEmpty else { return [] }
 
         if let units = try? parseLengthPrefixedNALUnits(bytes), !units.isEmpty,
-           units.allSatisfy(looksLikeHEVCNALUnit) {
+           units.allSatisfy(looksLikeH264NALUnit) {
             return units
         }
         if bytes.count >= 3, bytes[0] == 0, bytes[1] == 0, bytes[2] == 1 {
-            return MP4NALUnits.splitAnnexB(bytes)
+            let units = MP4NALUnits.splitAnnexB(bytes)
+            if !units.isEmpty { return units }
         }
         if bytes.count >= 4, bytes[0] == 0, bytes[1] == 0, bytes[2] == 0, bytes[3] == 1 {
-            return MP4NALUnits.splitAnnexB(bytes)
+            let units = MP4NALUnits.splitAnnexB(bytes)
+            if !units.isEmpty { return units }
         }
         if let units = try? parseLengthPrefixedNALUnits(bytes), !units.isEmpty {
             return units
         }
-        throw HEVCEncoderError.malformedEncodedData
+        throw H264EncoderError.malformedEncodedData
     }
 
     /// Splits 4-byte big-endian length-prefixed (AVCC) sample data into NAL units.
@@ -838,28 +753,25 @@ public final class HEVCEncoder: @unchecked Sendable {
                 | Int(bytes[offset + 2]) << 8
                 | Int(bytes[offset + 3])
             offset += 4
-            guard length > 0, offset + length <= bytes.count else {
-                throw HEVCEncoderError.malformedEncodedData
+            guard length > 0, length <= bytes.count - offset else {
+                throw H264EncoderError.malformedEncodedData
             }
             units.append(Data(bytes[offset..<(offset + length)]))
             offset += length
         }
         guard offset == bytes.count else {
-            throw HEVCEncoderError.malformedEncodedData
+            throw H264EncoderError.malformedEncodedData
         }
         return units
     }
 
-    /// HEVC NAL unit header sanity check for single-layer streams: two-byte header,
-    /// `forbidden_zero_bit == 0`, `nuh_layer_id == 0` and a non-zero `nuh_temporal_id_plus1`.
-    private static func looksLikeHEVCNALUnit(_ unit: Data) -> Bool {
-        guard unit.count >= 2 else { return false }
-        let first = unit[unit.startIndex]
-        let second = unit[unit.startIndex + 1]
+    /// H.264 NAL unit header sanity check: one-byte header with `forbidden_zero_bit == 0` and a
+    /// non-zero, non-prefix NAL unit type (1...23).
+    private static func looksLikeH264NALUnit(_ unit: Data) -> Bool {
+        guard let first = unit.first else { return false }
         let forbiddenZeroBit = first & 0x80
-        let layerID = (UInt16(first & 0x01) << 5) | UInt16(second >> 3)
-        let temporalIDPlus1 = second & 0x07
-        return forbiddenZeroBit == 0 && layerID == 0 && temporalIDPlus1 != 0
+        let type = EncodedH264Frame.nalUnitType(first)
+        return forbiddenZeroBit == 0 && (1...23).contains(type)
     }
 }
 
@@ -867,7 +779,7 @@ public final class HEVCEncoder: @unchecked Sendable {
 
 /// Thread-safe hand-off for frames delivered by VideoToolbox output callbacks, which may run
 /// asynchronously on another thread.
-private final class HEVCOutputQueue: @unchecked Sendable {
+private final class H264OutputQueue: @unchecked Sendable {
     struct Output {
         var buffers: [CMSampleBuffer] = []
         var errors: [OSStatus] = []
