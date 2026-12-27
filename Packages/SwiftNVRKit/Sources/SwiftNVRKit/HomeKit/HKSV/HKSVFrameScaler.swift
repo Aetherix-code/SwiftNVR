@@ -241,7 +241,12 @@ public final class HKSVFrameScaler: @unchecked Sendable {
             width: vImagePixelCount(geometry.width),
             rowBytes: destinationRowBytes
         )
-        let error = vImageScale_ARGB8888(&sourceBuffer, &destinationBuffer, nil, vImage_Flags(kvImageNoFlags))
+        let error = vImageScale_ARGB8888(
+            &sourceBuffer,
+            &destinationBuffer,
+            nil,
+            vImage_Flags(kvImageHighQualityResampling)
+        )
         guard error == kvImageNoError else {
             throw HKSVFrameScalerError.scaleFailed(plane: 0, status: error)
         }
@@ -302,7 +307,12 @@ public final class HKSVFrameScaler: @unchecked Sendable {
             width: vImagePixelCount(geometry.width),
             rowBytes: destinationYRowBytes
         )
-        let lumaError = vImageScale_Planar8(&sourceYBuffer, &destinationYBuffer, nil, vImage_Flags(kvImageNoFlags))
+        let lumaError = vImageScale_Planar8(
+            &sourceYBuffer,
+            &destinationYBuffer,
+            nil,
+            vImage_Flags(kvImageHighQualityResampling)
+        )
         guard lumaError == kvImageNoError else {
             throw HKSVFrameScalerError.scaleFailed(plane: 0, status: lumaError)
         }
@@ -328,7 +338,7 @@ public final class HKSVFrameScaler: @unchecked Sendable {
             &sourceCbCrBuffer,
             &destinationCbCrBuffer,
             nil,
-            vImage_Flags(kvImageNoFlags)
+            vImage_Flags(kvImageHighQualityResampling)
         )
         guard chromaError == kvImageNoError else {
             throw HKSVFrameScalerError.scaleFailed(plane: 1, status: chromaError)

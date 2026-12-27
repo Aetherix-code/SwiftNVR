@@ -366,7 +366,12 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         guard let audio, audio.codecType == HAPLegacySelectedAudioParameters.codecOpus else { return nil }
         let sampleRate = audio.sampleRate == HAPLegacySelectedAudioParameters.sampleRate16kHz ? 16_000 : 24_000
         let channels = min(max(Int(audio.channels), 1), 2)
-        return HAPAudioEncoder(codec: .opus, sampleRate: sampleRate, channels: channels)
+        return HAPAudioEncoder(
+            codec: .opus,
+            sampleRate: sampleRate,
+            channels: channels,
+            bitrate: channels > 1 ? 48_000 : 32_000
+        )
     }
 
     // MARK: - HomeKit Secure Video (classic Camera Recording Management)

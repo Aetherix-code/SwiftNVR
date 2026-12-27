@@ -93,6 +93,48 @@ struct MotionDetectorTests {
         #expect(cleared)
     }
 
+    private func makeNV12Buffer(
+        width: Int = 160,
+        height: Int = 120,
+        background: UInt8 = 20,
+        brightBox: CGRect? = nil
+    ) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault, width, height,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &buffer
+        )
+        #expect(status == kCVReturnSuccess)
+        let pixelBuffer = try #require(buffer)
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+        let yBase = try #require(CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0))
+            .assumingMemoryBound(to: UInt8.self)
+        let yStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+        for y in 0..<height {
+            for x in 0..<width {
+                yBase[y * yStride + x] = (brightBox?.contains(CGPoint(x: x, y: y)) ?? false) ? 230 : background
+            }
+        }
+        if let cBase = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1) {
+            let cStride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
+            memset(cBase, 128, cStride * ((height + 1) / 2))
+        }
+        return pixelBuffer
+    }
+
+    @Test("detects motion in NV12 (420v) decoded frames")
+    func detectsMotionInNV12() throws {
+        var detector = MotionDetector(gridWidth: 32, gridHeight: 24)
+        let background = try makeNV12Buffer(background: 20)
+        #expect(detector.detect(in: background).isEmpty)
+        #expect(detector.detect(in: background).isEmpty)
+        let moved = try makeNV12Buffer(background: 20, brightBox: CGRect(x: 72, y: 36, width: 36, height: 36))
+        let motion = try #require(detector.detect(in: moved).first)
+        #expect(motion.objectClass == .motion)
+        #expect(motion.boundingBox.midX > 0.4 && motion.boundingBox.midX < 0.8)
+    }
+
     @Test("tiny changes are filtered out")
     func ignoresTinyChanges() throws {
         var detector = MotionDetector(gridWidth: 16, gridHeight: 12)

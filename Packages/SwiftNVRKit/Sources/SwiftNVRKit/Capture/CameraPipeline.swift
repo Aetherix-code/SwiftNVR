@@ -164,7 +164,7 @@ public struct EncodedVideoFrame: Sendable {
 
 /// One decoded video frame handed to the pipeline's decoded-frame tap.
 ///
-/// `pixelBuffer` is the decoded frame (32BGRA for the H.264 reader loop). The struct keeps the
+/// `pixelBuffer` is the decoded frame (NV12 / 420v for the H.264 reader loop). The struct keeps the
 /// pixel buffer alive for the duration of the tap callback, even if the callback hands it off to
 /// another queue synchronously; consumers that keep it longer must retain it themselves (the
 /// pipeline recycles decoder output buffers once the reader loop moves on).
@@ -570,6 +570,76 @@ private final class StatusBox: @unchecked Sendable {
     }
 }
 
+// MARK: - Presentation clock smoothing
+
+/// Converts camera RTP timestamps into a smooth, monotonic 90 kHz presentation clock.
+///
+/// Many cameras assign RTP timestamps in bursts (several frames a few milliseconds apart followed
+/// by a long gap) even though capture is at a steady rate. Passing those raw deltas to a live RTP
+/// sender or fragmented-MP4 writer makes playback visibly stutter. This smoother advances a
+/// paced clock by the camera's recent median frame interval while phase-locking it to the raw
+/// RTP clock (bounded correction per frame), so motion plays evenly and stays aligned to the
+/// camera's long-term clock/audio without drifting.
+struct VideoTimestampSmoother: Sendable {
+    private static let clockRate = 90_000.0
+    private static let windowSize = 31
+    private static let phaseGain = 0.05
+    private static let maxCorrectionFraction = 0.03
+    private static let nominalSlewFraction = 0.05
+
+    private var lastRTPTimestamp: UInt32?
+    private var rawElapsedTicks: Double = 0
+    private var smoothedTicks: Double = 0
+    private var nominalTicks: Double?
+    private var recentDeltas: [Int64] = []
+
+    mutating func next(timestamp: UInt32) -> CMTime {
+        if let last = lastRTPTimestamp {
+            let maxDelta = Int64(Self.clockRate) * 10
+            var delta = Int64(timestamp &- last)
+            if delta <= 0 || delta > maxDelta {
+                delta = recentDeltas.last ?? 3_000
+            }
+            recentDeltas.append(delta)
+            if recentDeltas.count > Self.windowSize {
+                recentDeltas.removeFirst(recentDeltas.count - Self.windowSize)
+            }
+            rawElapsedTicks += Double(delta)
+            let median = Self.median(recentDeltas)
+            let nominal: Double
+            if let current = nominalTicks {
+                let slew = current * Self.nominalSlewFraction
+                let updated = current + min(max(median - current, -slew), slew)
+                nominalTicks = updated
+                nominal = updated
+            } else {
+                // Start from the first measured interval (bounded to 90...11 fps) and slew toward
+                // the recent median; uniform camera timestamps therefore stay exact from frame 1.
+                let initial = min(max(median, 1_000), 9_000)
+                nominalTicks = initial
+                nominal = initial
+            }
+            let phaseError = rawElapsedTicks - (smoothedTicks + nominal)
+            let maxCorrection = nominal * Self.maxCorrectionFraction
+            let correction = min(max(phaseError * Self.phaseGain, -maxCorrection), maxCorrection)
+            let step = min(max(nominal + correction, nominal - maxCorrection), nominal + maxCorrection)
+            smoothedTicks += step
+        }
+        lastRTPTimestamp = timestamp
+        return CMTime(value: Int64(smoothedTicks.rounded()), timescale: CMTimeScale(Self.clockRate))
+    }
+
+    private static func median(_ values: [Int64]) -> Double {
+        guard !values.isEmpty else { return 3_000 }
+        let sorted = values.sorted()
+        let middle = sorted.count / 2
+        if sorted.count % 2 == 1 {
+            return Double(sorted[middle])
+        }
+        return (Double(sorted[middle - 1]) + Double(sorted[middle])) / 2
+    }
+}
+
 // MARK: - Pipeline
 
 /// End-to-end camera pipeline built only on Apple frameworks:
@@ -877,12 +947,7 @@ public final class CameraPipeline: @unchecked Sendable {
         var frameIndex = 0
         var lastPreviewDate = Date.distantPast
         // Monotonic presentation clock derived from RTP timestamps (handles 32-bit wrap-around).
-        var elapsedTicks: Int64 = 0
-        var lastRTPTimestamp: UInt32?
-        // Last valid positive RTP delta, reused when a camera repeats or rewinds its RTP
-        // timestamp. AVAssetWriter rejects non-increasing presentation timestamps (-16364),
-        // which otherwise caused just-recorded event clips to be discarded.
-        var lastVideoDeltaTicks: Int64 = 3000
+        var videoClock = VideoTimestampSmoother()
         // Audio clock mapped onto the same presentation timeline as video (for recordings).
         let audioClockRate = info.audio?.clockRate ?? 16000
         var lastVideoPresentationTime = CMTime.zero
@@ -983,15 +1048,7 @@ public final class CameraPipeline: @unchecked Sendable {
                 continue
             }
 
-            if let last = lastRTPTimestamp {
-                let delta = Int64(result.timestamp &- last)
-                if delta > 0, delta <= 90000 * 10 {
-                    lastVideoDeltaTicks = delta
-                }
-                elapsedTicks += lastVideoDeltaTicks
-            }
-            lastRTPTimestamp = result.timestamp
-            let presentationTime = CMTime(value: elapsedTicks, timescale: 90000)
+            let presentationTime = videoClock.next(timestamp: result.timestamp)
             lastVideoPresentationTime = presentationTime
 
             // Stream-copy recording and the live-streaming tap get the same compressed access unit
@@ -1083,9 +1140,22 @@ public final class CameraPipeline: @unchecked Sendable {
     /// their queued backing buffers grow without bound.
     private static let previewMaxDimension = 1024
 
-    /// Converts a BGRA CVPixelBuffer into a downscaled CGImage using vImage.
+    /// Converts a decoded pixel buffer (BGRA, 420v or 420f) into a downscaled BGRA CGImage
+    /// using vImage.
     private static func makeCGImage(from pixelBuffer: CVPixelBuffer) -> CGImage? {
-        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else { return nil }
+        switch CVPixelBufferGetPixelFormatType(pixelBuffer) {
+        case kCVPixelFormatType_32BGRA:
+            return makeCGImageFromBGRA(pixelBuffer)
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange:
+            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: true)
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange:
+            return makeCGImageFromBiPlanar420(pixelBuffer, videoRange: false)
+        default:
+            return nil
+        }
+    }
+
+    private static func makeCGImageFromBGRA(_ pixelBuffer: CVPixelBuffer) -> CGImage? {
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
@@ -1142,14 +1212,113 @@ public final class CameraPipeline: @unchecked Sendable {
             }
         }
         guard destinationError == kvImageNoError else { return nil }
+        return makePreviewCGImage(data: data, width: outputWidth, height: outputHeight, bytesPerRow: tightRow)
+    }
 
+    private static func makeCGImageFromBiPlanar420(_ pixelBuffer: CVPixelBuffer, videoRange: Bool) -> CGImage? {
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0 else { return nil }
+        let scale = min(1.0, Double(previewMaxDimension) / Double(max(width, height)))
+        // Keep preview dimensions even so the 4:2:0 chroma planes stay aligned.
+        let outputWidth = max(2, (Int((Double(width) * scale).rounded()) / 2) * 2)
+        let outputHeight = max(2, (Int((Double(height) * scale).rounded()) / 2) * 2)
+        let chromaWidth = outputWidth / 2
+        let chromaHeight = outputHeight / 2
+
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+        guard let sourceY = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
+              let sourceCbCr = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 1) else { return nil }
+
+        var yData = Data(count: outputWidth * outputHeight)
+        var cbCrData = Data(count: chromaWidth * 2 * chromaHeight)
+        let scaled = yData.withUnsafeMutableBytes { yRaw -> Bool in
+            cbCrData.withUnsafeMutableBytes { cRaw -> Bool in
+                guard let yBase = yRaw.baseAddress, let cBase = cRaw.baseAddress else { return false }
+                var srcY = vImage_Buffer(
+                    data: sourceY,
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+                )
+                var dstY = vImage_Buffer(
+                    data: yBase,
+                    height: vImagePixelCount(outputHeight),
+                    width: vImagePixelCount(outputWidth),
+                    rowBytes: outputWidth
+                )
+                let yError = vImageScale_Planar8(&srcY, &dstY, nil, vImage_Flags(kvImageNoFlags))
+                guard yError == kvImageNoError else { return false }
+
+                var srcC = vImage_Buffer(
+                    data: sourceCbCr,
+                    height: vImagePixelCount((height + 1) / 2),
+                    width: vImagePixelCount((width + 1) / 2),
+                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 1)
+                )
+                var dstC = vImage_Buffer(
+                    data: cBase,
+                    height: vImagePixelCount(chromaHeight),
+                    width: vImagePixelCount(chromaWidth),
+                    rowBytes: chromaWidth * 2
+                )
+                let cError = vImageScale_CbCr8(&srcC, &dstC, nil, vImage_Flags(kvImageNoFlags))
+                return cError == kvImageNoError
+            }
+        }
+        guard scaled else { return nil }
+
+        var pixelRange = videoRange
+            ? vImage_YpCbCrPixelRange(Yp_bias: 16, CbCr_bias: 128, YpRangeMax: 235, CbCrRangeMax: 240, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 1)
+            : vImage_YpCbCrPixelRange(Yp_bias: 0, CbCr_bias: 128, YpRangeMax: 255, CbCrRangeMax: 255, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 0)
+        // ITU-R BT.709 Y'CbCr -> RGB matrix (HD camera streams).
+        var matrix = vImage_YpCbCrToARGBMatrix(
+            Yp: 1.0,
+            Cr_R: 1.5748,
+            Cr_G: -0.1873,
+            Cb_G: -0.4681,
+            Cb_B: 1.8556
+        )
+        var info = vImage_YpCbCrToARGB()
+        let infoError = vImageConvert_YpCbCrToARGB_GenerateConversion(
+            &matrix,
+            &pixelRange,
+            &info,
+            kvImage420Yp8_CbCr8,
+            kvImageARGB8888,
+            vImage_Flags(kvImageNoFlags)
+        )
+        guard infoError == kvImageNoError else { return nil }
+
+        let tightRow = outputWidth * 4
+        var bgra = Data(count: tightRow * outputHeight)
+        let convError: vImage_Error = yData.withUnsafeBytes { yRaw in
+            cbCrData.withUnsafeBytes { cRaw in
+                bgra.withUnsafeMutableBytes { dRaw in
+                    guard let yBase = yRaw.baseAddress, let cBase = cRaw.baseAddress, let dBase = dRaw.baseAddress else {
+                        return kvImageUnknownFlagsBit
+                    }
+                    var srcY = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: yBase), height: vImagePixelCount(outputHeight), width: vImagePixelCount(outputWidth), rowBytes: outputWidth)
+                    var srcC = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: cBase), height: vImagePixelCount(chromaHeight), width: vImagePixelCount(chromaWidth), rowBytes: chromaWidth * 2)
+                    var dst = vImage_Buffer(data: dBase, height: vImagePixelCount(outputHeight), width: vImagePixelCount(outputWidth), rowBytes: tightRow)
+                    let permute: [UInt8] = [3, 2, 1, 0] // ARGB -> BGRA (little-endian premultiplied-first CGImage)
+                    return vImageConvert_420Yp8_CbCr8ToARGB8888(&srcY, &srcC, &dst, &info, permute, 255, vImage_Flags(kvImageNoFlags))
+                }
+            }
+        }
+        guard convError == kvImageNoError else { return nil }
+        return makePreviewCGImage(data: bgra, width: outputWidth, height: outputHeight, bytesPerRow: tightRow)
+    }
+
+    private static func makePreviewCGImage(data: Data, width: Int, height: Int, bytesPerRow: Int) -> CGImage? {
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         return CGImage(
-            width: outputWidth,
-            height: outputHeight,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: tightRow,
+            bytesPerRow: bytesPerRow,
             space: previewColorSpace,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
             provider: provider,
@@ -1158,4 +1327,5 @@ public final class CameraPipeline: @unchecked Sendable {
             intent: .defaultIntent
         )
     }
+
 }

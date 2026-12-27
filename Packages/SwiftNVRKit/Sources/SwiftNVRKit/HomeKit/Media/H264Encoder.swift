@@ -504,7 +504,7 @@ public final class H264Encoder: @unchecked Sendable {
                 value: kCFBooleanTrue
             )
         }
-        let bytesPerSecond = max(1, configuration.averageBitRate * 3 / 2 / 8)
+        let bytesPerSecond = max(1, configuration.averageBitRate * 2 / 8)
         let rateLimits: [NSNumber] = [NSNumber(value: bytesPerSecond), NSNumber(value: 1.0)]
         _ = VTSessionSetProperty(
             session,

@@ -57,7 +57,7 @@ public struct HAPLegacyStreamingProfile: Codable, Sendable, Equatable {
     public var srtpCryptoSuites: [UInt8]
 
     public init(
-        h264Profiles: [UInt8] = [0, 1, 2],
+        h264Profiles: [UInt8] = [2, 1],
         h264Levels: [UInt8] = [0, 1, 2],
         resolutions: [HAPVideoResolution] = [.hd1080p30, .hd720p30, .vga30, .qvga15],
         audioCodecs: [HAPAudioStreamCodecConfiguration] = [.opus],

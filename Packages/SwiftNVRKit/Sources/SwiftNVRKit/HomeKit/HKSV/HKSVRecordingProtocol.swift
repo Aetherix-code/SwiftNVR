@@ -1028,7 +1028,7 @@ public enum HKSVRecordingCapabilities {
     /// Full `SupportedVideoRecordingConfiguration` characteristic value TLV.
     public static func supportedVideoRecordingConfiguration(
         resolutions: [HKSVVideoAttributes] = HKSVRecordingCapabilities.defaultResolutions,
-        profiles: [UInt8] = [0, 1, 2],
+        profiles: [UInt8] = [2],
         levels: [UInt8] = [0, 1, 2]
     ) -> Data {
         let configuration = HKSVVideoRecordingConfiguration(

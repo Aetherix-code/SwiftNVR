@@ -135,8 +135,11 @@ public final class H264Decoder: @unchecked Sendable {
         }
 
         let dimensions = CMVideoFormatDescriptionGetDimensions(format)
+        // Decode directly to bi-planar 4:2:0 (NV12) so downstream scalers/encoders do not pay
+        // for a BGRA round trip: H.264 uses 4:2:0 natively, and VideoToolbox's encoder accepts
+        // this format directly (roughly 4x less pixel data to scale than BGRA).
         let attributes: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferWidthKey: Int(dimensions.width),
             kCVPixelBufferHeightKey: Int(dimensions.height),
         ]

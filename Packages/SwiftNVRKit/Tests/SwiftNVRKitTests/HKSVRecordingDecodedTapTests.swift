@@ -50,7 +50,12 @@ extension HKSVRecordingTests {
             let height = CVPixelBufferGetHeight(pixelBuffer)
             let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
             var byteSum = 0
-            if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+               let luma = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) {
+                let row = luma.assumingMemoryBound(to: UInt8.self)
+                byteSum = Int(row[0]) + Int(row[1]) + Int(row[2]) + Int(row[3])
+            } else if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
                 let row = base.assumingMemoryBound(to: UInt8.self)
                 byteSum = Int(row[0]) + Int(row[1]) + Int(row[2]) + Int(row[3])
             }
@@ -87,7 +92,7 @@ extension HKSVRecordingTests {
             #expect(frame.timestamp == expected)
             #expect(frame.width == 640)
             #expect(frame.height == 360)
-            #expect(frame.pixelFormat == kCVPixelFormatType_32BGRA)
+            #expect(frame.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
             if index > 0 {
                 #expect(CMTimeCompare(frame.timestamp, frames[index - 1].timestamp) > 0)
                 #expect(abs(CMTimeGetSeconds(CMTimeSubtract(frame.timestamp, frames[index - 1].timestamp)) - 1.0 / 30.0) < 1e-9)
@@ -97,7 +102,7 @@ extension HKSVRecordingTests {
         // Pixel buffers retained by the tap are still readable after the stream ended.
         for frame in frames {
             CVPixelBufferLockBaseAddress(frame.pixelBuffer, .readOnly)
-            let base = CVPixelBufferGetBaseAddress(frame.pixelBuffer)
+            let base = CVPixelBufferGetBaseAddressOfPlane(frame.pixelBuffer, 0)
             CVPixelBufferUnlockBaseAddress(frame.pixelBuffer, .readOnly)
             #expect(base != nil)
             #expect(CVPixelBufferGetWidth(frame.pixelBuffer) == 640)

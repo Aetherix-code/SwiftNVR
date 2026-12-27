@@ -115,7 +115,7 @@ extension HKSVRecordingTests {
         #expect(configuration.videoWidth == 1920)
         #expect(configuration.videoHeight == 1080)
         #expect(configuration.framesPerSecond == 30)
-        #expect(configuration.videoBitRate == 2_000_000)
+        #expect(configuration.videoBitRate == 4_354_560)
         #expect(configuration.videoProfile == .high)
         #expect(configuration.fragmentDuration == 4)
         #expect(configuration.prebufferDuration == 4)
@@ -126,6 +126,18 @@ extension HKSVRecordingTests {
         #expect(configuration.audioChannels == 1)
         #expect(configuration.audioBitRate == 64_000)
         #expect(configuration.validationError == nil)
+        #expect(configuration.h264Configuration.prioritizeEncodingSpeedOverQuality == false)
+
+        // A hub-selected 16 kbps AAC-LC rate is raised to a clearer 64 kbps mono floor.
+        let lowAudio = hksvSelectedConfiguration(
+            width: 1920,
+            height: 1080,
+            bitrateKbps: 2000,
+            iframeIntervalMs: 4000,
+            prebufferMs: 4000,
+            audioBitrateKbps: 16
+        )
+        #expect(try hksvPipelineConfiguration(selected: lowAudio).audioBitRate == 64_000)
 
         // Video-only configuration is allowed.
         let videoOnly = try hksvPipelineConfiguration(selected: selected, audioEnabled: false)

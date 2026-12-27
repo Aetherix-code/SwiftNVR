@@ -886,7 +886,7 @@ struct CaptureTests {
         let first = try #require(frames.first)
         #expect(CVPixelBufferGetWidth(first) == 640)
         #expect(CVPixelBufferGetHeight(first) == 360)
-        #expect(CVPixelBufferGetPixelFormatType(first) == kCVPixelFormatType_32BGRA)
+        #expect(CVPixelBufferGetPixelFormatType(first) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
     }
 
     @Test("mock RTSP camera → TCP-interleaved RTP → H.264 decode, end to end")

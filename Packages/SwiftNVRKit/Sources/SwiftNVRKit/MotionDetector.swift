@@ -47,7 +47,10 @@ public struct MotionDetector: Sendable {
         in pixelBuffer: CVPixelBuffer,
         minimumAreaPercent: Double = 0
     ) -> [Detection] {
-        guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let isBiPlanar420 = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        guard format == kCVPixelFormatType_32BGRA || isBiPlanar420 else {
             return []
         }
         let width = CVPixelBufferGetWidth(pixelBuffer)
@@ -56,9 +59,17 @@ public struct MotionDetector: Sendable {
 
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return [] }
-        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        let pixels = base.assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow: Int
+        let pixels: UnsafeMutablePointer<UInt8>
+        if isBiPlanar420 {
+            guard let base = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else { return [] }
+            bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
+            pixels = base.assumingMemoryBound(to: UInt8.self)
+        } else {
+            guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return [] }
+            bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            pixels = base.assumingMemoryBound(to: UInt8.self)
+        }
 
         let gw = gridWidth
         let gh = gridHeight
@@ -77,11 +88,16 @@ public struct MotionDetector: Sendable {
                 let xB = cellX0 + max(0, (cellX1 - cellX0) * 3 / 4)
                 var sum = 0
                 for (x, y) in [(xA, yA), (xB, yA), (xA, yB), (xB, yB)] {
-                    let offset = y * bytesPerRow + x * 4
-                    let b = Int(pixels[offset])
-                    let g = Int(pixels[offset + 1])
-                    let r = Int(pixels[offset + 2])
-                    sum += (r * 77 + g * 150 + b * 29) >> 8
+                    if isBiPlanar420 {
+                        // The NV12 luma plane is already the brightness value.
+                        sum += Int(pixels[y * bytesPerRow + x])
+                    } else {
+                        let offset = y * bytesPerRow + x * 4
+                        let b = Int(pixels[offset])
+                        let g = Int(pixels[offset + 1])
+                        let r = Int(pixels[offset + 2])
+                        sum += (r * 77 + g * 150 + b * 29) >> 8
+                    }
                 }
                 luma[gy * gw + gx] = sum / 4
             }

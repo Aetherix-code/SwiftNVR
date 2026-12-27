@@ -58,12 +58,19 @@ public struct HKSVRecordingPipelineConfiguration: Sendable, Equatable {
               width % 2 == 0, height % 2 == 0 else { return nil }
         let fps = Double(selected.videoFrameRate)
         guard fps.isFinite, fps >= 1, fps <= 120 else { return nil }
-        let bitrate = max(50_000, selected.videoBitrateBps)
+        // HomeKit typically selects a 2 Mbps H.264 baseline profile for 1080p recordings. That
+        // is only ~0.03 bits/pixel and looks soft on detailed camera footage, so use a
+        // resolution/frame-rate-based quality target at least as high as the controller's
+        // selected bitrate (the hub accepts fragments at this rate; HDS chunks them normally).
+        let qualityBitrate = Int((Double(width * height) * fps * 0.07).rounded())
+        let bitrate = min(max(max(selected.videoBitrateBps, qualityBitrate), 1_000_000), 12_000_000)
         let fragment = min(max(Double(selected.keyFrameIntervalMs) / 1000.0, 1.0), 10.0)
         let prebuffer = min(max(Double(selected.prebufferLengthMs) / 1000.0, 0.0), 15.0)
         let sampleRate = selected.audioSampleRateHz
         let channels = min(max(selected.audioChannels, 1), 2)
-        let audioBitRate = max(8_000, selected.audioMaxBitrateBps)
+        // Hub-selected AAC-LC max bitrate is often 16 kbps at 16 kHz, which sounds thin; encode
+        // at a higher mono/stereo AAC-LC rate while keeping the negotiated sample rate.
+        let audioBitRate = min(max(max(selected.audioMaxBitrateBps, 64_000), 32_000), 192_000)
         if audioEnabled, selected.audio.codecType == .aacELD, sampleRate != 16_000, sampleRate != 24_000 {
             return nil
         }
@@ -102,7 +109,7 @@ public struct HKSVRecordingPipelineConfiguration: Sendable, Equatable {
             preferHardwareAcceleration: true,
             requireHardwareAcceleration: false,
             prependParameterSetsToKeyFrames: true,
-            prioritizeEncodingSpeedOverQuality: true
+            prioritizeEncodingSpeedOverQuality: false
         )
     }
 

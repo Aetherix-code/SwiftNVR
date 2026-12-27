@@ -37,7 +37,7 @@ struct HAPLegacyVideoTranscoderTests {
         #expect(configuration.width == 1920)
         #expect(configuration.height == 1080)
         #expect(configuration.framesPerSecond == 30)
-        #expect(configuration.averageBitRate == 4_976_640)
+        #expect(configuration.averageBitRate == 6_220_800)
         #expect(configuration.profile == .high)
         #expect(configuration.keyFrameIntervalDuration == 1.0)
         #expect(configuration.validationError == nil)
@@ -46,15 +46,15 @@ struct HAPLegacyVideoTranscoderTests {
         let iphone = try #require(HAPLegacyVideoTranscodeConfiguration(
             selected: selectedVideo(width: 1920, height: 1080, bitrateKbps: 299, profileID: 2)
         ))
-        #expect(iphone.averageBitRate >= 4_000_000)
+        #expect(iphone.averageBitRate >= 6_000_000)
         let ipad720p = try #require(HAPLegacyVideoTranscodeConfiguration(
             selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 802, profileID: 1)
         ))
-        #expect(ipad720p.averageBitRate > 2_000_000 && ipad720p.averageBitRate < 2_500_000)
+        #expect(ipad720p.averageBitRate > 2_500_000 && ipad720p.averageBitRate < 3_000_000)
         let lowRes = try #require(HAPLegacyVideoTranscodeConfiguration(
             selected: selectedVideo(width: 320, height: 240, frameRate: 15, bitrateKbps: 299)
         ))
-        #expect(lowRes.averageBitRate == 1_000_000)
+        #expect(lowRes.averageBitRate == 1_500_000)
         // A controller requesting more than the quality target is still honoured.
         let highRequest = try #require(HAPLegacyVideoTranscodeConfiguration(
             selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 6000, profileID: 1)

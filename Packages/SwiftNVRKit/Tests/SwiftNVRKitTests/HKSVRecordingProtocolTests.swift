@@ -188,7 +188,7 @@ struct HKSVRecordingProtocolTests {
         let data = HKSVRecordingCapabilities.supportedVideoRecordingConfiguration()
         let outer = try TLV8(data: data)
         #expect(outer.items.map(\.type) == [0x01])
-        #expect(outer.items[0].value.count > 100)
+        #expect(outer.items[0].value.count > 80)
 
         let codecTLV = try TLV8(data: outer.items[0].value)
         #expect(codecTLV.items.map(\.type) == [0x01, 0x02, 0x03, 0x00, 0x03, 0x00, 0x03, 0x00, 0x03, 0x00, 0x03])
@@ -196,12 +196,12 @@ struct HKSVRecordingProtocolTests {
 
         let parametersData = try #require(codecTLV.value(ofType: 0x02))
         #expect(parametersData == hexData("""
-            01 01 00 00 00 01 01 01 00 00 01 01 02
+            01 01 02
             02 01 00 00 00 02 01 01 00 00 02 01 02
             """))
         let parameters = try TLV8(data: parametersData)
-        #expect(parameters.items.map(\.type) == [0x01, 0x00, 0x01, 0x00, 0x01, 0x02, 0x00, 0x02, 0x00, 0x02])
-        #expect(parameters.values(ofType: 0x01) == [Data([0]), Data([1]), Data([2])])
+        #expect(parameters.items.map(\.type) == [0x01, 0x02, 0x00, 0x02, 0x00, 0x02])
+        #expect(parameters.values(ofType: 0x01) == [Data([2])])
         #expect(parameters.values(ofType: 0x02) == [Data([0]), Data([1]), Data([2])])
 
         let attributeTLVs = codecTLV.items.filter { $0.type == 0x03 }.map(\.value)
@@ -218,7 +218,7 @@ struct HKSVRecordingProtocolTests {
         #expect(decodedList.count == 1)
         let decoded = try #require(decodedList.first)
         #expect(decoded.codecType == .h264)
-        #expect(decoded.profiles == [0, 1, 2])
+        #expect(decoded.profiles == [2])
         #expect(decoded.levels == [0, 1, 2])
         #expect(decoded.bitrateKbps == nil)
         #expect(decoded.iframeIntervalMs == nil)
@@ -565,7 +565,7 @@ struct HKSVRecordingProtocolTests {
         #expect(videoList.count == 1)
         #expect(videoList[0].codecType == .h264)
         #expect(videoList[0].codecType.rawValue == 0)
-        #expect(videoList[0].profiles == [0, 1, 2])
+        #expect(videoList[0].profiles == [2])
         #expect(videoList[0].levels == [0, 1, 2])
         #expect(videoList[0].attributes == HKSVRecordingCapabilities.defaultResolutions)
 

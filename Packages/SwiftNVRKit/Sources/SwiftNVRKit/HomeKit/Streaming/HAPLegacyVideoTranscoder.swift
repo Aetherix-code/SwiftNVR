@@ -29,8 +29,8 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
         // bitrate from the selected resolution and frame rate and only honour higher controller
         // requests (matching how go2rtc overrides the iPhone's 299 kbps query).
         let requestedBps = min(Int(selected.rtp.maximumBitrate), 100_000) * 1_000
-        let qualityBps = Int((Double(width * height) * fps * 0.08).rounded())
-        let targetBps = min(max(qualityBps, 1_000_000), 8_000_000)
+        let qualityBps = Int((Double(width * height) * fps * 0.10).rounded())
+        let targetBps = min(max(qualityBps, 1_500_000), 10_000_000)
         let bitrate = min(max(targetBps, requestedBps), 12_000_000)
         let profile: H264Profile
         switch selected.profileID {
@@ -121,7 +121,9 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
     private var stopped = false
     private var lastVideoPTS: CMTime?
     private var lastKeyFramePTS: CMTime?
-    private let maximumPendingFrames = 4
+    // Absorb brief camera/network bursts without dropping frames; drops oldest only if a
+    // sustained overload exceeds roughly half a second of video.
+    private let maximumPendingFrames = 12
 
     public init(configuration: HAPLegacyVideoTranscodeConfiguration) throws {
         if let error = configuration.validationError {

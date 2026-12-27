@@ -301,7 +301,7 @@ struct HAPCameraProfileTests {
         let codec = try TLV8(data: outer.items[0].value)
         #expect(codec.byte(ofType: 0x01) == 0) // H.264
         let parameters = try TLV8(data: try #require(codec.value(ofType: 0x02)))
-        #expect(parameters.values(ofType: 0x01).compactMap(\.first) == [0, 1, 2])
+        #expect(parameters.values(ofType: 0x01).compactMap(\.first) == [2, 1])
         #expect(parameters.values(ofType: 0x02).compactMap(\.first) == [0, 1, 2])
         #expect(parameters.byte(ofType: 0x03) == 0) // non-interleaved packetization
         let attributes = codec.values(ofType: 0x03).map { try! TLV8(data: $0) }
@@ -347,7 +347,7 @@ struct HAPCameraProfileTests {
         )
         let video = try #require(videoConfigurations.first)
         #expect(video.codecType == .h264)
-        #expect(video.profiles == [0, 1, 2])
+        #expect(video.profiles == [2])
         #expect(video.levels == [0, 1, 2])
         let attributes = Set(video.attributes.map { "\($0.width)x\($0.height)@\($0.frameRate)" })
         #expect(attributes.contains("1920x1080@30"))
