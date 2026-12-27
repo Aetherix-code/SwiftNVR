@@ -80,8 +80,10 @@ cd Packages/SwiftNVRKit && swift test
   camera's ONVIF event service (PullPoint, WS-Security + HTTP Digest) and keeps the detection
   stream stopped while the scene is quiet, starting Vision detection only when the camera
   reports motion (CellMotionDetector/Motion or MotionAlarm), then stopping it again after
-  motion ends. Cameras without ONVIF or without a detection stream automatically fall back to
-  always-on detection. MP4 files rotate every **5 minutes** by default; the file
+  motion ends. TP-Link Tapo cameras expose ONVIF on port 2020; their event endpoint often drops
+  individual pull connections, so SwiftNVR retries on the same subscription and renews it
+  instead of recreating it. Cameras without ONVIF or without a detection stream automatically
+  fall back to always-on detection. MP4 files rotate every **5 minutes** by default; the file
   length is configurable in **Settings → Recording** (1 / 5 / 10 / 15 / 30 / 60 min) and
   applies live to running recorders. Video is stream-copied H.264; when the camera has AAC or G.711 (PCMA/PCMU) audio the decoded
   live audio is muxed into the MP4 as an AAC track (aligned to the

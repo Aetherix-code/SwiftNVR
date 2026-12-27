@@ -63,4 +63,39 @@ struct ONVIFMotionMonitorTests {
         let states = ONVIFSOAPParser.parseMotionStates(from: Data(xml.utf8))
         #expect(states == [true, false])
     }
+
+    @Test("parses Tapo PullMessages notifications and their state transitions")
+    func parsesTapoNotifications() {
+        let xml = """
+        <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+          <SOAP-ENV:Body><tev:PullMessagesResponse>
+            <wsnt:NotificationMessage>
+              <wsnt:SubscriptionReference><wsa5:Address xmlns:wsa5="http://www.w3.org/2005/08/addressing"></wsa5:Address></wsnt:SubscriptionReference>
+              <wsnt:Topic Dialect="http://www.onvif.org/ver10/tev/topicExpression/ConcreteSet">tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+              <wsnt:Message><tt:Message PropertyOperation="Initialized" UtcTime="2026-12-27T10:10:06Z"><tt:Data><tt:SimpleItem Value="true" Name="IsMotion"></tt:SimpleItem></tt:Data></tt:Message></wsnt:Message>
+            </wsnt:NotificationMessage>
+            <wsnt:NotificationMessage>
+              <wsnt:Topic>tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+              <wsnt:Message><tt:Message PropertyOperation="Initialized" UtcTime="2026-12-27T10:10:06Z"><tt:Data><tt:SimpleItem Value="false" Name="IsMotion"></tt:SimpleItem></tt:Data></tt:Message></wsnt:Message>
+            </wsnt:NotificationMessage>
+          </tev:PullMessagesResponse></SOAP-ENV:Body>
+        </SOAP-ENV:Envelope>
+        """
+        #expect(ONVIFSOAPParser.parseMotionStates(from: Data(xml.utf8)) == [true, false])
+    }
+
+    @Test("detects SOAP faults returned with an HTTP 200 status")
+    func detectsSOAPFault() {
+        let xml = """
+        <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope">
+          <SOAP-ENV:Body><SOAP-ENV:Fault>
+            <SOAP-ENV:Code><SOAP-ENV:Value>SOAP-ENV:Sender</SOAP-ENV:Value></SOAP-ENV:Code>
+            <SOAP-ENV:Reason><SOAP-ENV:Text xml:lang="en">error</SOAP-ENV:Text></SOAP-ENV:Reason>
+          </SOAP-ENV:Fault></SOAP-ENV:Body>
+        </SOAP-ENV:Envelope>
+        """
+        let data = Data(xml.utf8)
+        #expect(ONVIFSOAPParser.isFault(in: data))
+        #expect(ONVIFSOAPParser.faultReason(in: data) == "error")
+    }
 }

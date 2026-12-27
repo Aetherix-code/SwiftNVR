@@ -12,12 +12,15 @@ public enum ONVIFError: LocalizedError, Sendable {
     case invalidResponse
     case eventServiceNotFound
     case http(Int)
+    case soapFault(String)
 
     public var errorDescription: String? {
         switch self {
         case .invalidResponse: "The camera returned an invalid ONVIF response."
         case .eventServiceNotFound: "This camera does not expose an ONVIF event service."
         case .http(let status): "ONVIF request failed (HTTP \(status))."
+        case .soapFault(let reason):
+            reason.isEmpty ? "The camera rejected the ONVIF request." : "ONVIF request failed: \(reason)."
         }
     }
 }
@@ -50,7 +53,7 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
         self.onState = onState
         self.onMotion = onMotion
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForRequest = 35
         configuration.timeoutIntervalForResource = 120
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.httpShouldSetCookies = false
@@ -66,7 +69,6 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
         lock.lock()
         stopped = true
         lock.unlock()
-        session.invalidateAndCancel()
     }
 
     private var isStopped: Bool {
@@ -76,44 +78,152 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
     }
 
     /// Runs until cancelled/stopped or until the ONVIF service is unavailable. After a
-    /// connection was established, transient failures are retried a few times.
+    /// subscription was established, transient pull failures retry on the same subscription;
+    /// only a non-transient fault or prolonged outage recreates it.
     public func run() async {
+        var lastSubscription: URL?
         var everConnected = false
-        var failures = 0
-        while !Task.isCancelled && !isStopped {
+        var refreshFailures = 0
+        var immediateRefreshes = 0
+        outer: while !Task.isCancelled && !isStopped {
             do {
                 let subscription = try await openSubscription()
+                lastSubscription = subscription
                 everConnected = true
-                failures = 0
+                refreshFailures = 0
                 onState(.connected)
 
-                var lastMotion: Bool?
-                while !Task.isCancelled && !isStopped {
-                    let started = Date()
-                    let data = try await pullMessages(subscriptionURL: subscription)
-                    let states = ONVIFSOAPParser.parseMotionStates(from: data)
-                    for state in states {
-                        if state != lastMotion {
-                            lastMotion = state
-                            onMotion(state)
-                        }
+                let outcome = await pullLoop(subscriptionURL: subscription)
+                switch outcome {
+                case .stopped:
+                    break outer
+                case .refresh(let hadSuccessfulPull):
+                    if hadSuccessfulPull {
+                        immediateRefreshes = 0
+                    } else {
+                        immediateRefreshes += 1
                     }
-                    // Some cameras answer an empty PullMessages immediately; avoid a tight loop.
-                    if states.isEmpty, Date().timeIntervalSince(started) < 0.5 {
-                        try? await Task.sleep(for: .milliseconds(300))
-                    }
+                }
+                await unsubscribe(subscriptionURL: subscription)
+                lastSubscription = nil
+                if immediateRefreshes >= 3 {
+                    onState(.unavailable("The camera's ONVIF event service stopped responding."))
+                    break outer
+                }
+                if !Task.isCancelled && !isStopped {
+                    try? await Task.sleep(for: .milliseconds(250))
                 }
             } catch {
                 if Task.isCancelled || isStopped { break }
-                failures += 1
-                if !everConnected || failures >= 3 {
+                refreshFailures += 1
+                if !everConnected {
                     onState(.unavailable(Self.describe(error)))
                     return
+                }
+                if refreshFailures >= 3 {
+                    onState(.unavailable(Self.describe(error)))
+                    break
                 }
                 onState(.connecting)
                 try? await Task.sleep(for: .seconds(5))
             }
         }
+        // Best-effort cleanup so a stopped monitor does not hold one of Tapo's few
+        // subscription slots until it expires. Runs detached because the monitor's own
+        // task is usually cancelled at this point.
+        if let lastSubscription {
+            let monitor = self
+            await Task.detached { await monitor.unsubscribe(subscriptionURL: lastSubscription) }.value
+        }
+    }
+
+    private enum PullLoopOutcome {
+        case stopped
+        case refresh(hadSuccessfulPull: Bool)
+    }
+
+    private func pullLoop(subscriptionURL: URL) async -> PullLoopOutcome {
+        var lastMotion: Bool?
+        var lastTrueReport = Date.distantPast
+        var lastPullSuccess = Date()
+        var hadSuccessfulPull = false
+        var renewDue = Date().addingTimeInterval(Self.renewInterval)
+        while !Task.isCancelled && !isStopped {
+            if Date() >= renewDue {
+                do {
+                    try await renew(subscriptionURL: subscriptionURL)
+                    renewDue = Date().addingTimeInterval(Self.renewInterval)
+                } catch {
+                    if Task.isCancelled || isStopped { return .stopped }
+                    if !Self.isTransient(error) { return .refresh(hadSuccessfulPull: hadSuccessfulPull) }
+                    // Keep pulling the existing subscription; retry renewal shortly.
+                    renewDue = Date().addingTimeInterval(2)
+                }
+            }
+            let started = Date()
+            do {
+                let data = try await pullMessages(subscriptionURL: subscriptionURL)
+                lastPullSuccess = Date()
+                hadSuccessfulPull = true
+                let states = ONVIFSOAPParser.parseMotionStates(from: data)
+                for state in states {
+                    if state {
+                        // Tapo streams repeated IsMotion=true notifications while motion
+                        // continues. Periodically refresh the caller's liveness timer
+                        // without flooding it with one callback per duplicate event.
+                        let now = Date()
+                        if lastMotion != true || now.timeIntervalSince(lastTrueReport) >= 15 {
+                            lastMotion = true
+                            lastTrueReport = now
+                            onMotion(true)
+                        }
+                    } else if lastMotion != false {
+                        lastMotion = false
+                        onMotion(false)
+                    }
+                }
+                // Some cameras answer an empty PullMessages immediately; avoid a tight loop.
+                if states.isEmpty, Date().timeIntervalSince(started) < 0.5 {
+                    try? await Task.sleep(for: .milliseconds(300))
+                }
+            } catch {
+                if Task.isCancelled || isStopped { return .stopped }
+                if !Self.isTransient(error) { return .refresh(hadSuccessfulPull: hadSuccessfulPull) }
+                // Many Tapo (and flaky Wi-Fi) cameras accept and then immediately drop
+                // PullMessages connections without an HTTP response. Keep the existing
+                // subscription and retry quickly: recreating it discards queued events
+                // and can exhaust the camera's small subscription limit.
+                if Date().timeIntervalSince(lastPullSuccess) >= Self.offlineGrace {
+                    return .refresh(hadSuccessfulPull: hadSuccessfulPull)
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        return .stopped
+    }
+
+    private static let subscriptionLifetime: TimeInterval = 600
+    private static let renewInterval: TimeInterval = 480
+    private static let offlineGrace: TimeInterval = 120
+
+    private static func isTransient(_ error: Error) -> Bool {
+        if let onvif = error as? ONVIFError {
+            switch onvif {
+            case .http(let status):
+                return status >= 500 || status == 408 || status == 429
+            case .invalidResponse, .eventServiceNotFound, .soapFault:
+                return false
+            }
+        }
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .cancelled, .badURL, .unsupportedURL:
+                return false
+            default:
+                return true
+            }
+        }
+        return !(error is CancellationError)
     }
 
     // MARK: - ONVIF requests
@@ -126,7 +236,7 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
             do {
                 let data = try await postSOAP(
                     url: url,
-                    body: "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT60S</tev:InitialTerminationTime></tev:CreatePullPointSubscription>",
+                    body: "<tev:CreatePullPointSubscription><tev:InitialTerminationTime>PT\(Int(Self.subscriptionLifetime))S</tev:InitialTerminationTime></tev:CreatePullPointSubscription>",
                     timeout: 6
                 )
                 let text = String(decoding: data, as: UTF8.self)
@@ -186,9 +296,39 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
         """
         return try await postSOAP(
             url: subscriptionURL,
-            body: "<tev:PullMessages><tev:Timeout>PT5S</tev:Timeout><tev:MessageLimit>20</tev:MessageLimit></tev:PullMessages>",
+            body: "<tev:PullMessages><tev:Timeout>PT10S</tev:Timeout><tev:MessageLimit>100</tev:MessageLimit></tev:PullMessages>",
             header: header,
-            timeout: 20
+            timeout: 35
+        )
+    }
+
+    private func renew(subscriptionURL: URL) async throws {
+        let escapedTo = Self.escapeXML(subscriptionURL.absoluteString)
+        let header = """
+        <wsa:To>\(escapedTo)</wsa:To>\
+        <wsa:Action>http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/RenewRequest</wsa:Action>\
+        <wsa:MessageID>uuid:\(UUID().uuidString)</wsa:MessageID>
+        """
+        _ = try await postSOAP(
+            url: subscriptionURL,
+            body: "<wsnt:Renew><wsnt:TerminationTime>PT\(Int(Self.subscriptionLifetime))S</wsnt:TerminationTime></wsnt:Renew>",
+            header: header,
+            timeout: 6
+        )
+    }
+
+    private func unsubscribe(subscriptionURL: URL) async {
+        let escapedTo = Self.escapeXML(subscriptionURL.absoluteString)
+        let header = """
+        <wsa:To>\(escapedTo)</wsa:To>\
+        <wsa:Action>http://docs.oasis-open.org/wsn/bw-2/SubscriptionManager/UnsubscribeRequest</wsa:Action>\
+        <wsa:MessageID>uuid:\(UUID().uuidString)</wsa:MessageID>
+        """
+        _ = try? await postSOAP(
+            url: subscriptionURL,
+            body: "<wsnt:Unsubscribe/>",
+            header: header,
+            timeout: 3
         )
     }
 
@@ -217,6 +357,9 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
                 }
             }
             guard (200..<300).contains(http.statusCode) else { throw ONVIFError.http(http.statusCode) }
+            if ONVIFSOAPParser.isFault(in: data) {
+                throw ONVIFError.soapFault(ONVIFSOAPParser.faultReason(in: data))
+            }
             return data
         }
         throw ONVIFError.http(401)
@@ -371,6 +514,21 @@ enum ONVIFSOAPParser {
             in: xml
         ) ?? firstCapture(pattern: "<(?:[A-Za-z0-9_]+:)?Address[^>]*>([^<]+)<", in: xml)
         return candidate.map { decodeEntities($0) }
+    }
+
+    static func isFault(in data: Data) -> Bool {
+        guard let text = String(data: data, encoding: .utf8) else { return false }
+        return (try? NSRegularExpression(pattern: "<(?:[A-Za-z0-9_-]+:)?Fault[\\s>]", options: [.caseInsensitive]))
+            .map { $0.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil } ?? false
+    }
+
+    static func faultReason(in data: Data) -> String {
+        guard let text = String(data: data, encoding: .utf8) else { return "" }
+        guard let reason = firstCapture(
+            pattern: "<(?:[A-Za-z0-9_-]+:)?Text[^>]*>([^<]*)</(?:[A-Za-z0-9_-]+:)?Text>",
+            in: text
+        ) else { return "" }
+        return decodeEntities(reason)
     }
 
     /// Motion states from ONVIF PullMessages notifications, in order. Only motion-related
