@@ -176,6 +176,7 @@ final class AppModel {
     var homeKitBridge: HomeKitBridgeState = HomeKitBridgeState.makeIdentity()
     var homeKitPairings: [HomeKitPairingRecord] = []
     var homeKitRuntime: HomeKitBridgeRuntime = .stopped
+    var homeKitAddresses: [String] = []
     /// Mirrors SMAppService.mainApp registration for launch at login.
     var launchAtLogin: Bool = false
     /// Updated by the sidebar's resource monitor for the menu bar.
@@ -306,6 +307,7 @@ final class AppModel {
         reconnectTasks.removeAll()
         homeKitTask?.cancel()
         homeKitMonitorTask?.cancel()
+        homeKitAddresses = []
         if let server = homeKitServer {
             homeKitServer = nil
             homeKitDelegate = nil
@@ -463,6 +465,27 @@ final class AppModel {
         applyHomeKitBridge()
     }
 
+    /// Removes one paired controller (if it was the last admin, HAP removes all pairings).
+    func removeHomeKitPairing(_ identifier: String) {
+        guard let server = homeKitServer else {
+            do {
+                try database.deleteHomeKitPairing(id: identifier)
+                reloadHomeKitFromDatabase()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+            return
+        }
+        Task { [weak self] in
+            do {
+                try await server.removePairing(identifier: identifier)
+            } catch {
+                self?.errorMessage = error.localizedDescription
+            }
+            self?.reloadHomeKitFromDatabase()
+        }
+    }
+
     /// Clears all HomeKit pairings and rotates the bridge identity/setup code.
     func resetHomeKitPairing() {
         do {
@@ -513,7 +536,10 @@ final class AppModel {
         homeKitMotionIIDs = [:]
         homeKitMotionState = [:]
         guard generation == homeKitGeneration, homeKitBridge.enabled else {
-            if generation == homeKitGeneration { homeKitRuntime = .stopped }
+            if generation == homeKitGeneration {
+                homeKitRuntime = .stopped
+                homeKitAddresses = []
+            }
             return
         }
         homeKitRuntime = .starting
@@ -550,6 +576,7 @@ final class AppModel {
             let status = await server.currentStatus()
             if generation == homeKitGeneration {
                 homeKitRuntime = .running(port: Int(status.port ?? 0))
+                homeKitAddresses = status.connectionAddresses
             }
             startHomeKitMonitor(server: server, generation: generation)
         } catch {
@@ -572,6 +599,9 @@ final class AppModel {
                     : .stopped
                 if self.homeKitRuntime != runtime {
                     self.homeKitRuntime = runtime
+                }
+                if self.homeKitAddresses != status.connectionAddresses {
+                    self.homeKitAddresses = status.connectionAddresses
                 }
                 self.reloadHomeKitFromDatabase()
             }

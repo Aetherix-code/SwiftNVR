@@ -67,6 +67,23 @@ struct HomeKitSettingsPanel: View {
                 )
 
                 if bridge.enabled {
+                    if case .running = model.homeKitRuntime {
+                        HStack(alignment: .firstTextBaseline, spacing: 14) {
+                            Text("Address")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(Theme.text2)
+                                .fixedSize()
+                            Text(model.homeKitAddresses.isEmpty ? "This Mac · port \(bridge.port)" : model.homeKitAddresses.joined(separator: "  ·  "))
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Theme.text)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                        .padding(.vertical, 8)
+                        .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
+                    }
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Bridge name")
                             .font(.system(size: 11.5, weight: .medium))
@@ -140,21 +157,46 @@ struct HomeKitSettingsPanel: View {
                 }
 
                 if isPaired {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("\(model.homeKitPairings.count) paired \(model.homeKitPairings.count == 1 ? "controller" : "controllers")")
-                                .font(.system(size: 13, weight: .medium))
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(model.homeKitPairings, id: \.id) { pairing in
+                            HStack(spacing: 10) {
+                                Image(systemName: pairing.isAdmin ? "person.badge.key.fill" : "person.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(pairing.isAdmin ? Theme.green : Theme.text3)
+                                    .frame(width: 16)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(pairing.id)
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text("\(pairing.isAdmin ? "Admin controller" : "Controller") · paired \(pairing.addedAt.formatted(.dateTime.day().month(.abbreviated).hour().minute()))")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(Theme.text3)
+                                }
+                                Spacer(minLength: 8)
+                                Button("Remove") {
+                                    model.removeHomeKitPairing(pairing.id)
+                                }
+                                .buttonStyle(ChromeButtonStyle(small: true))
+                            }
+                            .padding(.vertical, 5)
+                            if pairing.id != model.homeKitPairings.last?.id {
+                                Rectangle().fill(Theme.line).frame(height: 1)
+                            }
+                        }
+                        HStack(spacing: 12) {
                             Text("Pairing code: \(bridge.formattedSetupCode) · Setup ID: \(bridge.setupID)")
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(Theme.text3)
+                            Spacer(minLength: 12)
+                            Button {
+                                confirmReset = true
+                            } label: {
+                                Label("Reset Pairing…", systemImage: "arrow.counterclockwise")
+                            }
+                            .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
                         }
-                        Spacer(minLength: 12)
-                        Button {
-                            confirmReset = true
-                        } label: {
-                            Label("Reset Pairing…", systemImage: "arrow.counterclockwise")
-                        }
-                        .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
+                        .padding(.top, 4)
                     }
                 } else {
                     HStack(alignment: .top, spacing: 18) {
