@@ -11,6 +11,7 @@ import SwiftNVRKit
 final class HomeKitMediaRouter: @unchecked Sendable {
     private let lock = NSLock()
     private var sinks: [String: HomeKitCameraStreamSink] = [:]
+    private var pumps: [String: HomeKitFrameDeliveryPump] = [:]
     private var sps: [String: Data] = [:]
     private var pps: [String: Data] = [:]
 
@@ -34,10 +35,13 @@ final class HomeKitMediaRouter: @unchecked Sendable {
     func removeAll() {
         lock.lock()
         let active = Array(sinks.values)
+        let activePumps = Array(pumps.values)
         sinks.removeAll()
+        pumps.removeAll()
         sps.removeAll()
         pps.removeAll()
         lock.unlock()
+        for pump in activePumps { pump.stop() }
         for sink in active { sink.stop() }
     }
 
@@ -60,13 +64,32 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         sink?.pushVideo(frame)
     }
 
-    /// Delivers a decoded camera frame to the active stream (used when the stream transcodes to
-    /// the resolution/profile selected by the controller).
-    func handleDecodedVideo(cameraID: String, pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
+    /// Delivers a decoded camera frame to the active live stream (when it transcodes) and the
+    /// HKSV recording pipeline. Frames are handled in order on a per-camera serial pump; when
+    /// both consumers want the same output size the frame is scaled once and shared.
+    func handleDecodedVideo(
+        cameraID: String,
+        pixelBuffer: CVPixelBuffer,
+        timestamp: CMTime,
+        hksv: HKSVRecordingPipeline?
+    ) {
         lock.lock()
         let sink = sinks[cameraID]
+        guard sink != nil || hksv != nil else {
+            lock.unlock()
+            return
+        }
+        let pump: HomeKitFrameDeliveryPump
+        if let existing = pumps[cameraID] {
+            pump = existing
+        } else {
+            let created = HomeKitFrameDeliveryPump(cameraID: cameraID)
+            pumps[cameraID] = created
+            pump = created
+        }
+        let liveTarget = sink?.videoTargetSize
         lock.unlock()
-        sink?.pushDecodedVideo(pixelBuffer: pixelBuffer, timestamp: timestamp)
+        pump.enqueue(pixelBuffer: pixelBuffer, timestamp: timestamp, hksv: hksv, sink: sink, liveTarget: liveTarget)
     }
 
     func handleAudio(cameraID: String, tap: AudioTapChunk) {
@@ -74,6 +97,129 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         let sink = sinks[cameraID]
         lock.unlock()
         sink?.pushAudio(tap)
+    }
+}
+
+/// Per-camera serial delivery of decoded frames to HKSV recording and live transcoding.
+///
+/// Keeping delivery on one serial queue preserves frame order for the recording pipeline and
+/// lets the two consumers share a single scaled NV12 frame when they target the same dimensions.
+final class HomeKitFrameDeliveryPump: @unchecked Sendable {
+    private struct Job {
+        let pixelBuffer: CVPixelBuffer
+        let timestamp: CMTime
+        let hksv: HKSVRecordingPipeline?
+        let sink: HomeKitCameraStreamSink?
+        let liveTarget: (width: Int, height: Int)?
+    }
+
+    private let queue: DispatchQueue
+    private let lock = NSLock()
+    private var jobs: [Job] = []
+    private var scheduled = false
+    private var stopped = false
+    private var scalers: [String: HKSVFrameScaler] = [:]
+    private let maximumJobs = 24
+
+    init(cameraID: String) {
+        self.queue = DispatchQueue(label: "com.swiftnvr.hk-frame.\(cameraID)", qos: .userInitiated)
+    }
+
+    func enqueue(
+        pixelBuffer: CVPixelBuffer,
+        timestamp: CMTime,
+        hksv: HKSVRecordingPipeline?,
+        sink: HomeKitCameraStreamSink?,
+        liveTarget: (width: Int, height: Int)?
+    ) {
+        lock.lock()
+        guard !stopped else {
+            lock.unlock()
+            return
+        }
+        if jobs.count >= maximumJobs {
+            jobs.removeFirst()
+        }
+        jobs.append(Job(
+            pixelBuffer: pixelBuffer,
+            timestamp: timestamp,
+            hksv: hksv,
+            sink: sink,
+            liveTarget: liveTarget
+        ))
+        let shouldSchedule = !scheduled
+        if shouldSchedule { scheduled = true }
+        lock.unlock()
+        guard shouldSchedule else { return }
+        queue.async { [weak self] in
+            self?.drain()
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        jobs.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+
+    private func drain() {
+        while true {
+            lock.lock()
+            if stopped || jobs.isEmpty {
+                scheduled = false
+                lock.unlock()
+                return
+            }
+            let job = jobs.removeFirst()
+            lock.unlock()
+            process(job)
+        }
+    }
+
+    private func process(_ job: Job) {
+        if let hksv = job.hksv,
+           let sink = job.sink,
+           let liveTarget = job.liveTarget {
+            let configuration = hksv.configuration
+            if configuration.videoWidth == liveTarget.width,
+               configuration.videoHeight == liveTarget.height {
+                let prepared: CVPixelBuffer?
+                if CVPixelBufferGetWidth(job.pixelBuffer) == configuration.videoWidth,
+                   CVPixelBufferGetHeight(job.pixelBuffer) == configuration.videoHeight {
+                    prepared = job.pixelBuffer
+                } else {
+                    prepared = scale(
+                        job.pixelBuffer,
+                        width: configuration.videoWidth,
+                        height: configuration.videoHeight,
+                        mode: configuration.scalingMode
+                    )
+                }
+                if let prepared {
+                    hksv.feed(pixelBuffer: prepared, timestamp: job.timestamp)
+                    sink.pushDecodedVideo(pixelBuffer: prepared, timestamp: job.timestamp)
+                    return
+                }
+            }
+        }
+        job.hksv?.feed(pixelBuffer: job.pixelBuffer, timestamp: job.timestamp)
+        job.sink?.pushDecodedVideo(pixelBuffer: job.pixelBuffer, timestamp: job.timestamp)
+    }
+
+    private func scale(_ pixelBuffer: CVPixelBuffer, width: Int, height: Int, mode: HKSVFrameScalingMode) -> CVPixelBuffer? {
+        let key = "\(width)x\(height)-\(mode.rawValue)"
+        let scaler: HKSVFrameScaler
+        if let existing = scalers[key] {
+            scaler = existing
+        } else {
+            guard let created = try? HKSVFrameScaler(
+                configuration: HKSVFrameScalerConfiguration(width: width, height: height, mode: mode)
+            ) else { return nil }
+            scalers[key] = created
+            scaler = created
+        }
+        return try? scaler.scale(pixelBuffer)
     }
 }
 
@@ -85,10 +231,16 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
     private let streamer: HAPLegacyStreamer
     private let audioEncoder: HAPAudioEncoder?
     private let videoTranscoder: HAPLegacyVideoTranscoder?
-    private let continuation: AsyncStream<HAPLegacyMediaSample>.Continuation
+    private let pacer: HAPLegacyMediaPacer
     private let runTask: Task<Void, Never>
     private let lock = NSLock()
     private var stopped = false
+
+    /// Target pixel size of the active transcode session (nil for pass-through streams).
+    var videoTargetSize: (width: Int, height: Int)? {
+        guard let configuration = videoTranscoder?.configuration else { return nil }
+        return (configuration.width, configuration.height)
+    }
 
     init(
         streamer: HAPLegacyStreamer,
@@ -98,14 +250,11 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         self.streamer = streamer
         self.audioEncoder = audioEncoder
         self.videoTranscoder = videoTranscoder
-        let (stream, continuation) = AsyncStream.makeStream(
-            of: HAPLegacyMediaSample.self,
-            bufferingPolicy: .bufferingNewest(180)
-        )
-        self.continuation = continuation
+        let pacer = HAPLegacyMediaPacer()
+        self.pacer = pacer
         let streamer = streamer
         self.runTask = Task {
-            await streamer.run(stream)
+            await streamer.run(pacer.samples)
         }
     }
 
@@ -117,7 +266,7 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
     /// transcoder could be created, for example if the controller selected an invalid size).
     func pushVideo(_ frame: EncodedVideoFrame) {
         guard videoTranscoder == nil else { return }
-        continuation.yield(.video(HAPLegacyVideoAccessUnit(
+        pacer.enqueue(.video(HAPLegacyVideoAccessUnit(
             nalUnits: frame.nalUnits,
             timestamp: frame.timestamp,
             isKeyframe: frame.isKeyframe
@@ -129,7 +278,7 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
     func pushDecodedVideo(pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
         guard let videoTranscoder else { return }
         videoTranscoder.enqueue(pixelBuffer: pixelBuffer, timestamp: timestamp) { [weak self] frame in
-            self?.continuation.yield(.video(HAPLegacyVideoAccessUnit(
+            self?.pacer.enqueue(.video(HAPLegacyVideoAccessUnit(
                 nalUnits: frame.nalUnits,
                 timestamp: frame.presentationTimestamp,
                 isKeyframe: frame.isSyncSample
@@ -140,7 +289,7 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
     func pushAudio(_ tap: AudioTapChunk) {
         guard let audioEncoder, let frames = try? audioEncoder.encode(tap.chunk, timestamp: tap.timestamp) else { return }
         for frame in frames where frame.codec == .opus && !frame.data.isEmpty {
-            continuation.yield(.audio(HAPLegacyAudioFrame(opusFrame: frame.data, timestamp: frame.timestamp)))
+            pacer.enqueue(.audio(HAPLegacyAudioFrame(opusFrame: frame.data, timestamp: frame.timestamp)))
         }
     }
 
@@ -153,7 +302,7 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         stopped = true
         lock.unlock()
         videoTranscoder?.stop()
-        continuation.finish()
+        pacer.stop()
         runTask.cancel()
         Task { await streamer.stop() }
     }

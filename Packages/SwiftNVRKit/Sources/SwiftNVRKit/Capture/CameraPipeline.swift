@@ -1269,27 +1269,7 @@ public final class CameraPipeline: @unchecked Sendable {
         }
         guard scaled else { return nil }
 
-        var pixelRange = videoRange
-            ? vImage_YpCbCrPixelRange(Yp_bias: 16, CbCr_bias: 128, YpRangeMax: 235, CbCrRangeMax: 240, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 1)
-            : vImage_YpCbCrPixelRange(Yp_bias: 0, CbCr_bias: 128, YpRangeMax: 255, CbCrRangeMax: 255, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 0)
-        // ITU-R BT.709 Y'CbCr -> RGB matrix (HD camera streams).
-        var matrix = vImage_YpCbCrToARGBMatrix(
-            Yp: 1.0,
-            Cr_R: 1.5748,
-            Cr_G: -0.1873,
-            Cb_G: -0.4681,
-            Cb_B: 1.8556
-        )
-        var info = vImage_YpCbCrToARGB()
-        let infoError = vImageConvert_YpCbCrToARGB_GenerateConversion(
-            &matrix,
-            &pixelRange,
-            &info,
-            kvImage420Yp8_CbCr8,
-            kvImageARGB8888,
-            vImage_Flags(kvImageNoFlags)
-        )
-        guard infoError == kvImageNoError else { return nil }
+        guard var info = PreviewColorConverter.shared.info(videoRange: videoRange) else { return nil }
 
         let tightRow = outputWidth * 4
         var bgra = Data(count: tightRow * outputHeight)
@@ -1328,4 +1308,49 @@ public final class CameraPipeline: @unchecked Sendable {
         )
     }
 
+}
+
+/// Caches the vImage Y'CbCr -> BGRA conversion descriptor used for UI preview frames so it is
+/// not regenerated on every preview.
+private final class PreviewColorConverter: @unchecked Sendable {
+    static let shared = PreviewColorConverter()
+
+    private let lock = NSLock()
+    private var videoRangeInfo: vImage_YpCbCrToARGB?
+    private var fullRangeInfo: vImage_YpCbCrToARGB?
+
+    func info(videoRange: Bool) -> vImage_YpCbCrToARGB? {
+        lock.lock()
+        defer { lock.unlock() }
+        if videoRange, let cached = videoRangeInfo { return cached }
+        if !videoRange, let cached = fullRangeInfo { return cached }
+
+        var pixelRange = videoRange
+            ? vImage_YpCbCrPixelRange(Yp_bias: 16, CbCr_bias: 128, YpRangeMax: 235, CbCrRangeMax: 240, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 1)
+            : vImage_YpCbCrPixelRange(Yp_bias: 0, CbCr_bias: 128, YpRangeMax: 255, CbCrRangeMax: 255, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 0)
+        // ITU-R BT.709 Y'CbCr -> RGB matrix (HD camera streams).
+        var matrix = vImage_YpCbCrToARGBMatrix(
+            Yp: 1.0,
+            Cr_R: 1.5748,
+            Cr_G: -0.1873,
+            Cb_G: -0.4681,
+            Cb_B: 1.8556
+        )
+        var info = vImage_YpCbCrToARGB()
+        let status = vImageConvert_YpCbCrToARGB_GenerateConversion(
+            &matrix,
+            &pixelRange,
+            &info,
+            kvImage420Yp8_CbCr8,
+            kvImageARGB8888,
+            vImage_Flags(kvImageNoFlags)
+        )
+        guard status == kvImageNoError else { return nil }
+        if videoRange {
+            videoRangeInfo = info
+        } else {
+            fullRangeInfo = info
+        }
+        return info
+    }
 }

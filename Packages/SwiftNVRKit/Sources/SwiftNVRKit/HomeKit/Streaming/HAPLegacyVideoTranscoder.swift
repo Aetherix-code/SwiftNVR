@@ -9,6 +9,8 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
     public var height: Int
     public var framesPerSecond: Double
     public var averageBitRate: Int
+    /// Lowest bitrate the adaptive congestion controller may downshift to.
+    public var minimumBitRate: Int
     public var profile: H264Profile
     public var keyFrameIntervalDuration: TimeInterval
 
@@ -32,6 +34,7 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
         let qualityBps = Int((Double(width * height) * fps * 0.10).rounded())
         let targetBps = min(max(qualityBps, 1_500_000), 10_000_000)
         let bitrate = min(max(targetBps, requestedBps), 12_000_000)
+        let minimumBitRate = min(bitrate, max(1_000_000, qualityBps / 4))
         let profile: H264Profile
         switch selected.profileID {
         case HAPLegacySelectedVideoParameters.profileBaseline: profile = .baseline
@@ -42,6 +45,7 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
         self.height = height
         self.framesPerSecond = fps
         self.averageBitRate = bitrate
+        self.minimumBitRate = minimumBitRate
         self.profile = profile
         self.keyFrameIntervalDuration = keyFrameIntervalDuration
     }
@@ -51,6 +55,7 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
         height: Int,
         framesPerSecond: Double,
         averageBitRate: Int,
+        minimumBitRate: Int? = nil,
         profile: H264Profile = .high,
         keyFrameIntervalDuration: TimeInterval = 1.0
     ) {
@@ -58,6 +63,10 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
         self.height = height
         self.framesPerSecond = framesPerSecond
         self.averageBitRate = averageBitRate
+        self.minimumBitRate = min(
+            averageBitRate,
+            max(50_000, minimumBitRate ?? max(1_000_000, averageBitRate / 4))
+        )
         self.profile = profile
         self.keyFrameIntervalDuration = keyFrameIntervalDuration
     }
@@ -81,6 +90,73 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
     public var validationError: String? {
         encoderConfiguration.validationError
     }
+}
+
+/// Bitrate adaptation state for one live-view transcode session.
+///
+/// When the transcoder detects sustained queue backlog/encode lag (congestion), it steps the
+/// target bitrate down toward ``minimumBitRate``; after a stable period it ramps back toward
+/// ``maximumBitRate``. Pure value type so the policy can be unit tested with synthetic times.
+public struct HAPLegacyAdaptiveBitrate: Sendable, Equatable {
+    public let maximumBitRate: Int
+    public let minimumBitRate: Int
+    public private(set) var currentBitRate: Int
+    public var downshiftCooldown: TimeInterval
+    public var upshiftInterval: TimeInterval
+    public var upshiftStableDuration: TimeInterval
+    private var lastAdjustmentTime: TimeInterval = -.infinity
+    private var lastCongestionTime: TimeInterval = -.infinity
+
+    public init(
+        maximumBitRate: Int,
+        minimumBitRate: Int,
+        downshiftCooldown: TimeInterval = 0.75,
+        upshiftInterval: TimeInterval = 2.0,
+        upshiftStableDuration: TimeInterval = 8.0
+    ) {
+        let maximum = max(1, maximumBitRate)
+        let minimum = min(max(1, minimumBitRate), maximum)
+        self.maximumBitRate = maximum
+        self.minimumBitRate = minimum
+        self.currentBitRate = maximum
+        self.downshiftCooldown = downshiftCooldown
+        self.upshiftInterval = upshiftInterval
+        self.upshiftStableDuration = upshiftStableDuration
+    }
+
+    /// Records congestion at `time`; returns a new lower bitrate when one should be applied.
+    public mutating func recordCongestion(at time: TimeInterval) -> Int? {
+        lastCongestionTime = time
+        guard time - lastAdjustmentTime >= downshiftCooldown else { return nil }
+        let next = max(minimumBitRate, Int((Double(currentBitRate) * 0.75).rounded(.down)))
+        guard next < currentBitRate else { return nil }
+        currentBitRate = next
+        lastAdjustmentTime = time
+        return next
+    }
+
+    /// Records a healthy frame at `time`; returns a higher bitrate when the session has been
+    /// stable long enough to step back up.
+    public mutating func recordHealthy(at time: TimeInterval) -> Int? {
+        guard currentBitRate < maximumBitRate else { return nil }
+        guard time - lastCongestionTime >= upshiftStableDuration else { return nil }
+        guard time - lastAdjustmentTime >= upshiftInterval else { return nil }
+        let next = min(maximumBitRate, max(currentBitRate + 1, Int((Double(currentBitRate) * 1.10).rounded(.up))))
+        guard next > currentBitRate else { return nil }
+        currentBitRate = next
+        lastAdjustmentTime = time
+        return next
+    }
+}
+
+/// Live transcoder counters, including adaptive bitrate state.
+public struct HAPLegacyVideoTranscoderStatistics: Sendable, Equatable {
+    public var enqueuedFrames: Int = 0
+    public var droppedFrames: Int = 0
+    public var encodedFrames: Int = 0
+    public var currentBitRate: Int = 0
+
+    public init() {}
 }
 
 public enum HAPLegacyVideoTranscoderError: Error, LocalizedError, Sendable, Equatable {
@@ -116,14 +192,26 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
     private let encoderConfiguration: H264EncoderConfiguration
     private let scaler: HKSVFrameScaler?
     private var encoder: H264Encoder
-    private var pending: [(pixelBuffer: CVPixelBuffer, timestamp: CMTime)] = []
+    private var pending: [PendingFrame] = []
     private var scheduled = false
     private var stopped = false
     private var lastVideoPTS: CMTime?
     private var lastKeyFramePTS: CMTime?
+    private var cadenceEstimator = FrameCadenceEstimator()
+    private var appliedExpectedFrameRate: Double
+    private var framesSinceCadenceCheck = 0
+    private var adaptiveBitrate: HAPLegacyAdaptiveBitrate
+    private var statistics = HAPLegacyVideoTranscoderStatistics()
+    private var congestionFlag = false
     // Absorb brief camera/network bursts without dropping frames; drops oldest only if a
     // sustained overload exceeds roughly half a second of video.
     private let maximumPendingFrames = 12
+
+    private struct PendingFrame {
+        let pixelBuffer: CVPixelBuffer
+        let timestamp: CMTime
+        let enqueuedAt: TimeInterval
+    }
 
     public init(configuration: HAPLegacyVideoTranscodeConfiguration) throws {
         if let error = configuration.validationError {
@@ -153,6 +241,19 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         self.encoderConfiguration = configuration.encoderConfiguration
         self.scaler = scaler
         self.encoder = encoder
+        self.appliedExpectedFrameRate = configuration.framesPerSecond
+        self.adaptiveBitrate = HAPLegacyAdaptiveBitrate(
+            maximumBitRate: configuration.averageBitRate,
+            minimumBitRate: configuration.minimumBitRate
+        )
+        self.statistics.currentBitRate = configuration.averageBitRate
+    }
+
+    /// Current counters and adaptive bitrate target (thread-safe).
+    public func currentStatistics() -> HAPLegacyVideoTranscoderStatistics {
+        lock.lock()
+        defer { lock.unlock() }
+        return statistics
     }
 
     /// Enqueues one decoded camera frame. `output` is called on the transcoder's serial queue
@@ -167,10 +268,17 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
             lock.unlock()
             return
         }
+        statistics.enqueuedFrames += 1
         if pending.count >= maximumPendingFrames {
             pending.removeFirst()
+            statistics.droppedFrames += 1
+            congestionFlag = true
         }
-        pending.append((pixelBuffer, timestamp))
+        pending.append(PendingFrame(
+            pixelBuffer: pixelBuffer,
+            timestamp: timestamp,
+            enqueuedAt: ProcessInfo.processInfo.systemUptime
+        ))
         let shouldSchedule = !scheduled
         if shouldSchedule { scheduled = true }
         lock.unlock()
@@ -224,15 +332,16 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
             }
             let item = pending.removeFirst()
             lock.unlock()
-            process(pixelBuffer: item.pixelBuffer, timestamp: item.timestamp, output: output)
+            process(item: item, output: output)
         }
     }
 
     private func process(
-        pixelBuffer: CVPixelBuffer,
-        timestamp: CMTime,
+        item: PendingFrame,
         output: @escaping @Sendable (EncodedH264Frame) -> Void
     ) {
+        let pixelBuffer = item.pixelBuffer
+        let timestamp = item.timestamp
         guard timestamp.isValid, timestamp.isNumeric else { return }
         lock.lock()
         if stopped {
@@ -248,6 +357,9 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
                     encoder = fresh
                     lastVideoPTS = nil
                     lastKeyFramePTS = nil
+                    cadenceEstimator.reset()
+                    appliedExpectedFrameRate = configuration.framesPerSecond
+                    framesSinceCadenceCheck = 0
                 } else {
                     lock.unlock()
                     return
@@ -259,6 +371,17 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         }
         let currentEncoder = encoder
         lock.unlock()
+
+        cadenceEstimator.add(timestamp: timestamp)
+        framesSinceCadenceCheck += 1
+        if framesSinceCadenceCheck >= 15 {
+            framesSinceCadenceCheck = 0
+            if let fps = cadenceEstimator.estimatedFramesPerSecond,
+               abs(fps - appliedExpectedFrameRate) >= 0.75,
+               currentEncoder.setExpectedFrameRate(fps) {
+                appliedExpectedFrameRate = fps
+            }
+        }
 
         let prepared: CVPixelBuffer
         if CVPixelBufferGetWidth(pixelBuffer) == configuration.width,
@@ -286,11 +409,13 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         }
         lock.unlock()
 
+        let encodeStarted = ProcessInfo.processInfo.systemUptime
         guard let frames = try? currentEncoder.encode(
             prepared,
             presentationTimestamp: timestamp,
             forceKeyFrame: forceKeyFrame
         ) else { return }
+        let encodeDuration = ProcessInfo.processInfo.systemUptime - encodeStarted
 
         lock.lock()
         for frame in frames where frame.isSyncSample {
@@ -299,9 +424,32 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         if let last = frames.last {
             lastVideoPTS = last.presentationTimestamp
         }
+        statistics.encodedFrames += frames.count
+        let hadOverflow = congestionFlag
+        congestionFlag = false
         lock.unlock()
         for frame in frames {
             output(frame)
+        }
+
+        // Adaptive bitrate: detect sustained backlog or slow encodes, step down; ramp back up
+        // after a stable period.
+        let now = ProcessInfo.processInfo.systemUptime
+        let queueDelay = now - item.enqueuedAt
+        let nominalInterval = 1.0 / max(configuration.framesPerSecond, 1)
+        let congestion = hadOverflow || queueDelay > max(0.25, nominalInterval * 5)
+            || encodeDuration > max(0.12, nominalInterval * 3)
+        let nextBitRate: Int?
+        if congestion {
+            nextBitRate = adaptiveBitrate.recordCongestion(at: now)
+        } else {
+            nextBitRate = adaptiveBitrate.recordHealthy(at: now)
+        }
+        if let nextBitRate, currentEncoder.setAverageBitRate(nextBitRate) {
+            currentEncoder.forceKeyFrame()
+            lock.lock()
+            statistics.currentBitRate = nextBitRate
+            lock.unlock()
         }
     }
 }

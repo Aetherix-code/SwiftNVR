@@ -38,6 +38,7 @@ struct HAPLegacyVideoTranscoderTests {
         #expect(configuration.height == 1080)
         #expect(configuration.framesPerSecond == 30)
         #expect(configuration.averageBitRate == 6_220_800)
+        #expect(configuration.minimumBitRate == 1_555_200)
         #expect(configuration.profile == .high)
         #expect(configuration.keyFrameIntervalDuration == 1.0)
         #expect(configuration.validationError == nil)
@@ -51,10 +52,12 @@ struct HAPLegacyVideoTranscoderTests {
             selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 802, profileID: 1)
         ))
         #expect(ipad720p.averageBitRate > 2_500_000 && ipad720p.averageBitRate < 3_000_000)
+        #expect(ipad720p.minimumBitRate == 1_000_000)
         let lowRes = try #require(HAPLegacyVideoTranscodeConfiguration(
             selected: selectedVideo(width: 320, height: 240, frameRate: 15, bitrateKbps: 299)
         ))
         #expect(lowRes.averageBitRate == 1_500_000)
+        #expect(lowRes.minimumBitRate == 1_000_000)
         // A controller requesting more than the quality target is still honoured.
         let highRequest = try #require(HAPLegacyVideoTranscodeConfiguration(
             selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 6000, profileID: 1)
@@ -169,5 +172,35 @@ struct HAPLegacyVideoTranscoderTests {
         transcoder.stop()
         let syncFrames = collector.values.filter(\.isSyncSample)
         #expect(syncFrames.count >= 2)
+    }
+
+    @Test func adaptiveBitrateDownshiftsUnderCongestionAndRecovers() {
+        var controller = HAPLegacyAdaptiveBitrate(maximumBitRate: 6_000_000, minimumBitRate: 1_500_000)
+        #expect(controller.currentBitRate == 6_000_000)
+        #expect(controller.recordHealthy(at: 0) == nil)
+        #expect(controller.recordCongestion(at: 1.0) == 4_500_000)
+        #expect(controller.recordCongestion(at: 1.2) == nil) // inside cooldown
+        #expect(controller.recordCongestion(at: 2.0) == 3_375_000)
+        let steppedDown = controller.recordCongestion(at: 3.0)
+        #expect(steppedDown == 2_531_250)
+        // Recovery waits for the stable window after the last congestion.
+        #expect(controller.recordHealthy(at: 5.0) == nil)
+        let recovered = controller.recordHealthy(at: 11.0)
+        #expect(recovered == 2_784_375)
+        #expect(controller.recordHealthy(at: 11.5) == nil) // upshift interval
+        let next = controller.recordHealthy(at: 13.5)
+        #expect(next == 3_062_813)
+    }
+
+    @Test func adaptiveBitrateNeverLeavesBounds() {
+        var controller = HAPLegacyAdaptiveBitrate(maximumBitRate: 600_000, minimumBitRate: 500_000)
+        for time in stride(from: 0.0, through: 5.0, by: 1.0) {
+            _ = controller.recordCongestion(at: time)
+        }
+        #expect(controller.currentBitRate == 500_000)
+        for time in stride(from: 20.0, through: 80.0, by: 3.0) {
+            _ = controller.recordHealthy(at: time)
+        }
+        #expect(controller.currentBitRate == 600_000)
     }
 }

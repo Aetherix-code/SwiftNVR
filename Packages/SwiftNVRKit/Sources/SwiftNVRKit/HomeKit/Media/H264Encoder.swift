@@ -267,6 +267,8 @@ public final class H264Encoder: @unchecked Sendable {
     private var activeParameterSets: H264ParameterSets?
     private var framesSubmitted = 0
     private var framesEmitted = 0
+    private var currentExpectedFrameRate: Double
+    private var currentAverageBitRate: Int
 
     // MARK: Init
 
@@ -278,6 +280,8 @@ public final class H264Encoder: @unchecked Sendable {
         self.configuration = configuration
         self.session = created.session
         self.isHardwareAccelerated = created.isHardwareAccelerated
+        self.currentExpectedFrameRate = configuration.framesPerSecond
+        self.currentAverageBitRate = configuration.averageBitRate
         _ = VTCompressionSessionPrepareToEncodeFrames(created.session)
     }
 
@@ -323,6 +327,67 @@ public final class H264Encoder: @unchecked Sendable {
         return invalidated
     }
 
+    /// Expected frame rate currently configured on the VideoToolbox session. Starts at
+    /// `configuration.framesPerSecond` and can follow the camera's actual cadence via
+    /// ``setExpectedFrameRate(_:)``.
+    public var expectedFrameRate: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentExpectedFrameRate
+    }
+
+    /// Average bitrate currently configured on the VideoToolbox session.
+    public var activeAverageBitRate: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentAverageBitRate
+    }
+
+    /// Adjusts the encoder's expected frame rate at runtime. Used when a camera's actual cadence
+    /// differs from the profile/controller-selected frame rate. Returns true when applied.
+    @discardableResult
+    public func setExpectedFrameRate(_ framesPerSecond: Double) -> Bool {
+        guard framesPerSecond.isFinite, framesPerSecond > 0, framesPerSecond <= 240 else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalidated, let session else { return false }
+        guard abs(framesPerSecond - currentExpectedFrameRate) >= 0.01 else { return true }
+        let status = VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_ExpectedFrameRate,
+            value: NSNumber(value: framesPerSecond)
+        )
+        guard status == noErr else { return false }
+        currentExpectedFrameRate = framesPerSecond
+        return true
+    }
+
+    /// Adjusts the average bitrate and matching data-rate ceiling at runtime (adaptive live view).
+    /// Returns true when the session accepted the new settings.
+    @discardableResult
+    public func setAverageBitRate(_ bitRate: Int) -> Bool {
+        guard bitRate > 0, bitRate <= 200_000_000 else { return false }
+        lock.lock()
+        defer { lock.unlock() }
+        guard !invalidated, let session else { return false }
+        guard bitRate != currentAverageBitRate else { return true }
+        let averageStatus = VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_AverageBitRate,
+            value: NSNumber(value: Int32(clamping: bitRate))
+        )
+        guard averageStatus == noErr else { return false }
+        let bytesPerSecond = max(1, bitRate * 2 / 8)
+        let rateLimits: [NSNumber] = [NSNumber(value: bytesPerSecond), NSNumber(value: 1.0)]
+        _ = VTSessionSetProperty(
+            session,
+            key: kVTCompressionPropertyKey_DataRateLimits,
+            value: rateLimits as CFArray
+        )
+        currentAverageBitRate = bitRate
+        return true
+    }
+
     /// Number of frames accepted by `encode` and number of frames emitted so far.
     public var frameCounts: (submitted: Int, emitted: Int) {
         lock.lock()
@@ -357,7 +422,10 @@ public final class H264Encoder: @unchecked Sendable {
         guard presentationTimestamp.isValid, presentationTimestamp.isNumeric else {
             throw H264EncoderError.invalidTimestamp
         }
-        let frameDuration = duration ?? configuration.frameDuration
+        let frameDuration = duration ?? CMTime(
+            seconds: 1.0 / max(currentExpectedFrameRate, 1),
+            preferredTimescale: 90_000
+        )
         guard frameDuration.isValid, frameDuration.isNumeric, CMTimeCompare(frameDuration, .zero) > 0 else {
             throw H264EncoderError.invalidDuration
         }

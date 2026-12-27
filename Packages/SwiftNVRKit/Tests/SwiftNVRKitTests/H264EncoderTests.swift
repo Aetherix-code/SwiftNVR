@@ -300,6 +300,33 @@ struct H264EncoderTests {
         }
     }
 
+    @Test func h264EncoderUpdatesRuntimeRateSettings() throws {
+        let encoder = try H264Encoder(configuration: H264EncoderConfiguration(
+            width: 320,
+            height: 180,
+            framesPerSecond: 30,
+            averageBitRate: 500_000
+        ))
+        defer { encoder.invalidate() }
+        #expect(encoder.expectedFrameRate == 30)
+        #expect(encoder.activeAverageBitRate == 500_000)
+        #expect(encoder.setExpectedFrameRate(25))
+        #expect(encoder.expectedFrameRate == 25)
+        #expect(!encoder.setExpectedFrameRate(0))
+        #expect(!encoder.setExpectedFrameRate(.nan))
+        #expect(encoder.setAverageBitRate(1_000_000))
+        #expect(encoder.activeAverageBitRate == 1_000_000)
+        #expect(!encoder.setAverageBitRate(0))
+
+        let buffer = hksvMakePixelBuffer(width: 320, height: 180, frameIndex: 0)
+        _ = try encoder.encode(buffer, presentationTimestamp: .zero)
+        let frames = try encoder.flush()
+        #expect(!frames.isEmpty)
+        encoder.invalidate()
+        #expect(!encoder.setAverageBitRate(900_000))
+        #expect(!encoder.setExpectedFrameRate(24))
+    }
+
     // MARK: Encoding
 
     @Test func h264EncoderProducesValidAVCCFrames() throws {

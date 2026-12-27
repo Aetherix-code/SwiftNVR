@@ -304,6 +304,9 @@ public actor HKSVRecordingPipeline {
     private var fragmentStartPTS: CMTime?
     private var fragmentHasVideo = false
     private var lastKeyFramePTS: CMTime?
+    private var cadenceEstimator = FrameCadenceEstimator()
+    private var appliedExpectedFrameRate: Double
+    private var framesSinceCadenceCheck = 0
     private var listeners: [UUID: AsyncStream<HKSVRecordingEvent>.Continuation] = [:]
     private let maxBufferedSegments: Int
     private let maxBufferedBytes: Int
@@ -341,6 +344,7 @@ public actor HKSVRecordingPipeline {
         self.scaler = scaler
         self.videoEncoder = videoEncoder
         self.audioEncoder = audioEncoder
+        self.appliedExpectedFrameRate = configuration.framesPerSecond
         self.maxBufferedSegments = max(2, Int((configuration.retainedDuration / max(configuration.fragmentDuration, 0.1)).rounded(.up)) + 1)
         self.maxBufferedBytes = 64 * 1024 * 1024
     }
@@ -521,6 +525,19 @@ public actor HKSVRecordingPipeline {
                 restartLocked(reason: "camera stream timing restarted")
             } else {
                 return
+            }
+        }
+
+        // Align VideoToolbox's expected rate with the camera's real cadence (for example a
+        // 25 fps camera feeding a 30 fps selected recording profile).
+        cadenceEstimator.add(timestamp: timestamp)
+        framesSinceCadenceCheck += 1
+        if framesSinceCadenceCheck >= 15 {
+            framesSinceCadenceCheck = 0
+            if let fps = cadenceEstimator.estimatedFramesPerSecond,
+               abs(fps - appliedExpectedFrameRate) >= 0.75,
+               videoEncoder.setExpectedFrameRate(fps) {
+                appliedExpectedFrameRate = fps
             }
         }
 
@@ -789,6 +806,9 @@ public actor HKSVRecordingPipeline {
         lastVideoPTS = nil
         pendingVideoFrame = nil
         lastVideoFrameInterval = nil
+        cadenceEstimator.reset()
+        appliedExpectedFrameRate = configuration.framesPerSecond
+        framesSinceCadenceCheck = 0
         lastAudioPTS = nil
         fragmentStartPTS = nil
         fragmentHasVideo = false

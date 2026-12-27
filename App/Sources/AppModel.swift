@@ -851,10 +851,15 @@ final class AppModel {
             router.handleVideo(cameraID: cameraID, frame: frame)
         }
         // Decoded frames feed the live-view transcoder (when a HomeKit live stream is active)
-        // and the HKSV recording pipeline (when recording is armed).
+        // and the HKSV recording pipeline (when recording is armed), sharing one scaled frame
+        // when both target the same output size.
         pipeline.setDecodedFrameTap { pixelBuffer, timestamp in
-            router.handleDecodedVideo(cameraID: cameraID, pixelBuffer: pixelBuffer, timestamp: timestamp)
-            recorder?.feed(pixelBuffer: pixelBuffer, timestamp: timestamp)
+            router.handleDecodedVideo(
+                cameraID: cameraID,
+                pixelBuffer: pixelBuffer,
+                timestamp: timestamp,
+                hksv: recorder
+            )
         }
         pipeline.setAudioTap { tap in
             router.handleAudio(cameraID: cameraID, tap: tap)
