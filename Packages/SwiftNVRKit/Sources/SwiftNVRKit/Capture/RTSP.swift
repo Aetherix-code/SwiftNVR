@@ -114,6 +114,12 @@ public struct RTSPURL: Sendable, Hashable {
 }
 
 /// AAC audio track details parsed from an SDP description.
+public enum RTSPAudioCodec: String, Sendable, Hashable {
+    case aac
+    case pcma
+    case pcmu
+}
+
 public struct RTSPAudioInfo: Sendable, Hashable {
     public var control: String?
     public var payloadType: Int
@@ -124,6 +130,8 @@ public struct RTSPAudioInfo: Sendable, Hashable {
     public var sizeLength: Int
     public var indexLength: Int
     public var indexDeltaLength: Int
+    /// Audio codec: AAC (MPEG4-GENERIC/AAC-hbr) or G.711 (PCMA/PCMU, used by TP-Link/Tapo).
+    public var codec: RTSPAudioCodec
 
     public init(
         control: String? = nil,
@@ -133,7 +141,8 @@ public struct RTSPAudioInfo: Sendable, Hashable {
         config: Data? = nil,
         sizeLength: Int = 13,
         indexLength: Int = 3,
-        indexDeltaLength: Int = 3
+        indexDeltaLength: Int = 3,
+        codec: RTSPAudioCodec = .aac
     ) {
         self.control = control
         self.payloadType = payloadType
@@ -143,6 +152,7 @@ public struct RTSPAudioInfo: Sendable, Hashable {
         self.sizeLength = sizeLength
         self.indexLength = indexLength
         self.indexDeltaLength = indexDeltaLength
+        self.codec = codec
     }
 }
 
@@ -193,6 +203,7 @@ enum SDPParser {
         var height: Int?
 
         var audioPayloadType: Int?
+        var audioCodec: RTSPAudioCodec = .aac
         var audioClockRate = 16000
         var audioChannels: Int?
         var audioControl: String?
@@ -262,11 +273,20 @@ enum SDPParser {
                     let parts = value.split(separator: " ")
                     guard parts.count >= 2, let pt = Int(parts[0]) else { continue }
                     let codec = parts[1].split(separator: "/")
-                    guard let name = codec.first?.uppercased(),
-                          name == "MPEG4-GENERIC" || name == "AAC-HBR" else { continue }
-                    audioPayloadType = pt
-                    if codec.count >= 2, let rate = Int(codec[1]) { audioClockRate = rate }
-                    if codec.count >= 3, let ch = Int(codec[2]) { audioChannels = ch }
+                    guard let name = codec.first?.uppercased() else { continue }
+                    if name == "MPEG4-GENERIC" || name == "AAC-HBR" {
+                        audioCodec = .aac
+                        audioPayloadType = pt
+                        if codec.count >= 2, let rate = Int(codec[1]) { audioClockRate = rate }
+                        if codec.count >= 3, let ch = Int(codec[2]) { audioChannels = ch }
+                    } else if name == "PCMA" || name == "PCMU" {
+                        audioCodec = name == "PCMA" ? .pcma : .pcmu
+                        audioPayloadType = pt
+                        audioClockRate = codec.count >= 2 ? Int(codec[1]) ?? 8000 : 8000
+                        audioChannels = 1
+                    } else {
+                        continue
+                    }
                 } else if line.hasPrefix("a=fmtp:") {
                     let value = String(line.dropFirst("a=fmtp:".count))
                     let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
@@ -303,7 +323,8 @@ enum SDPParser {
                 config: audioConfig,
                 sizeLength: audioSizeLength,
                 indexLength: audioIndexLength,
-                indexDeltaLength: audioIndexDeltaLength
+                indexDeltaLength: audioIndexDeltaLength,
+                codec: audioCodec
             )
         }
         return RTSPStreamInfo(

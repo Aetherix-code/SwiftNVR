@@ -42,9 +42,10 @@ cd Packages/SwiftNVRKit && swift test
   `CVPixelBuffer`; every decoded frame (camera rate, ~20-25 fps) is drawn on the Live wall,
   camera page and sidebar while preserving the stream's aspect ratio (letterboxed, with
   detection boxes aligned to the video rect).
-  When the camera has an AAC audio track (RTP MPEG4-GENERIC/AAC-hbr on interleaved channels
-  2-3), SwiftNVR decodes it with AVAudioConverter and plays it through AVAudioEngine with
-  mute/volume controls; a full-screen live view (Esc or the button to exit) is available from
+  When the camera has an AAC audio track (RTP MPEG4-GENERIC/AAC-hbr) or G.711 audio
+  (PCMA/PCMU, used by TP-Link/Tapo cameras), SwiftNVR decodes it to PCM (AAC via
+  AVAudioConverter, G.711 via native A-law/µ-law decoding upsampled to 16 kHz) and plays it
+  through AVAudioEngine with mute/volume controls; a full-screen live view (Esc or the button to exit) is available from
   the camera page with the same sound controls.
 - **Detection** — Apple Vision built-in models: **Person** (`DetectHumanRectanglesRequest`),
   **Animal** (`RecognizeAnimalsRequest`), **Text** (`RecognizeTextRequest`), **Motion** (adaptive
@@ -82,8 +83,8 @@ cd Packages/SwiftNVRKit && swift test
   motion ends. Cameras without ONVIF or without a detection stream automatically fall back to
   always-on detection. MP4 files rotate every **5 minutes** by default; the file
   length is configurable in **Settings → Recording** (1 / 5 / 10 / 15 / 30 / 60 min) and
-  applies live to running recorders. Video is stream-copied H.264; when the camera has an AAC
-  audio track the decoded live audio is muxed into the MP4 as an AAC track (aligned to the
+  applies live to running recorders. Video is stream-copied H.264; when the camera has AAC or G.711 (PCMA/PCMU) audio the decoded
+  live audio is muxed into the MP4 as an AAC track (aligned to the
   video timeline, including event pre/post-roll). Files are written to `recordings/<camera>/`. The camera page
   has a unified **Viewer timeline** card combining continuous recordings, event clips and
   detections: a 24-hour overview (recording band + colored event blocks) and a zoomed detail

@@ -611,7 +611,10 @@ public final class CameraPipeline: @unchecked Sendable {
     private func runLoop(client: RTSPClient, continuation: AsyncStream<PipelineUpdate>.Continuation) async throws {
         let info = try await client.start()
         if let audio = info.audio, includeAudio {
-            recorder?.configureAudio(sampleRate: Double(audio.clockRate), channels: audio.channels)
+            let audioRate = (audio.codec == .pcma || audio.codec == .pcmu)
+                ? G711Decoder.upsampledRate
+                : audio.clockRate
+            recorder?.configureAudio(sampleRate: Double(audioRate), channels: audio.channels)
         }
         var width = info.width ?? 0
         var height = info.height ?? 0
@@ -708,7 +711,9 @@ public final class CameraPipeline: @unchecked Sendable {
         }
 
         var depacketizer = H264Depacketizer()
-        var audioDepacketizer: AACDepacketizer? = includeAudio ? info.audio.map {
+        let audioCodec = info.audio?.codec ?? .aac
+        let isG711 = audioCodec == .pcma || audioCodec == .pcmu
+        var audioDepacketizer: AACDepacketizer? = includeAudio && !isG711 ? info.audio.map {
             AACDepacketizer(
                 payloadType: $0.payloadType,
                 sizeLength: $0.sizeLength,
@@ -716,8 +721,14 @@ public final class CameraPipeline: @unchecked Sendable {
                 indexDeltaLength: $0.indexDeltaLength
             )
         } : nil
-        let audioDecoder: AACDecoder? = includeAudio ? info.audio.flatMap {
+        let audioDecoder: AACDecoder? = includeAudio && !isG711 ? info.audio.flatMap {
             AACDecoder(sampleRate: $0.clockRate, channels: $0.channels, config: $0.config)
+        } : nil
+        var g711Depacketizer: G711Depacketizer? = includeAudio && isG711 ? info.audio.map {
+            G711Depacketizer(payloadType: $0.payloadType, codec: $0.codec)
+        } : nil
+        let g711Decoder: G711Decoder? = includeAudio && isG711 ? info.audio.map {
+            G711Decoder(codec: $0.codec, sampleRate: $0.clockRate, channels: $0.channels)
         } : nil
         var accessUnit: [Data] = []
 
@@ -743,6 +754,32 @@ public final class CameraPipeline: @unchecked Sendable {
             if Task.isCancelled { break }
 
             if media.channel == 2 {
+                // G.711 (PCMA/PCMU) audio, used by TP-Link/Tapo: one RTP packet is already a
+                // raw block of 8-bit samples. Decode to Float32 PCM for live playback/recording.
+                if isG711, let g711Decoder, let packet = g711Depacketizer?.push(media.payload) {
+                    if audioBaseTime == nil { audioBaseTime = lastVideoPresentationTime }
+                    if let last = lastAudioRTP {
+                        let delta = Int64(packet.timestamp &- last)
+                        if delta > 0, delta <= Int64(audioClockRate) * 10 {
+                            lastAudioDeltaTicks = delta
+                        }
+                        audioElapsedTicks += lastAudioDeltaTicks
+                    }
+                    lastAudioRTP = packet.timestamp
+                    let base = audioBaseTime ?? .zero
+                    if let chunk = g711Decoder.decode(packet.payload), !chunk.isEmpty {
+                        let audioTimestamp = CMTimeAdd(
+                            base,
+                            CMTime(value: audioElapsedTicks, timescale: CMTimeScale(max(1, audioClockRate)))
+                        )
+                        if let recorder {
+                            recorder.appendAudio(chunk, timestamp: audioTimestamp)
+                        }
+                        emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                    }
+                    continue
+                }
+
                 // AAC audio track. Decode each access unit to PCM, forward it to the app for live
                 // playback and to the recorder with a timestamp aligned to the video timeline.
                 if let result = audioDepacketizer?.push(media.payload), let audioDecoder {

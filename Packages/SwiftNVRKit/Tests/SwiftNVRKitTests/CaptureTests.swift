@@ -732,8 +732,8 @@ struct CaptureTests {
         #expect(AACDecoder(sampleRate: 16000, channels: 1, config: audio.config) != nil)
     }
 
-    @Test("SDP parser ignores non-AAC (PCMA) audio tracks")
-    func ignoresPCMAAudio() throws {
+    @Test("SDP parser recognizes G.711 PCMA audio tracks (TP-Link/Tapo)")
+    func parsesPCMAAudio() throws {
         let sdp = [
             "v=0",
             "m=video 0 RTP/AVP 96",
@@ -747,7 +747,36 @@ struct CaptureTests {
         let info = try #require(SDPParser.parse(sdp))
         #expect(info.payloadType == 96)
         #expect(info.control == "track1")
-        #expect(info.audio == nil)
+        let audio = try #require(info.audio)
+        #expect(audio.codec == .pcma)
+        #expect(audio.payloadType == 8)
+        #expect(audio.clockRate == 8000)
+        #expect(audio.channels == 1)
+        #expect(audio.control == "track2")
+    }
+
+    @Test("G.711 RTP depacketizer and decoder handle PCMA and PCMU")
+    func g711Audio() throws {
+        let payload = Data([0xD5, 0x55, 0xD5, 0xFF])
+        let packet = RTPTestPacketizer.packet(payload: payload, marker: true, timestamp: 16000, sequence: 1, payloadType: 8)
+        var depacketizer = G711Depacketizer(payloadType: 8, codec: .pcma)
+        let pushedOptional = depacketizer.push(packet)
+        let pushed = try #require(pushedOptional)
+        #expect(pushed.payload == payload)
+        #expect(pushed.timestamp == 16000)
+
+        let decoder = G711Decoder(codec: .pcma, sampleRate: 8000, channels: 1)
+        let chunk = try #require(decoder.decode(pushed.payload))
+        #expect(chunk.sampleRate == 16000)
+        #expect(chunk.frameCount == 8)
+        #expect(chunk.channels[0].count == 8 * MemoryLayout<Float>.size)
+        let floats = chunk.channels[0].withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        #expect(floats[0] > 0)
+        #expect(floats[2] < 0)
+        #expect(G711Decoder.linearSample(for: 0xFF, codec: .pcmu) == 0)
+
+        var wrongType = G711Depacketizer(payloadType: 0, codec: .pcma)
+        #expect(wrongType.push(packet) == nil)
     }
 
     @Test("AAC depacketizer splits RFC 3640 AAC-hbr access units")
