@@ -4,11 +4,6 @@ import SwiftNVRKit
 struct SidebarView: View {
     @Environment(AppModel.self) private var model
 
-    @State private var cpuPercent: Double = 0
-    @State private var memoryBytes: UInt64 = 0
-    @State private var diskBytes: Int64 = 0
-    @State private var helperNames: [String] = []
-
     private var liveActive: Bool {
         switch model.route {
         case .live, .camera: true
@@ -85,7 +80,7 @@ struct SidebarView: View {
 
             Spacer(minLength: 8)
 
-            statusCard
+            SidebarStatusCard()
                 .padding(.bottom, 8)
 
             SidebarNavButton(title: "Settings", systemImage: "slider.horizontal.3", isActive: model.route == .settings) {
@@ -103,37 +98,6 @@ struct SidebarView: View {
         .overlay(alignment: .trailing) {
             Rectangle().fill(Theme.line).frame(width: 1)
         }
-        .task {
-            await sampleResources()
-        }
-    }
-
-    private func sampleResources() async {
-        let first = ResourceSampler.snapshot()
-        var lastCPU = first.cpuSeconds
-        var lastDate = Date()
-        memoryBytes = first.memoryBytes
-        helperNames = first.helperNames
-        diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
-        var tick = 0
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { break }
-            let snapshot = ResourceSampler.snapshot()
-            let now = Date()
-            let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
-            cpuPercent = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
-            memoryBytes = snapshot.memoryBytes
-            helperNames = snapshot.helperNames
-            model.menuBarCPU = cpuText
-            model.menuBarMemory = memoryText
-            lastCPU = snapshot.cpuSeconds
-            lastDate = now
-            tick += 1
-            if tick % 6 == 0 {
-                diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
-            }
-        }
     }
 
     private var brand: some View {
@@ -150,8 +114,17 @@ struct SidebarView: View {
         }
         .padding(.horizontal, 4)
     }
+}
 
-    private var statusCard: some View {
+struct SidebarStatusCard: View {
+    @Environment(AppModel.self) private var model
+
+    @State private var cpuPercent: Double = 0
+    @State private var memoryBytes: UInt64 = 0
+    @State private var diskBytes: Int64 = 0
+    @State private var helperNames: [String] = []
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Cameras").font(.system(size: 11.5)).foregroundStyle(Theme.text3)
@@ -211,7 +184,11 @@ struct SidebarView: View {
         .padding(10)
         .background(Theme.fill(0.035), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
+        .task {
+            await sampleResources()
+        }
     }
+
 
     private var includedHelpersText: String {
         helperNames.isEmpty ? "" : " Includes helpers: \(helperNames.joined(separator: ", "))."
@@ -246,6 +223,34 @@ struct SidebarView: View {
     private var diskText: String {
         guard diskBytes > 0 else { return "—" }
         return ByteCountFormatter.string(fromByteCount: diskBytes, countStyle: .file)
+    }
+
+    private func sampleResources() async {
+        let first = ResourceSampler.snapshot()
+        var lastCPU = first.cpuSeconds
+        var lastDate = Date()
+        memoryBytes = first.memoryBytes
+        helperNames = first.helperNames
+        diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
+        var tick = 0
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { break }
+            let snapshot = ResourceSampler.snapshot()
+            let now = Date()
+            let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
+            cpuPercent = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
+            memoryBytes = snapshot.memoryBytes
+            helperNames = snapshot.helperNames
+            model.menuBarCPU = cpuText
+            model.menuBarMemory = memoryText
+            lastCPU = snapshot.cpuSeconds
+            lastDate = now
+            tick += 1
+            if tick % 6 == 0 {
+                diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
+            }
+        }
     }
 }
 

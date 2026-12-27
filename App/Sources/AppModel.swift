@@ -313,6 +313,8 @@ final class AppModel {
     @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
     @ObservationIgnored private var lastSidebarFrameUpdate: [String: Date] = [:]
     @ObservationIgnored private var liveGridColumns = 3
+    @ObservationIgnored private var cachedTodayStart = Date.distantPast
+    @ObservationIgnored private var cachedTodayEnd = Date.distantPast
     @ObservationIgnored private var onvifMonitors: [String: ONVIFMonitorHandle] = [:]
     @ObservationIgnored private var onvifMotionActive: [String: Bool] = [:]
     @ObservationIgnored private var onvifStopTasks: [String: Task<Void, Never>] = [:]
@@ -1000,7 +1002,11 @@ final class AppModel {
     }
 
     var unreviewedCount: Int {
-        inboxEvents.filter { !$0.reviewed }.count
+        var count = 0
+        for event in events where event.inInbox && !event.reviewed {
+            count += 1
+        }
+        return count
     }
 
     var selectedEvent: DetectionEvent? {
@@ -1051,8 +1057,24 @@ final class AppModel {
     }
 
     var eventsTodayCount: Int {
-        let calendar = Calendar.current
-        return events.filter { calendar.isDateInToday($0.startedAt) }.count
+        let now = Date()
+        let start: Date
+        let end: Date
+        if now >= cachedTodayStart, now < cachedTodayEnd {
+            start = cachedTodayStart
+            end = cachedTodayEnd
+        } else {
+            let calendar = Calendar.autoupdatingCurrent
+            start = calendar.startOfDay(for: now)
+            end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+            cachedTodayStart = start
+            cachedTodayEnd = end
+        }
+        var count = 0
+        for event in events where event.startedAt >= start && event.startedAt < end {
+            count += 1
+        }
+        return count
     }
 
     var liveCameraCount: Int {
