@@ -1,0 +1,154 @@
+import CoreMedia
+import CoreVideo
+import Foundation
+import Testing
+import VideoToolbox
+@testable import SwiftNVRKit
+
+@Suite(.serialized)
+struct HAPLegacyVideoTranscoderTests {
+    private func selectedVideo(
+        width: UInt16,
+        height: UInt16,
+        frameRate: UInt8 = 30,
+        bitrateKbps: UInt16 = 800,
+        profileID: UInt8 = HAPLegacySelectedVideoParameters.profileMain,
+        level: UInt8 = HAPLegacySelectedVideoParameters.level4_0
+    ) -> HAPLegacySelectedVideoParameters {
+        HAPLegacySelectedVideoParameters(
+            profileID: profileID,
+            level: level,
+            width: width,
+            height: height,
+            frameRate: frameRate,
+            rtp: HAPLegacyRTPParameters(
+                payloadType: 99,
+                ssrc: 0x1122_3344,
+                maximumBitrate: bitrateKbps,
+                minimumRTCPInterval: 1.0,
+                maximumMTU: 1378
+            )
+        )
+    }
+
+    @Test func transcodeConfigurationFollowsSelectedParameters() throws {
+        let selected = selectedVideo(width: 1920, height: 1080, bitrateKbps: 2000, profileID: 2)
+        let configuration = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selected))
+        #expect(configuration.width == 1920)
+        #expect(configuration.height == 1080)
+        #expect(configuration.framesPerSecond == 30)
+        #expect(configuration.averageBitRate == 2_000_000)
+        #expect(configuration.profile == .high)
+        #expect(configuration.keyFrameIntervalDuration == 1.0)
+        #expect(configuration.validationError == nil)
+
+        let main = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 800, profileID: 1)))
+        #expect(main.profile == .main)
+        let baseline = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selectedVideo(width: 640, height: 360, bitrateKbps: 300, profileID: 0)))
+        #expect(baseline.profile == .baseline)
+
+        // Odd dimensions and non-H.264 codecs are rejected.
+        #expect(HAPLegacyVideoTranscodeConfiguration(selected: selectedVideo(width: 641, height: 360)) == nil)
+        let hevc = HAPLegacySelectedVideoParameters(
+            codecType: 1,
+            profileID: 2,
+            level: 2,
+            width: 1920,
+            height: 1080,
+            frameRate: 30,
+            rtp: HAPLegacyRTPParameters(payloadType: 99, ssrc: 1, maximumBitrate: 2000, minimumRTCPInterval: 1)
+        )
+        #expect(HAPLegacyVideoTranscodeConfiguration(selected: hevc) == nil)
+    }
+
+    @Test func transcoderScalesAndEncodesFramesToSelectedSize() async throws {
+        let selected = selectedVideo(width: 320, height: 180, bitrateKbps: 400)
+        let configuration = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selected, keyFrameIntervalDuration: 0.5))
+        let transcoder = try HAPLegacyVideoTranscoder(configuration: configuration)
+
+        let collector = HKSVRecordingCollector<EncodedH264Frame>()
+        for index in 0..<12 {
+            let buffer = hksvMakePixelBuffer(width: 640, height: 360, frameIndex: index)
+            let timestamp = CMTime(value: CMTimeValue(index * 3_000), timescale: 90_000)
+            transcoder.enqueue(pixelBuffer: buffer, timestamp: timestamp) { frame in
+                collector.append(frame)
+            }
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while collector.count < 10, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        transcoder.stop()
+
+        let frames = collector.values
+        #expect(frames.count >= 8)
+        let first = try #require(frames.first)
+        #expect(first.isSyncSample)
+        #expect(first.containsParameterSets)
+        let parameterSets = try #require(first.parameterSets)
+        #expect(parameterSets.isValid)
+
+        // The encoded resolution is the controller's selected size, not the 1280x720 source.
+        let sps = try #require(parameterSets.sps.first)
+        let pps = try #require(parameterSets.pps.first)
+        var format: CMVideoFormatDescription?
+        let status = sps.withUnsafeBytes { spsRaw -> OSStatus in
+            pps.withUnsafeBytes { ppsRaw -> OSStatus in
+                let spsPtr = spsRaw.bindMemory(to: UInt8.self).baseAddress!
+                let ppsPtr = ppsRaw.bindMemory(to: UInt8.self).baseAddress!
+                var pointers: [UnsafePointer<UInt8>] = [spsPtr, ppsPtr]
+                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    allocator: kCFAllocatorDefault,
+                    parameterSetCount: 2,
+                    parameterSetPointers: &pointers,
+                    parameterSetSizes: [sps.count, pps.count],
+                    nalUnitHeaderLength: 4,
+                    formatDescriptionOut: &format
+                )
+            }
+        }
+        #expect(status == noErr)
+        let dimensions = CMVideoFormatDescriptionGetDimensions(try #require(format))
+        #expect(dimensions.width == 320)
+        #expect(dimensions.height == 180)
+
+        // Timestamps are preserved and monotonic.
+        let timestamps = frames.map(\.presentationTimestamp)
+        #expect(timestamps == timestamps.sorted { CMTimeCompare($0, $1) < 0 })
+        #expect(CMTimeGetSeconds(first.presentationTimestamp) == 0)
+    }
+
+    @Test func transcoderRestartsOnTimestampRegression() async throws {
+        let selected = selectedVideo(width: 320, height: 180, bitrateKbps: 400)
+        let configuration = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selected, keyFrameIntervalDuration: 1.0))
+        let transcoder = try HAPLegacyVideoTranscoder(configuration: configuration)
+        let collector = HKSVRecordingCollector<EncodedH264Frame>()
+        for index in 0..<4 {
+            let buffer = hksvMakePixelBuffer(width: 320, height: 180, frameIndex: index)
+            transcoder.enqueue(
+                pixelBuffer: buffer,
+                timestamp: CMTime(value: CMTimeValue(index * 3_000), timescale: 90_000)
+            ) { frame in collector.append(frame) }
+        }
+        let deadline1 = ContinuousClock.now + .seconds(2)
+        while collector.count < 2, ContinuousClock.now < deadline1 {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        // Simulate a camera reconnect: presentation timestamps restart at zero.
+        let firstBatchCount = collector.count
+        for index in 0..<4 {
+            let buffer = hksvMakePixelBuffer(width: 320, height: 180, frameIndex: index)
+            transcoder.enqueue(
+                pixelBuffer: buffer,
+                timestamp: CMTime(value: CMTimeValue(index * 3_000), timescale: 90_000)
+            ) { frame in collector.append(frame) }
+        }
+        let deadline2 = ContinuousClock.now + .seconds(2)
+        while collector.count < firstBatchCount + 2, ContinuousClock.now < deadline2 {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        transcoder.stop()
+        let syncFrames = collector.values.filter(\.isSyncSample)
+        #expect(syncFrames.count >= 2)
+    }
+}

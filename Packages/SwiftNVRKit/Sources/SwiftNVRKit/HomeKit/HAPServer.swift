@@ -303,6 +303,50 @@ public enum HAPNetwork {
         var seen = Set<String>()
         return addresses.compactMap { seen.insert($0.address).inserted ? $0.address : nil }
     }
+
+    /// Non-loopback, non-link-local IPv6 addresses of interfaces that are up, ordered with `en*`
+    /// interfaces first.
+    public static func localIPv6Addresses() -> [String] {
+        var addresses: [(name: String, address: String)] = []
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0, let first else { return [] }
+        defer { freeifaddrs(first) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let pointer = cursor {
+            defer { cursor = pointer.pointee.ifa_next }
+            let flags = Int32(pointer.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0, (flags & IFF_LOOPBACK) == 0 else { continue }
+            guard let address = pointer.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET6) else { continue }
+            let name = String(cString: pointer.pointee.ifa_name)
+            if name.hasPrefix("utun") || name.hasPrefix("awdl") || name.hasPrefix("llw") || name.hasPrefix("bridge") {
+                continue
+            }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let result = getnameinfo(
+                address,
+                socklen_t(address.pointee.sa_len),
+                &host,
+                socklen_t(host.count),
+                nil,
+                0,
+                NI_NUMERICHOST
+            )
+            guard result == 0 else { continue }
+            let length = host.firstIndex(of: 0) ?? host.count
+            let text = String(decoding: host[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            // Skip link-local (fe80::) and unique-local is allowed; link-local needs a scope id.
+            if text.lowercased().hasPrefix("fe80") { continue }
+            addresses.append((name, text))
+        }
+        addresses.sort { lhs, rhs in
+            let lhsEn = lhs.name.hasPrefix("en")
+            let rhsEn = rhs.name.hasPrefix("en")
+            if lhsEn != rhsEn { return lhsEn }
+            return lhs.name < rhs.name
+        }
+        var seen = Set<String>()
+        return addresses.compactMap { seen.insert($0.address).inserted ? $0.address : nil }
+    }
 }
 
 // MARK: - Server

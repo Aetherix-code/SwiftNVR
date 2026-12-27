@@ -196,7 +196,18 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(refusal.encodedTLV)
             return .success()
         }
-        let response = HAPLegacySetupEndpointsResponse.respond(to: setup)
+        // HAP spec 9.92: Accessory Address carries the accessory's own address (same IP version
+        // as the controller address), not the controller's address echoed back.
+        let accessoryAddress = HAPLegacyEndpointAddress(
+            ipVersion: setup.controllerAddress.ipVersion,
+            address: localAddress(for: setup.controllerAddress),
+            videoRTPPort: setup.controllerAddress.videoRTPPort,
+            audioRTPPort: setup.controllerAddress.audioRTPPort
+        )
+        let response = HAPLegacySetupEndpointsResponse.respond(
+            to: setup,
+            accessoryAddress: accessoryAddress
+        )
         pendingSetups[cameraID] = PendingSetup(request: setup, response: response, aid: request.aid)
         overrides[Self.key(aid: request.aid, iid: request.iid)] = .tlv8(response.encodedTLV)
         return .success()
@@ -259,7 +270,17 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         }
 
         stopStream(cameraID: cameraID, matching: nil)
-        let parameterSets = mediaRouter.cachedParameterSets(for: cameraID)
+        // The camera's native H.264 stream rarely matches the live resolution/profile the
+        // controller selected in SelectedRTPStreamConfiguration (for example a 1440p/4K camera
+        // shown at 1080p or 720p in Apple Home). Transcode decoded frames to the selected
+        // configuration; fall back to pass-through only if no encoder/scaler can be created.
+        let videoTranscoder: HAPLegacyVideoTranscoder?
+        if let transcodeConfiguration = HAPLegacyVideoTranscodeConfiguration(selected: video) {
+            videoTranscoder = try? HAPLegacyVideoTranscoder(configuration: transcodeConfiguration)
+        } else {
+            videoTranscoder = nil
+        }
+        let parameterSets = videoTranscoder == nil ? mediaRouter.cachedParameterSets(for: cameraID) : nil
         let configuration = HAPLegacyStreamerConfiguration.make(
             selected: selected,
             setupResponse: pending.response,
@@ -272,7 +293,11 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             transport: transport
         )
         let audioEncoder = Self.makeAudioEncoder(selected.audio)
-        let sink = HomeKitCameraStreamSink(streamer: streamer, audioEncoder: audioEncoder)
+        let sink = HomeKitCameraStreamSink(
+            streamer: streamer,
+            audioEncoder: audioEncoder,
+            videoTranscoder: videoTranscoder
+        )
         mediaRouter.setSink(sink, for: cameraID)
         activeStreams[cameraID] = ActiveStream(sessionID: sessionID, sink: sink, aid: pending.aid)
         setStreamingStatus(cameraID: cameraID, state: .inUse)
@@ -309,6 +334,28 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         database.accessory(aid: aid)?.services.first { service in
             service.iid == iid || service.characteristics.contains(where: { $0.iid == iid })
         }?.type
+    }
+
+    /// Chooses the Mac's address matching the controller's address family (preferring an address
+    /// on the same IPv4 /24 subnet, otherwise the first active non-loopback address).
+    private func localAddress(for controller: HAPLegacyEndpointAddress) -> String {
+        switch controller.ipVersion {
+        case .ipv4:
+            let candidates = HAPNetwork.localIPv4Addresses()
+            if let peerPrefix = Self.ipv4Prefix24(controller.address),
+               let match = candidates.first(where: { Self.ipv4Prefix24($0) == peerPrefix }) {
+                return match
+            }
+            return candidates.first ?? controller.address
+        case .ipv6:
+            return HAPNetwork.localIPv6Addresses().first ?? controller.address
+        }
+    }
+
+    private static func ipv4Prefix24(_ address: String) -> String? {
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        return parts.prefix(3).joined(separator: ".")
     }
 
     private static func makeAudioEncoder(_ audio: HAPLegacySelectedAudioParameters?) -> HAPAudioEncoder? {

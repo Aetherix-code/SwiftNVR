@@ -6,8 +6,8 @@ import SwiftNVRKit
 /// active HomeKit legacy RTP stream session for each camera.
 ///
 /// The taps run synchronously on the RTSP reader task, so this router only takes a short lock,
-/// caches H.264 parameter sets and enqueues the sample into the active stream's bounded
-/// `AsyncStream`; packetization/SRTP happens on the streamer actor.
+/// caches H.264 parameter sets and enqueues into the active stream's bounded working queue;
+/// scaling/encoding (for transcoded live view) and packetization/SRTP happen off the reader task.
 final class HomeKitMediaRouter: @unchecked Sendable {
     private let lock = NSLock()
     private var sinks: [String: HomeKitCameraStreamSink] = [:]
@@ -60,6 +60,15 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         sink?.pushVideo(frame)
     }
 
+    /// Delivers a decoded camera frame to the active stream (used when the stream transcodes to
+    /// the resolution/profile selected by the controller).
+    func handleDecodedVideo(cameraID: String, pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
+        lock.lock()
+        let sink = sinks[cameraID]
+        lock.unlock()
+        sink?.pushDecodedVideo(pixelBuffer: pixelBuffer, timestamp: timestamp)
+    }
+
     func handleAudio(cameraID: String, tap: AudioTapChunk) {
         lock.lock()
         let sink = sinks[cameraID]
@@ -68,19 +77,27 @@ final class HomeKitMediaRouter: @unchecked Sendable {
     }
 }
 
-/// One active legacy RTP stream: an `AsyncStream` feeding `HAPLegacyStreamer.run`, plus the
-/// optional Opus encoder converting the pipeline's decoded PCM chunks into 20 ms Opus frames.
+/// One active legacy RTP stream: an `AsyncStream` feeding `HAPLegacyStreamer.run`, the optional
+/// Opus encoder converting the pipeline's decoded PCM chunks into 20 ms Opus frames, and the
+/// optional live H.264 transcoder that scales/re-encodes decoded frames to the controller's
+/// selected live resolution.
 final class HomeKitCameraStreamSink: @unchecked Sendable {
     private let streamer: HAPLegacyStreamer
     private let audioEncoder: HAPAudioEncoder?
+    private let videoTranscoder: HAPLegacyVideoTranscoder?
     private let continuation: AsyncStream<HAPLegacyMediaSample>.Continuation
     private let runTask: Task<Void, Never>
     private let lock = NSLock()
     private var stopped = false
 
-    init(streamer: HAPLegacyStreamer, audioEncoder: HAPAudioEncoder?) {
+    init(
+        streamer: HAPLegacyStreamer,
+        audioEncoder: HAPAudioEncoder?,
+        videoTranscoder: HAPLegacyVideoTranscoder? = nil
+    ) {
         self.streamer = streamer
         self.audioEncoder = audioEncoder
+        self.videoTranscoder = videoTranscoder
         let (stream, continuation) = AsyncStream.makeStream(
             of: HAPLegacyMediaSample.self,
             bufferingPolicy: .bufferingNewest(180)
@@ -96,12 +113,28 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         stop()
     }
 
+    /// Pass-through path: sends the camera's own H.264 access units unchanged (used only when no
+    /// transcoder could be created, for example if the controller selected an invalid size).
     func pushVideo(_ frame: EncodedVideoFrame) {
+        guard videoTranscoder == nil else { return }
         continuation.yield(.video(HAPLegacyVideoAccessUnit(
             nalUnits: frame.nalUnits,
             timestamp: frame.timestamp,
             isKeyframe: frame.isKeyframe
         )))
+    }
+
+    /// Transcode path: scales/re-encodes the decoded frame to the controller's selected live
+    /// video configuration and sends the resulting access units.
+    func pushDecodedVideo(pixelBuffer: CVPixelBuffer, timestamp: CMTime) {
+        guard let videoTranscoder else { return }
+        videoTranscoder.enqueue(pixelBuffer: pixelBuffer, timestamp: timestamp) { [weak self] frame in
+            self?.continuation.yield(.video(HAPLegacyVideoAccessUnit(
+                nalUnits: frame.nalUnits,
+                timestamp: frame.presentationTimestamp,
+                isKeyframe: frame.isSyncSample
+            )))
+        }
     }
 
     func pushAudio(_ tap: AudioTapChunk) {
@@ -119,6 +152,7 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         }
         stopped = true
         lock.unlock()
+        videoTranscoder?.stop()
         continuation.finish()
         runTask.cancel()
         Task { await streamer.stop() }

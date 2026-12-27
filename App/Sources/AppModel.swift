@@ -842,19 +842,15 @@ final class AppModel {
         pipeline.setVideoTap { frame in
             router.handleVideo(cameraID: cameraID, frame: frame)
         }
-        if let recorder {
-            pipeline.setDecodedFrameTap { pixelBuffer, timestamp in
-                recorder.feed(pixelBuffer: pixelBuffer, timestamp: timestamp)
-            }
-            pipeline.setAudioTap { tap in
-                router.handleAudio(cameraID: cameraID, tap: tap)
-                recorder.feed(audio: tap.chunk, timestamp: tap.timestamp)
-            }
-        } else {
-            pipeline.setDecodedFrameTap(nil)
-            pipeline.setAudioTap { tap in
-                router.handleAudio(cameraID: cameraID, tap: tap)
-            }
+        // Decoded frames feed the live-view transcoder (when a HomeKit live stream is active)
+        // and the HKSV recording pipeline (when recording is armed).
+        pipeline.setDecodedFrameTap { pixelBuffer, timestamp in
+            router.handleDecodedVideo(cameraID: cameraID, pixelBuffer: pixelBuffer, timestamp: timestamp)
+            recorder?.feed(pixelBuffer: pixelBuffer, timestamp: timestamp)
+        }
+        pipeline.setAudioTap { tap in
+            router.handleAudio(cameraID: cameraID, tap: tap)
+            recorder?.feed(audio: tap.chunk, timestamp: tap.timestamp)
         }
     }
 

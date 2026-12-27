@@ -1,0 +1,298 @@
+import CoreMedia
+import CoreVideo
+import Foundation
+
+/// Video encoding settings for a legacy HomeKit RTP live stream, derived from the controller's
+/// `SelectedRTPStreamConfiguration`.
+public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
+    public var width: Int
+    public var height: Int
+    public var framesPerSecond: Double
+    public var averageBitRate: Int
+    public var profile: H264Profile
+    public var keyFrameIntervalDuration: TimeInterval
+
+    public init?(
+        selected: HAPLegacySelectedVideoParameters,
+        keyFrameIntervalDuration: TimeInterval = 1.0
+    ) {
+        let width = Int(selected.width)
+        let height = Int(selected.height)
+        guard selected.codecType == HAPLegacySelectedVideoParameters.codecH264,
+              width >= 16, height >= 16, width <= 4096, height <= 4096,
+              width % 2 == 0, height % 2 == 0 else { return nil }
+        let requestedFPS = Double(selected.frameRate)
+        let fps = requestedFPS >= 1 && requestedFPS <= 60 ? requestedFPS : 30
+        let requestedKbps = Int(selected.rtp.maximumBitrate)
+        let bitrateKbps = requestedKbps > 0 ? min(max(requestedKbps, 300), 12_000) : 2_000
+        let profile: H264Profile
+        switch selected.profileID {
+        case HAPLegacySelectedVideoParameters.profileBaseline: profile = .baseline
+        case HAPLegacySelectedVideoParameters.profileMain: profile = .main
+        default: profile = .high
+        }
+        self.width = width
+        self.height = height
+        self.framesPerSecond = fps
+        self.averageBitRate = bitrateKbps * 1_000
+        self.profile = profile
+        self.keyFrameIntervalDuration = keyFrameIntervalDuration
+    }
+
+    public init(
+        width: Int,
+        height: Int,
+        framesPerSecond: Double,
+        averageBitRate: Int,
+        profile: H264Profile = .high,
+        keyFrameIntervalDuration: TimeInterval = 1.0
+    ) {
+        self.width = width
+        self.height = height
+        self.framesPerSecond = framesPerSecond
+        self.averageBitRate = averageBitRate
+        self.profile = profile
+        self.keyFrameIntervalDuration = keyFrameIntervalDuration
+    }
+
+    public var encoderConfiguration: H264EncoderConfiguration {
+        H264EncoderConfiguration(
+            width: width,
+            height: height,
+            framesPerSecond: framesPerSecond,
+            averageBitRate: averageBitRate,
+            keyFrameInterval: nil,
+            keyFrameIntervalDuration: keyFrameIntervalDuration,
+            profile: profile,
+            preferHardwareAcceleration: true,
+            requireHardwareAcceleration: false,
+            prependParameterSetsToKeyFrames: true,
+            prioritizeEncodingSpeedOverQuality: true
+        )
+    }
+
+    public var validationError: String? {
+        encoderConfiguration.validationError
+    }
+}
+
+public enum HAPLegacyVideoTranscoderError: Error, LocalizedError, Sendable, Equatable {
+    case invalidConfiguration(String)
+    case encoderUnavailable(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidConfiguration(let message):
+            "Invalid live video transcode configuration: \(message)."
+        case .encoderUnavailable(let message):
+            "Live H.264 encoder unavailable: \(message)."
+        }
+    }
+}
+
+/// Real-time H.264 transcoder for legacy HomeKit live view.
+///
+/// Decoded camera frames (from `CameraPipeline`'s decoded-frame tap) are scaled to the
+/// resolution the controller selected in `SelectedRTPStreamConfiguration` and encoded with
+/// VideoToolbox at the selected profile, frame rate and bitrate. The controller then receives
+/// exactly the negotiated resolution instead of the camera's native stream, which is required
+/// for cameras whose native stream is larger than the Home app's selected live size.
+///
+/// `enqueue` is non-blocking and safe to call from the RTSP reader task. Frames are processed in
+/// order on a dedicated serial queue; a small bounded queue drops the oldest frames when the
+/// encoder cannot keep up. All methods are thread-safe.
+public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
+    public let configuration: HAPLegacyVideoTranscodeConfiguration
+
+    private let queue = DispatchQueue(label: "com.swiftnvr.hap-live-transcode", qos: .userInitiated)
+    private let lock = NSLock()
+    private let encoderConfiguration: H264EncoderConfiguration
+    private let scaler: HKSVFrameScaler?
+    private var encoder: H264Encoder
+    private var pending: [(pixelBuffer: CVPixelBuffer, timestamp: CMTime)] = []
+    private var scheduled = false
+    private var stopped = false
+    private var lastVideoPTS: CMTime?
+    private var lastKeyFramePTS: CMTime?
+    private let maximumPendingFrames = 4
+
+    public init(configuration: HAPLegacyVideoTranscodeConfiguration) throws {
+        if let error = configuration.validationError {
+            throw HAPLegacyVideoTranscoderError.invalidConfiguration(error)
+        }
+        let scaler: HKSVFrameScaler?
+        if configuration.width == 0 || configuration.height == 0 {
+            scaler = nil
+        } else {
+            do {
+                scaler = try HKSVFrameScaler(configuration: HKSVFrameScalerConfiguration(
+                    width: configuration.width,
+                    height: configuration.height,
+                    mode: .letterbox
+                ))
+            } catch {
+                throw HAPLegacyVideoTranscoderError.invalidConfiguration(error.localizedDescription)
+            }
+        }
+        let encoder: H264Encoder
+        do {
+            encoder = try H264Encoder(configuration: configuration.encoderConfiguration)
+        } catch {
+            throw HAPLegacyVideoTranscoderError.encoderUnavailable(error.localizedDescription)
+        }
+        self.configuration = configuration
+        self.encoderConfiguration = configuration.encoderConfiguration
+        self.scaler = scaler
+        self.encoder = encoder
+    }
+
+    /// Enqueues one decoded camera frame. `output` is called on the transcoder's serial queue
+    /// with each encoded frame in presentation order.
+    public func enqueue(
+        pixelBuffer: CVPixelBuffer,
+        timestamp: CMTime,
+        output: @escaping @Sendable (EncodedH264Frame) -> Void
+    ) {
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
+        if pending.count >= maximumPendingFrames {
+            pending.removeFirst()
+        }
+        pending.append((pixelBuffer, timestamp))
+        let shouldSchedule = !scheduled
+        if shouldSchedule { scheduled = true }
+        lock.unlock()
+        guard shouldSchedule else { return }
+        queue.async { [weak self] in
+            self?.drain(output: output)
+        }
+    }
+
+    /// Flushes any delayed encoder output and releases the encoder.
+    public func finish(output: @escaping @Sendable (EncodedH264Frame) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let wasStopped = self.stopped
+            self.stopped = true
+            self.pending.removeAll()
+            let encoder = self.encoder
+            self.lock.unlock()
+            guard !wasStopped else { return }
+            if let frames = try? encoder.flush() {
+                for frame in frames { output(frame) }
+            }
+            encoder.invalidate()
+        }
+    }
+
+    /// Stops accepting frames and invalidates the encoder.
+    public func stop() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let wasStopped = self.stopped
+            self.stopped = true
+            self.pending.removeAll()
+            let encoder = self.encoder
+            self.lock.unlock()
+            if !wasStopped { encoder.invalidate() }
+        }
+    }
+
+    // MARK: - Serial queue work
+
+    private func drain(output: @escaping @Sendable (EncodedH264Frame) -> Void) {
+        while true {
+            lock.lock()
+            if stopped || pending.isEmpty {
+                scheduled = false
+                lock.unlock()
+                return
+            }
+            let item = pending.removeFirst()
+            lock.unlock()
+            process(pixelBuffer: item.pixelBuffer, timestamp: item.timestamp, output: output)
+        }
+    }
+
+    private func process(
+        pixelBuffer: CVPixelBuffer,
+        timestamp: CMTime,
+        output: @escaping @Sendable (EncodedH264Frame) -> Void
+    ) {
+        guard timestamp.isValid, timestamp.isNumeric else { return }
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
+        if let last = lastVideoPTS, CMTimeCompare(timestamp, last) <= 0 {
+            if CMTimeCompare(timestamp, last) < 0 {
+                // Camera stream restarted: start a fresh encoder so the controller gets a new
+                // sequence of SPS/PPS + IDR.
+                if let fresh = try? H264Encoder(configuration: encoderConfiguration) {
+                    encoder.invalidate()
+                    encoder = fresh
+                    lastVideoPTS = nil
+                    lastKeyFramePTS = nil
+                } else {
+                    lock.unlock()
+                    return
+                }
+            } else {
+                lock.unlock()
+                return
+            }
+        }
+        let currentEncoder = encoder
+        lock.unlock()
+
+        let prepared: CVPixelBuffer
+        if CVPixelBufferGetWidth(pixelBuffer) == configuration.width,
+           CVPixelBufferGetHeight(pixelBuffer) == configuration.height {
+            prepared = pixelBuffer
+        } else if let scaler {
+            do {
+                prepared = try scaler.scale(pixelBuffer)
+            } catch {
+                return
+            }
+        } else {
+            return
+        }
+
+        var forceKeyFrame = false
+        lock.lock()
+        if lastKeyFramePTS == nil {
+            forceKeyFrame = true
+        } else if let lastKey = lastKeyFramePTS {
+            let elapsed = CMTimeGetSeconds(CMTimeSubtract(timestamp, lastKey))
+            if elapsed.isFinite, elapsed >= configuration.keyFrameIntervalDuration - 0.05 {
+                forceKeyFrame = true
+            }
+        }
+        lock.unlock()
+
+        guard let frames = try? currentEncoder.encode(
+            prepared,
+            presentationTimestamp: timestamp,
+            forceKeyFrame: forceKeyFrame
+        ) else { return }
+
+        lock.lock()
+        for frame in frames where frame.isSyncSample {
+            lastKeyFramePTS = frame.presentationTimestamp
+        }
+        if let last = frames.last {
+            lastVideoPTS = last.presentationTimestamp
+        }
+        lock.unlock()
+        for frame in frames {
+            output(frame)
+        }
+    }
+}
