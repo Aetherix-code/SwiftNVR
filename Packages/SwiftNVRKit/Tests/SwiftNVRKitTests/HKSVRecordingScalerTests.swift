@@ -219,6 +219,20 @@ extension HKSVRecordingTests {
         #expect(lumaPixel(videoScaled, x: 600, y: 180) == 16)
     }
 
+    @Test func scalerScalesSameAspect420ThroughVideoToolbox() throws {
+        let scaler = try HKSVFrameScaler(configuration: HKSVFrameScalerConfiguration(width: 640, height: 360))
+        let source = makeSolid420Buffer(width: 1280, height: 720, videoRange: true, luma: 180, cb: 100, cr: 150)
+        let scaled = try scaler.scale(source)
+        #expect(CVPixelBufferGetPixelFormatType(scaled) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        #expect(CVPixelBufferGetWidth(scaled) == 640)
+        #expect(CVPixelBufferGetHeight(scaled) == 360)
+        #expect(abs(Int(lumaPixel(scaled, x: 320, y: 180)) - 180) <= 1)
+        #expect(abs(Int(lumaPixel(scaled, x: 0, y: 0)) - 180) <= 1)
+        let chroma = chromaPixel(scaled, x: 160, y: 90)
+        #expect(abs(Int(chroma.cb) - 100) <= 1)
+        #expect(abs(Int(chroma.cr) - 150) <= 1)
+    }
+
     @Test func scalerRejectsUnsupportedPixelFormat() throws {
         let scaler = try HKSVFrameScaler(configuration: HKSVFrameScalerConfiguration(width: 640, height: 360))
         var pixelBuffer: CVPixelBuffer?

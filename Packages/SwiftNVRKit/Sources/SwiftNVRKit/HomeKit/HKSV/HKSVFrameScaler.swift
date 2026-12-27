@@ -1,6 +1,7 @@
 import Accelerate
 import CoreVideo
 import Foundation
+import VideoToolbox
 
 // MARK: - Configuration and errors
 
@@ -79,6 +80,8 @@ public final class HKSVFrameScaler: @unchecked Sendable {
 
     private let lock = NSLock()
     private var pools: [OSType: CVPixelBufferPool] = [:]
+    private let transferLock = NSLock()
+    private var transferSessions: [OSType: VTPixelTransferSession] = [:]
 
     public init(configuration: HKSVFrameScalerConfiguration = HKSVFrameScalerConfiguration()) throws {
         if let error = configuration.validationError {
@@ -104,6 +107,17 @@ public final class HKSVFrameScaler: @unchecked Sendable {
 
         let geometry = fitGeometry(sourceWidth: sourceWidth, sourceHeight: sourceHeight)
         let destination = try makeDestinationBuffer(format: format)
+
+        // Same-aspect 4:2:0 scaling (the common 4K/1440p -> 1080p case) is offloaded to
+        // VideoToolbox's pixel transfer session (GPU/hardware), avoiding vImage's CPU shear
+        // scaling for continuously running HKSV prebuffers. Letterboxed/stretched or BGRA
+        // cases keep the vImage path below.
+        if format != kCVPixelFormatType_32BGRA,
+           geometry.width == configuration.width,
+           geometry.height == configuration.height,
+           transferWithVideoToolbox(format: format, source: pixelBuffer, destination: destination) {
+            return destination
+        }
 
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         CVPixelBufferLockBaseAddress(destination, [])
@@ -132,6 +146,30 @@ public final class HKSVFrameScaler: @unchecked Sendable {
             )
         }
         return destination
+    }
+
+    /// Scales source into destination with VTPixelTransferSession. Returns false when the
+    /// session cannot be created or the transfer fails so the caller can fall back to vImage.
+    private func transferWithVideoToolbox(
+        format: OSType,
+        source: CVPixelBuffer,
+        destination: CVPixelBuffer
+    ) -> Bool {
+        transferLock.lock()
+        defer { transferLock.unlock() }
+        let session: VTPixelTransferSession
+        if let existing = transferSessions[format] {
+            session = existing
+        } else {
+            var created: VTPixelTransferSession?
+            guard VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &created) == noErr,
+                  let created else {
+                return false
+            }
+            transferSessions[format] = created
+            session = created
+        }
+        return VTPixelTransferSessionTransferImage(session, from: source, to: destination) == noErr
     }
 
     // MARK: Geometry
