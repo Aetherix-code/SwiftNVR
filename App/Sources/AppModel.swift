@@ -211,6 +211,7 @@ final class AppModel {
     @ObservationIgnored private var recordingMetadataInFlight: Set<String> = []
     @ObservationIgnored private var snapshotRepairTask: Task<Void, Never>?
     @ObservationIgnored private var audioPlayers: [String: LiveAudioPlayer] = [:]
+    @ObservationIgnored private var viewerPlaybackCameraID: String?
     @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
     @ObservationIgnored private var lastSidebarFrameUpdate: [String: Date] = [:]
     @ObservationIgnored private var onvifMonitors: [String: ONVIFMonitorHandle] = [:]
@@ -2200,8 +2201,24 @@ final class AppModel {
         }
     }
 
-    /// Audio only plays for the camera currently on screen (camera page or full-screen view).
+    /// Called by the camera page when its viewer switches between live and playback; live audio
+    /// must be silenced while a recording is being played.
+    func setViewerPlaybackActive(cameraID: String, _ active: Bool) {
+        let previous = viewerPlaybackCameraID
+        if active {
+            viewerPlaybackCameraID = cameraID
+        } else if viewerPlaybackCameraID == cameraID {
+            viewerPlaybackCameraID = nil
+        }
+        if previous != viewerPlaybackCameraID {
+            refreshAudioPlayback()
+        }
+    }
+
+    /// Audio only plays for the camera currently on screen in live mode (camera page or
+    /// full-screen view), never while the camera page is playing back a recording.
     private func isAudioActive(for cameraID: String) -> Bool {
+        if viewerPlaybackCameraID == cameraID { return false }
         if fullscreenCameraID == cameraID { return true }
         if case .camera(let id) = route, id == cameraID { return true }
         return false

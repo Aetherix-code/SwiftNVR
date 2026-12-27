@@ -41,7 +41,16 @@ struct CameraScreen: View {
                         .frame(maxHeight: .infinity)
                 }
             }
-            .onDisappear { viewer.tearDown() }
+            .onAppear {
+                model.setViewerPlaybackActive(cameraID: cameraID, viewer.mode == .playback)
+            }
+            .onChange(of: viewer.mode) { _, mode in
+                model.setViewerPlaybackActive(cameraID: cameraID, mode == .playback)
+            }
+            .onDisappear {
+                model.setViewerPlaybackActive(cameraID: cameraID, false)
+                viewer.tearDown()
+            }
             .onExitCommand {
                 if viewer.mode == .playback { viewer.goLive() }
             }

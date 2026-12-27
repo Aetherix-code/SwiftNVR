@@ -962,6 +962,27 @@ public final class CameraPipeline: @unchecked Sendable {
             accessUnit.append(contentsOf: result.nalUnits)
             guard result.endOfAccessUnit else { continue }
 
+            // Some cameras (e.g. TP-Link/Tapo) send SEI/metadata NAL units in their own RTP
+            // access unit, separate from the coded picture. Feeding those metadata-only units to
+            // the decoder/recorder as video samples fails VideoToolbox decoding and corrupts MP4
+            // files (samples with no picture). Drop them without advancing the video clock.
+            // Standalone SPS/PPS access units are still passed through so decoders/recorders can
+            // pick up parameter-set changes.
+            let hasPicture = accessUnit.contains { nal in
+                guard let first = nal.first else { return false }
+                let type = first & 0x1F
+                return type >= 1 && type <= 5
+            }
+            let hasParameterSets = accessUnit.contains { nal in
+                guard let first = nal.first else { return false }
+                let type = first & 0x1F
+                return type == 7 || type == 8
+            }
+            if !hasPicture && !hasParameterSets {
+                accessUnit.removeAll(keepingCapacity: true)
+                continue
+            }
+
             if let last = lastRTPTimestamp {
                 let delta = Int64(result.timestamp &- last)
                 if delta > 0, delta <= 90000 * 10 {

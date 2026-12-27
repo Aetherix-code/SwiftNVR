@@ -153,6 +153,14 @@ public final class StreamRecorder: @unchecked Sendable {
         }
 
         guard !videoNals.isEmpty else { return }
+        // Skip metadata-only access units (SEI/AUD, no VCL slice): writing them as MP4 samples
+        // produces files AVFoundation cannot decode. Recorded files must contain one picture per
+        // video sample.
+        let hasPicture = videoNals.contains { nal in
+            let type = nal[nal.startIndex] & 0x1F
+            return type >= 1 && type <= 5
+        }
+        guard hasPicture else { return }
         let isKeyframe = videoNals.contains { ($0[$0.startIndex] & 0x1F) == 5 }
 
         switch mode {

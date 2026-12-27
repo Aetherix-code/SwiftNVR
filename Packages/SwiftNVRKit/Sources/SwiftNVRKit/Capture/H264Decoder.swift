@@ -62,6 +62,13 @@ public final class H264Decoder: @unchecked Sendable {
         }
 
         guard !videoNals.isEmpty else { return [] }
+        // Metadata-only access units (SEI/AUD) contain no coded picture; never hand them to
+        // VideoToolbox as standalone samples.
+        guard videoNals.contains(where: { nal in
+            guard let first = nal.first else { return false }
+            let type = first & 0x1F
+            return type >= 1 && type <= 5
+        }) else { return [] }
         guard let formatDescription, let session else { return [] }
 
         var timing = CMSampleTimingInfo(
