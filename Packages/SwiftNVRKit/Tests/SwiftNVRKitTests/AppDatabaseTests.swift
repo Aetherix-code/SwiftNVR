@@ -85,6 +85,7 @@ struct AppDatabaseTests {
         camera.recordingMode = .events
         camera.sendToInbox = true
         camera.useONVIFMotionTrigger = true
+        camera.homeKitMode = .hksv2
         try db.saveCamera(camera)
 
         let reloaded = try #require(try db.fetchCameras().first)
@@ -101,6 +102,7 @@ struct AppDatabaseTests {
         #expect(reloaded.recordingMode == .events)
         #expect(reloaded.sendToInbox)
         #expect(reloaded.useONVIFMotionTrigger)
+        #expect(reloaded.homeKitMode == .hksv2)
         #expect(reloaded.isLive)
 
         var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())
@@ -152,6 +154,31 @@ struct AppDatabaseTests {
 
         try db.deleteEvents(cameraID: "cam-1")
         #expect(try db.fetchEvents().isEmpty)
+    }
+
+    @Test("HomeKit bridge identity and pairings persist")
+    func homeKitBridgeRoundTrip() throws {
+        let db = try AppDatabase(inMemory: true)
+        var bridge = try db.homeKitBridge()
+        #expect(bridge.setupCode.filter(\.isNumber).count == 8)
+        #expect(bridge.setupID.count == 4)
+        #expect(bridge.formattedSetupCode.count == 10)
+        #expect(!bridge.isPaired)
+
+        bridge.enabled = true
+        bridge.configNumber = 4
+        try db.saveHomeKitBridge(bridge)
+        let reloaded = try db.homeKitBridge()
+        #expect(reloaded == bridge)
+
+        let pairing = HomeKitPairingRecord(id: "controller-1", publicKey: "abc", permissions: 1)
+        try db.saveHomeKitPairing(pairing)
+        #expect(try db.homeKitPairings().count == 1)
+        try db.deleteHomeKitPairing(id: "controller-1")
+        #expect(try db.homeKitPairings().isEmpty)
+        try db.saveHomeKitPairing(pairing)
+        try db.deleteAllHomeKitPairings()
+        #expect(try db.homeKitPairings().isEmpty)
     }
 
     @Test("settings round-trip and object toggling")

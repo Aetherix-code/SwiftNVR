@@ -102,6 +102,36 @@ public enum RecordingMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// How a camera is exposed to Apple Home through SwiftNVR's HomeKit bridge.
+public enum HomeKitMode: String, Codable, Sendable, CaseIterable {
+    /// Not published in HomeKit.
+    case off
+    /// Let SwiftNVR pick the best supported HomeKit mode for this camera.
+    case automatic
+    /// HomeKit live streaming using the legacy H.264 RTP stream.
+    case legacyRTP
+    /// HomeKit Secure Video recording (HEVC/fMP4) with live streaming.
+    case hksv2
+
+    public var title: String {
+        switch self {
+        case .off: "Off"
+        case .automatic: "Automatic"
+        case .legacyRTP: "Legacy RTP"
+        case .hksv2: "HKSV v2"
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .off: "Not shown in Apple Home."
+        case .automatic: "Use the best HomeKit mode supported by this camera."
+        case .legacyRTP: "Live H.264 video through HomeKit's standard RTP stream."
+        case .hksv2: "HomeKit Secure Video v2 recording and live streaming."
+        }
+    }
+}
+
 // MARK: - Geometry
 
 /// A detection box in normalized coordinates (0...1) relative to the frame, with a
@@ -200,6 +230,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     /// When true and recording is "When objects are detected" (events mode), the camera's ONVIF
     /// motion event wakes the detection pipeline instead of running detection continuously.
     public var useONVIFMotionTrigger: Bool
+    /// HomeKit publication/streaming mode for this camera.
+    public var homeKitMode: HomeKitMode
 
     public init(
         id: String,
@@ -218,7 +250,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         detectionURL: String? = nil,
         recordingMode: RecordingMode = .off,
         sendToInbox: Bool = false,
-        useONVIFMotionTrigger: Bool = false
+        useONVIFMotionTrigger: Bool = false,
+        homeKitMode: HomeKitMode = .off
     ) {
         self.id = id
         self.name = name
@@ -237,6 +270,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.recordingMode = recordingMode
         self.sendToInbox = sendToInbox
         self.useONVIFMotionTrigger = useONVIFMotionTrigger
+        self.homeKitMode = homeKitMode
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }

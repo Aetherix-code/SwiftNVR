@@ -52,7 +52,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -81,7 +81,8 @@ public final class AppDatabase: @unchecked Sendable {
                         detectionURL TEXT,
                         recordingMode TEXT NOT NULL DEFAULT 'off',
                         sendToInbox INTEGER NOT NULL DEFAULT 0,
-                        useONVIFMotionTrigger INTEGER NOT NULL DEFAULT 0
+                        useONVIFMotionTrigger INTEGER NOT NULL DEFAULT 0,
+                        homeKitMode TEXT NOT NULL DEFAULT 'off'
                     );
                     CREATE TABLE event (
                         id TEXT PRIMARY KEY,
@@ -348,6 +349,51 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v15") {
+                try connection.transaction {
+                    // Per-camera HomeKit publication/streaming mode.
+                    let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                    if !cameraColumns.contains("homeKitMode") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN homeKitMode TEXT NOT NULL DEFAULT 'off'")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v15"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
+
+            if !applied.contains("v16") {
+                try connection.transaction {
+                    // HomeKit bridge identity/configuration and paired controllers.
+                    try connection.execute("""
+                        CREATE TABLE IF NOT EXISTS homekit_bridge (
+                            id INTEGER PRIMARY KEY,
+                            enabled INTEGER NOT NULL DEFAULT 0,
+                            name TEXT NOT NULL,
+                            setupCode TEXT NOT NULL,
+                            setupID TEXT NOT NULL,
+                            privateKeySeed TEXT NOT NULL,
+                            publicKey TEXT NOT NULL,
+                            configNumber INTEGER NOT NULL DEFAULT 1,
+                            stateNumber INTEGER NOT NULL DEFAULT 1,
+                            port INTEGER NOT NULL DEFAULT 51826,
+                            isPaired INTEGER NOT NULL DEFAULT 0
+                        );
+                        CREATE TABLE IF NOT EXISTS homekit_pairing (
+                            id TEXT PRIMARY KEY,
+                            publicKey TEXT NOT NULL,
+                            permissions INTEGER NOT NULL,
+                            addedAt REAL NOT NULL
+                        );
+                        """)
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v16"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -458,7 +504,8 @@ public final class AppDatabase: @unchecked Sendable {
             try connection.query("""
                 SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
                        detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
-                       detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger
+                       detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
+                       homeKitMode
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
@@ -481,7 +528,8 @@ public final class AppDatabase: @unchecked Sendable {
                     detectionURL: row.optionalString(13),
                     recordingMode: RecordingMode(rawValue: row.string(14)) ?? .off,
                     sendToInbox: row.bool(15),
-                    useONVIFMotionTrigger: row.bool(16)
+                    useONVIFMotionTrigger: row.bool(16),
+                    homeKitMode: HomeKitMode(rawValue: row.string(17)) ?? .off
                 )
             }
         }
@@ -491,8 +539,9 @@ public final class AppDatabase: @unchecked Sendable {
         try connection.run("""
             INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
                                detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
-                               detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
+                               homeKitMode)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
@@ -501,7 +550,8 @@ public final class AppDatabase: @unchecked Sendable {
                 detectionMinObjectSizeOverride = excluded.detectionMinObjectSizeOverride,
                 detectionFPSOverride = excluded.detectionFPSOverride,
                 rtspURL = excluded.rtspURL, detectionURL = excluded.detectionURL, recordingMode = excluded.recordingMode,
-                sendToInbox = excluded.sendToInbox, useONVIFMotionTrigger = excluded.useONVIFMotionTrigger
+                sendToInbox = excluded.sendToInbox, useONVIFMotionTrigger = excluded.useONVIFMotionTrigger,
+                homeKitMode = excluded.homeKitMode
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -520,6 +570,7 @@ public final class AppDatabase: @unchecked Sendable {
                 .text(camera.recordingMode.rawValue),
                 .int(camera.sendToInbox ? 1 : 0),
                 .int(camera.useONVIFMotionTrigger ? 1 : 0),
+                .text(camera.homeKitMode.rawValue),
             ])
     }
 
@@ -694,6 +745,106 @@ public final class AppDatabase: @unchecked Sendable {
             }.first
         }
         return stored ?? AppSettings()
+    }
+
+    // MARK: - HomeKit bridge
+
+    /// Returns the persisted bridge identity, creating a fresh identity on first access.
+    public func homeKitBridge() throws -> HomeKitBridgeState {
+        let existing: HomeKitBridgeState? = try withLock {
+            try connection.query("""
+                SELECT enabled, name, setupCode, setupID, privateKeySeed, publicKey,
+                       configNumber, stateNumber, port, isPaired
+                FROM homekit_bridge WHERE id = 1
+                """) { row in
+                HomeKitBridgeState(
+                    enabled: row.bool(0),
+                    name: row.string(1),
+                    setupCode: row.string(2),
+                    setupID: row.string(3),
+                    privateKeySeed: row.string(4),
+                    publicKey: row.string(5),
+                    configNumber: row.int(6),
+                    stateNumber: row.int(7),
+                    port: row.int(8),
+                    isPaired: row.bool(9)
+                )
+            }.first
+        }
+        if let existing { return existing }
+        let identity = HomeKitBridgeState.makeIdentity()
+        try saveHomeKitBridge(identity)
+        return identity
+    }
+
+    public func saveHomeKitBridge(_ bridge: HomeKitBridgeState) throws {
+        try withLock {
+            try connection.run("""
+                INSERT INTO homekit_bridge (id, enabled, name, setupCode, setupID, privateKeySeed, publicKey,
+                                           configNumber, stateNumber, port, isPaired)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    enabled = excluded.enabled, name = excluded.name, setupCode = excluded.setupCode,
+                    setupID = excluded.setupID, privateKeySeed = excluded.privateKeySeed,
+                    publicKey = excluded.publicKey, configNumber = excluded.configNumber,
+                    stateNumber = excluded.stateNumber, port = excluded.port, isPaired = excluded.isPaired
+                """, [
+                    .int(bridge.enabled ? 1 : 0),
+                    .text(bridge.name),
+                    .text(bridge.setupCode),
+                    .text(bridge.setupID),
+                    .text(bridge.privateKeySeed),
+                    .text(bridge.publicKey),
+                    .int(bridge.configNumber),
+                    .int(bridge.stateNumber),
+                    .int(bridge.port),
+                    .int(bridge.isPaired ? 1 : 0),
+                ])
+        }
+    }
+
+    public func homeKitPairings() throws -> [HomeKitPairingRecord] {
+        try withLock {
+            try connection.query("""
+                SELECT id, publicKey, permissions, addedAt FROM homekit_pairing ORDER BY addedAt
+                """) { row in
+                HomeKitPairingRecord(
+                    id: row.string(0),
+                    publicKey: row.string(1),
+                    permissions: row.int(2),
+                    addedAt: Date(timeIntervalSince1970: row.double(3))
+                )
+            }
+        }
+    }
+
+    public func saveHomeKitPairing(_ pairing: HomeKitPairingRecord) throws {
+        try withLock {
+            try connection.run("""
+                INSERT INTO homekit_pairing (id, publicKey, permissions, addedAt)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    publicKey = excluded.publicKey, permissions = excluded.permissions,
+                    addedAt = excluded.addedAt
+                """, [
+                    .text(pairing.id),
+                    .text(pairing.publicKey),
+                    .int(pairing.permissions),
+                    .double(pairing.addedAt.timeIntervalSince1970),
+                ])
+        }
+    }
+
+    public func deleteHomeKitPairing(id: String) throws {
+        try withLock {
+            try connection.run("DELETE FROM homekit_pairing WHERE id = ?", [.text(id)])
+        }
+    }
+
+    public func deleteAllHomeKitPairings() throws {
+        try withLock {
+            try connection.execute("DELETE FROM homekit_pairing")
+        }
     }
 
     public func saveSettings(_ settings: AppSettings) throws {

@@ -19,6 +19,7 @@
 		67C16058D9AB962AD374FBF9 /* FullScreenCameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */; };
 		68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */; };
 		6E4CCF4655F8DA53BC7EBCA8 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC84F3E9817027E21A34CFF9 /* RootView.swift */; };
+		89E2F5E313D2FA9905905390 /* HomeKitSettingsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 950E40EF263706360FF9898F /* HomeKitSettingsPanel.swift */; };
 		BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */; };
 		BB3599FD3B856F3611EB1720 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 7C64E7CF7B94CA97ACDE4D96 /* Assets.xcassets */; };
 		C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8E995143A18497DC53D380C /* LiveScreen.swift */; };
@@ -46,6 +47,7 @@
 		7C64E7CF7B94CA97ACDE4D96 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		85E406263E31C50B4394E750 /* Timeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timeline.swift; sourceTree = "<group>"; };
 		8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveAudioPlayer.swift; sourceTree = "<group>"; };
+		950E40EF263706360FF9898F /* HomeKitSettingsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeKitSettingsPanel.swift; sourceTree = "<group>"; };
 		A28060989C7BDA6453F7FFE1 /* SettingsRecordingPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRecordingPanel.swift; sourceTree = "<group>"; };
 		AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingScreen.swift; sourceTree = "<group>"; };
 		B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSnapshot.swift; sourceTree = "<group>"; };
@@ -118,6 +120,7 @@
 				38753BBB5266CA3C7C009EB8 /* CameraScreen.swift */,
 				2D691FC3DC16E83C05FD3927 /* CameraTimelineSection.swift */,
 				1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */,
+				950E40EF263706360FF9898F /* HomeKitSettingsPanel.swift */,
 				194F227E25508FB258D89120 /* InboxScreen.swift */,
 				B8E995143A18497DC53D380C /* LiveScreen.swift */,
 				AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */,
@@ -239,6 +242,7 @@
 				200760EDA8134768A351512F /* FeedView.swift in Sources */,
 				67C16058D9AB962AD374FBF9 /* FullScreenCameraView.swift in Sources */,
 				68ED0C04A901219DD06EC6C0 /* HistoryScreen.swift in Sources */,
+				89E2F5E313D2FA9905905390 /* HomeKitSettingsPanel.swift in Sources */,
 				4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */,
 				ECAD7BEB5610D51FB8FE9074 /* LiveAudioPlayer.swift in Sources */,
 				C308402BA23EAA60FC2F9E27 /* LiveScreen.swift in Sources */,

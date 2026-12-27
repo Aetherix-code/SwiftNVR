@@ -33,6 +33,8 @@ struct SettingsScreen: View {
                             ZonesSettingsPanel()
                         case .recording:
                             SettingsRecordingPanel()
+                        case .homeKit:
+                            HomeKitSettingsPanel()
                         case .appearance:
                             AppearanceSettingsPanel()
                         }

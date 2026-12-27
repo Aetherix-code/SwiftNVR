@@ -20,6 +20,7 @@ struct CameraEditorView: View {
     @State private var fpsIndex = 1
     @State private var recordingMode: RecordingMode = .off
     @State private var useONVIFMotionTrigger = false
+    @State private var homeKitMode: HomeKitMode = .off
     @State private var errorMessage: String?
     @State private var loaded = false
     @State private var confirmDelete = false
@@ -41,6 +42,7 @@ struct CameraEditorView: View {
                         generalCard
                         detectionCard
                         recordingCard
+                        homeKitCard
                         if let errorMessage {
                             HStack(spacing: 7) {
                                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11))
@@ -62,7 +64,7 @@ struct CameraEditorView: View {
                 footer
             }
         }
-        .frame(width: 580, height: 820)
+        .frame(width: 580, height: 900)
         .preferredColorScheme(model.preferredColorScheme)
         .onAppear(perform: load)
         .confirmationDialog(
@@ -275,6 +277,56 @@ struct CameraEditorView: View {
         }
     }
 
+    private var homeKitCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                CardHeader(
+                    title: "HomeKit",
+                    subtitle: "How this camera is exposed to Apple Home through the SwiftNVR bridge"
+                )
+                ForEach(HomeKitMode.allCases, id: \.self) { option in
+                    homeKitModeOption(option)
+                }
+            }
+        }
+    }
+
+    private func homeKitModeOption(_ option: HomeKitMode) -> some View {
+        let selected = homeKitMode == option
+        return Button {
+            homeKitMode = option
+        } label: {
+            HStack(alignment: .top, spacing: 9) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(selected ? Theme.blue : Theme.lineStrong, lineWidth: 1.5)
+                        .frame(width: 16, height: 16)
+                    if selected {
+                        Circle().fill(Theme.blue).frame(width: 8, height: 8)
+                    }
+                }
+                .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(option.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                    Text(option.description)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                        .multilineTextAlignment(.leading)
+                        .lineSpacing(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(9)
+            .background(Theme.fill(selected ? 0.06 : 0.025), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Theme.blue.opacity(0.6) : Theme.line, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var onvifStatusText: String? {
         guard let camera, camera.useONVIFMotionTrigger,
               let status = model.onvifTriggerStatuses[camera.id] else { return nil }
@@ -397,6 +449,7 @@ struct CameraEditorView: View {
         isDetecting = camera.isDetecting
         recordingMode = camera.recordingMode
         useONVIFMotionTrigger = camera.useONVIFMotionTrigger
+        homeKitMode = camera.homeKitMode
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
         useCustomDetection = camera.hasCustomDetection
         customObjects = Camera.normalizedObjects(resolved.enabledObjects)
@@ -424,7 +477,8 @@ struct CameraEditorView: View {
                 isDetecting: isDetecting,
                 detectionOverride: override,
                 recordingMode: recordingMode,
-                useONVIFMotionTrigger: useONVIFMotionTrigger
+                useONVIFMotionTrigger: useONVIFMotionTrigger,
+                homeKitMode: homeKitMode
             )
             dismiss()
         } catch {

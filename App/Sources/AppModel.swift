@@ -16,7 +16,7 @@ enum Route: Hashable {
 }
 
 enum SettingsPanel: String, CaseIterable, Identifiable {
-    case detection, cameras, zones, recording, appearance
+    case detection, cameras, zones, recording, homeKit, appearance
 
     var id: String { rawValue }
 
@@ -26,6 +26,7 @@ enum SettingsPanel: String, CaseIterable, Identifiable {
         case .cameras: "Cameras"
         case .zones: "Zones & Masks"
         case .recording: "Recording"
+        case .homeKit: "HomeKit"
         case .appearance: "Appearance"
         }
     }
@@ -36,8 +37,21 @@ enum SettingsPanel: String, CaseIterable, Identifiable {
         case .cameras: "video"
         case .zones: "pentagon"
         case .recording: "record.circle"
+        case .homeKit: "homekit"
         case .appearance: "circle.lefthalf.filled"
         }
+    }
+}
+
+enum HomeKitBridgeRuntime: Equatable {
+    case stopped
+    case starting
+    case running(port: Int)
+    case failed(String)
+
+    var isRunning: Bool {
+        if case .running = self { return true }
+        return false
     }
 }
 
@@ -158,6 +172,10 @@ final class AppModel {
     /// Live audio is muted per camera; volume is shared and applies immediately.
     var mutedCameraIDs: Set<String> = []
     var liveVolume: Double = 0.8
+    /// HomeKit bridge identity/configuration and paired controllers.
+    var homeKitBridge: HomeKitBridgeState = HomeKitBridgeState.makeIdentity()
+    var homeKitPairings: [HomeKitPairingRecord] = []
+    var homeKitRuntime: HomeKitBridgeRuntime = .stopped
     /// Mirrors SMAppService.mainApp registration for launch at login.
     var launchAtLogin: Bool = false
     /// Updated by the sidebar's resource monitor for the menu bar.
@@ -202,6 +220,7 @@ final class AppModel {
         self.database = loaded
         self.errorMessage = loadError
         reload()
+        loadHomeKit()
         applyAppearance()
         launchAtLogin = SMAppService.mainApp.status == .enabled
 
@@ -362,6 +381,84 @@ final class AppModel {
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
         let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
         return try? await generator.image(at: time).image
+    }
+
+    // MARK: - HomeKit bridge
+
+    private func loadHomeKit() {
+        do {
+            homeKitBridge = try database.homeKitBridge()
+            homeKitPairings = try database.homeKitPairings()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Enables or disables the HomeKit bridge accessory server.
+    func setHomeKitEnabled(_ enabled: Bool) {
+        homeKitBridge.enabled = enabled
+        persistHomeKitBridge()
+        if !enabled { homeKitRuntime = .stopped }
+        applyHomeKitBridge()
+    }
+
+    func setHomeKitBridgeName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != homeKitBridge.name else { return }
+        homeKitBridge.name = trimmed
+        homeKitBridge.configNumber += 1
+        persistHomeKitBridge()
+        applyHomeKitBridge()
+    }
+
+    /// Changes one camera's HomeKit mode and updates the published bridge accessories.
+    func setCameraHomeKitMode(_ cameraID: String, _ mode: HomeKitMode) {
+        guard let index = cameras.firstIndex(where: { $0.id == cameraID }),
+              cameras[index].homeKitMode != mode else { return }
+        cameras[index].homeKitMode = mode
+        do {
+            try database.saveCamera(cameras[index])
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+        homeKitBridge.configNumber += 1
+        persistHomeKitBridge()
+        applyHomeKitBridge()
+    }
+
+    /// Clears all HomeKit pairings and rotates the bridge identity/setup code.
+    func resetHomeKitPairing() {
+        do {
+            try database.deleteAllHomeKitPairings()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        let old = homeKitBridge
+        var fresh = HomeKitBridgeState.makeIdentity(
+            enabled: old.enabled,
+            name: old.name,
+            port: old.port
+        )
+        fresh.configNumber = old.configNumber + 1
+        fresh.stateNumber = old.stateNumber + 1
+        homeKitBridge = fresh
+        homeKitPairings = []
+        persistHomeKitBridge()
+        applyHomeKitBridge()
+    }
+
+    private func persistHomeKitBridge() {
+        do {
+            try database.saveHomeKitBridge(homeKitBridge)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Starts, stops or refreshes the HomeKit bridge server to match current settings.
+    private func applyHomeKitBridge() {
+        // Wired to the HAP server once the bridge core is integrated.
     }
 
     // MARK: - Derived state
@@ -1272,7 +1369,8 @@ final class AppModel {
         isDetecting: Bool,
         detectionOverride: DetectionOverride?,
         recordingMode: RecordingMode,
-        useONVIFMotionTrigger: Bool
+        useONVIFMotionTrigger: Bool,
+        homeKitMode: HomeKitMode = .off
     ) throws {
         guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1304,6 +1402,7 @@ final class AppModel {
         cameras[index].detectionFPSOverride = detectionOverride?.detectionFPS
         cameras[index].recordingMode = recordingMode
         cameras[index].useONVIFMotionTrigger = useONVIFMotionTrigger
+        cameras[index].homeKitMode = homeKitMode
 
         let updated = cameras[index]
         try database.saveCamera(updated)
