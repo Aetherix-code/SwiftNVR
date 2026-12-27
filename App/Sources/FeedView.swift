@@ -7,6 +7,8 @@ import SwiftNVRKit
 /// detection boxes and arbitrary overlay content.
 struct FeedView<Overlay: View>: View {
     let image: CGImage?
+    let liveCameraID: String?
+    let liveStore: LiveFrameStore?
     let boxes: [BoundingBox]
     var showBoxLabels = true
     let overlay: () -> Overlay
@@ -18,6 +20,25 @@ struct FeedView<Overlay: View>: View {
         @ViewBuilder overlay: @escaping () -> Overlay
     ) {
         self.image = image
+        self.liveCameraID = nil
+        self.liveStore = nil
+        self.boxes = boxes
+        self.showBoxLabels = showBoxLabels
+        self.overlay = overlay
+    }
+
+    /// Live feed backed by `LiveFeedImageView`: frames update the layer directly, bypassing
+    /// SwiftUI view-graph invalidation at 25 fps.
+    init(
+        liveCameraID: String,
+        store: LiveFrameStore,
+        boxes: [BoundingBox],
+        showBoxLabels: Bool = true,
+        @ViewBuilder overlay: @escaping () -> Overlay
+    ) {
+        self.image = nil
+        self.liveCameraID = liveCameraID
+        self.liveStore = store
         self.boxes = boxes
         self.showBoxLabels = showBoxLabels
         self.overlay = overlay
@@ -25,13 +46,18 @@ struct FeedView<Overlay: View>: View {
 
     var body: some View {
         GeometryReader { geo in
-            let imageSize = image.map { CGSize(width: $0.width, height: $0.height) }
+            let currentImage = image ?? liveCameraID.flatMap { liveStore?.frame(for: $0)?.image }
+            let imageSize = currentImage.map { CGSize(width: $0.width, height: $0.height) }
             let contentRect = Self.aspectFitRect(imageSize: imageSize, in: geo.size)
 
             ZStack(alignment: .topLeading) {
                 Color(hex: 0x0B0F15)
 
-                if let image {
+                if let liveCameraID, let liveStore {
+                    LiveFeedImageView(cameraID: liveCameraID, store: liveStore)
+                        .frame(width: contentRect.width, height: contentRect.height)
+                        .position(x: contentRect.midX, y: contentRect.midY)
+                } else if let image {
                     CameraImageView(image: image)
                         .frame(width: contentRect.width, height: contentRect.height)
                         .position(x: contentRect.midX, y: contentRect.midY)
@@ -79,6 +105,77 @@ struct FeedView<Overlay: View>: View {
 extension FeedView where Overlay == EmptyView {
     init(image: CGImage?, boxes: [BoundingBox], showBoxLabels: Bool = true) {
         self.init(image: image, boxes: boxes, showBoxLabels: showBoxLabels) { EmptyView() }
+    }
+}
+
+/// Live image view that subscribes directly to the camera frame store and updates the CALayer's
+/// contents on the main thread. High-frequency camera frames never touch SwiftUI state, so the
+/// surrounding view graph (sidebar, overlays, timeline) is not re-evaluated per frame.
+struct LiveFeedImageView: NSViewRepresentable {
+    let cameraID: String
+    let store: LiveFrameStore
+
+    @MainActor
+    final class Coordinator {
+        var token: UUID?
+        var cameraID: String?
+        weak var store: LiveFrameStore?
+
+        func detach() {
+            if let token, let cameraID, let store {
+                store.removeFrameObserver(token, for: cameraID)
+            }
+            token = nil
+            cameraID = nil
+            store = nil
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> CameraImageView.ImageLayerView {
+        let view = CameraImageView.ImageLayerView()
+        view.wantsLayer = true
+        if let frame = store.frame(for: cameraID) {
+            view.setImage(frame.image)
+        }
+        attach(to: view, coordinator: context.coordinator)
+        return view
+    }
+
+    func updateNSView(_ view: CameraImageView.ImageLayerView, context: Context) {
+        let coordinator = context.coordinator
+        guard coordinator.cameraID != cameraID || coordinator.store !== store else { return }
+        coordinator.detach()
+        view.setImage(store.frame(for: cameraID)?.image)
+        attach(to: view, coordinator: coordinator)
+    }
+
+    static func dismantleNSView(_ view: CameraImageView.ImageLayerView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    private func attach(to view: CameraImageView.ImageLayerView, coordinator: Coordinator) {
+        coordinator.cameraID = cameraID
+        coordinator.store = store
+        coordinator.token = store.addFrameObserver(for: cameraID) { [weak view] frame in
+            view?.setImage(frame?.image)
+        }
+    }
+}
+
+/// Live timestamp overlay refreshed once per second (rather than on every preview frame).
+struct LiveFrameTimestamp: View {
+    @Environment(AppModel.self) private var model
+    let cameraID: String
+    let store: LiveFrameStore
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+            if let frame = store.frame(for: cameraID) {
+                FeedTimestamp(text: model.clockText(for: frame.timestamp))
+            }
+        }
     }
 }
 

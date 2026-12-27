@@ -138,6 +138,95 @@ private struct OpenEvent {
 /// `SwiftNVRKit`; views read and mutate them through this model and every change is persisted.
 private let homeKitLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
 
+/// Per-camera live preview state observed independently from `AppModel`. Views that display a
+/// camera frame track only this slot, so 25 fps preview updates do not invalidate the sidebar,
+/// menus or unrelated screens (which read other `AppModel` properties).
+@MainActor
+@Observable
+final class CameraFrameSlot {
+    /// Low-rate (~1 fps) preview used by small sidebar/list thumbnails.
+    var sidebarFrame: VideoFrame?
+    /// Whether a live frame is available. Changes only on stream start/stop, so overlays that
+    /// read it don't re-render at frame rate.
+    var hasFrame: Bool = false
+    /// Current full-rate preview frame. Deliberately not observed: live image views subscribe to
+    /// frame callbacks and update their CALayer directly without SwiftUI view-graph churn.
+    @ObservationIgnored var frame: VideoFrame?
+    @ObservationIgnored var frameObservers: [UUID: (VideoFrame?) -> Void] = [:]
+}
+
+/// Fine-grained store for high-frequency live preview frames. Each camera has its own observable
+/// slot; only views displaying that camera's frame re-render when a new frame arrives.
+@MainActor
+final class LiveFrameStore {
+    private var slots: [String: CameraFrameSlot] = [:]
+
+    func slot(for cameraID: String) -> CameraFrameSlot {
+        if let existing = slots[cameraID] { return existing }
+        let created = CameraFrameSlot()
+        slots[cameraID] = created
+        return created
+    }
+
+    func frame(for cameraID: String) -> VideoFrame? {
+        slots[cameraID]?.frame
+    }
+
+    func hasFrame(for cameraID: String) -> Bool {
+        slots[cameraID]?.hasFrame ?? false
+    }
+
+    func sidebarFrame(for cameraID: String) -> VideoFrame? {
+        slots[cameraID]?.sidebarFrame
+    }
+
+    func setFrame(_ frame: VideoFrame, for cameraID: String) {
+        let target = slot(for: cameraID)
+        target.frame = frame
+        if !target.hasFrame {
+            target.hasFrame = true
+        }
+        for observer in Array(target.frameObservers.values) {
+            observer(frame)
+        }
+    }
+
+    func setSidebarFrame(_ frame: VideoFrame, for cameraID: String) {
+        slot(for: cameraID).sidebarFrame = frame
+    }
+
+    @discardableResult
+    func addFrameObserver(for cameraID: String, _ observer: @escaping (VideoFrame?) -> Void) -> UUID {
+        let target = slot(for: cameraID)
+        let token = UUID()
+        target.frameObservers[token] = observer
+        return token
+    }
+
+    func removeFrameObserver(_ token: UUID, for cameraID: String) {
+        slots[cameraID]?.frameObservers.removeValue(forKey: token)
+    }
+
+    func latestImage(for cameraID: String) -> CGImage? {
+        guard let slot = slots[cameraID] else { return nil }
+        return slot.frame?.image ?? slot.sidebarFrame?.image
+    }
+
+    func remove(_ cameraID: String) {
+        guard let target = slots[cameraID] else { return }
+        target.frame = nil
+        if target.hasFrame {
+            target.hasFrame = false
+        }
+        if target.sidebarFrame != nil {
+            target.sidebarFrame = nil
+        }
+        for observer in Array(target.frameObservers.values) {
+            observer(nil)
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class AppModel {
@@ -165,10 +254,9 @@ final class AppModel {
     var pendingTimelineEventID: String?
     var errorMessage: String?
 
-    // Live pipeline state
-    var liveFrames: [String: VideoFrame] = [:]
-    /// Low-rate (~1 fps) preview frames for small sidebar/list thumbnails.
-    var sidebarFrames: [String: VideoFrame] = [:]
+    // Live pipeline state. High-frequency preview images live in the fine-grained frame store
+    // rather than in observed AppModel state to avoid invalidating every SwiftUI view per frame.
+    @ObservationIgnored let frameStore = LiveFrameStore()
     var liveTracks: [String: [TrackedDetection]] = [:]
     var cameraStatus: [String: PipelineStatus] = [:]
     /// ONVIF motion-trigger connection state per camera (for the camera editor).
@@ -218,6 +306,7 @@ final class AppModel {
     @ObservationIgnored private var reconnectTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var recordingMetadata: [String: RecordingMetadata] = [:]
     @ObservationIgnored private var recordingMetadataInFlight: Set<String> = []
+    @ObservationIgnored private var pendingMetadataCandidates: [RecordingFileInfo] = []
     @ObservationIgnored private var snapshotRepairTask: Task<Void, Never>?
     @ObservationIgnored private var audioPlayers: [String: LiveAudioPlayer] = [:]
     @ObservationIgnored private var viewerPlaybackCameraID: String?
@@ -787,7 +876,7 @@ final class AppModel {
 
     private func homeKitSnapshotJPEG(cameraID: String, width: Int, height: Int) -> Data? {
         guard camera(withID: cameraID) != nil else { return nil }
-        let image = liveFrames[cameraID]?.image ?? sidebarFrames[cameraID]?.image
+        let image = frameStore.latestImage(for: cameraID)
         guard let image else { return nil }
         let requested = max(width, height)
         let maxPixelSize = min(max(requested, 320), 1920)
@@ -1450,8 +1539,7 @@ final class AppModel {
         stopONVIFMonitor(for: cameraID)
         audioPlayers.removeValue(forKey: cameraID)?.reset()
         finalizeOpenEvents(for: cameraID)
-        liveFrames[cameraID] = nil
-        sidebarFrames[cameraID] = nil
+        frameStore.remove(cameraID)
         lastSidebarFrameUpdate[cameraID] = nil
         liveTracks[cameraID] = nil
         cameraStatus[cameraID] = .idle
@@ -1460,7 +1548,7 @@ final class AppModel {
     /// Restarts the pipeline for a live camera (e.g. after changing its URL or to retry).
     func reconnectCamera(_ id: String) {
         guard let camera = camera(withID: id) else { return }
-        liveFrames[id] = nil
+        frameStore.remove(id)
         liveTracks[id] = []
         startPipeline(for: camera)
     }
@@ -1479,11 +1567,11 @@ final class AppModel {
             cameraStatus[cameraID] = update.status
         }
         if let frame = update.frame {
-            liveFrames[cameraID] = frame
+            frameStore.setFrame(frame, for: cameraID)
             let now = Date()
             if now.timeIntervalSince(lastSidebarFrameUpdate[cameraID] ?? .distantPast) >= 1.0 {
                 lastSidebarFrameUpdate[cameraID] = now
-                sidebarFrames[cameraID] = frame
+                frameStore.setSidebarFrame(frame, for: cameraID)
             }
         }
         let separateDetection = camera(withID: cameraID).map(hasSeparateDetection) ?? false
@@ -1693,7 +1781,7 @@ final class AppModel {
         }
 
         var snapshotPath: String?
-        if let image = liveFrames[cameraID]?.image {
+        if let image = frameStore.latestImage(for: cameraID) {
             snapshotPath = SnapshotStore.save(image, eventID: eventID)
         }
 
@@ -2142,9 +2230,30 @@ final class AppModel {
     }
 
     private func scheduleMetadataLoads(from candidates: [RecordingFileInfo]) {
-        for candidate in candidates {
+        pendingMetadataCandidates = candidates.filter { candidate in
             let path = candidate.url.path
-            guard recordingMetadataInFlight.count < 4, !recordingMetadataInFlight.contains(path) else { continue }
+            if recordingMetadataInFlight.contains(path) { return false }
+            if let metadata = recordingMetadata[path],
+               metadata.sizeBytes == candidate.sizeBytes,
+               abs(metadata.modifiedAt.timeIntervalSince(candidate.modificationDate)) < 0.5,
+               metadata.duration > 0.05 {
+                return false
+            }
+            return true
+        }
+        loadNextMetadataCandidates()
+    }
+
+    private func loadNextMetadataCandidates() {
+        while recordingMetadataInFlight.count < 4, let candidate = pendingMetadataCandidates.popLast() {
+            let path = candidate.url.path
+            guard !recordingMetadataInFlight.contains(path) else { continue }
+            if let metadata = recordingMetadata[path],
+               metadata.sizeBytes == candidate.sizeBytes,
+               abs(metadata.modifiedAt.timeIntervalSince(candidate.modificationDate)) < 0.5,
+               metadata.duration > 0.05 {
+                continue
+            }
             recordingMetadataInFlight.insert(path)
             let url = candidate.url
             let size = candidate.sizeBytes
@@ -2155,7 +2264,10 @@ final class AppModel {
                 let assetDuration = (try? await asset.load(.duration))?.seconds ?? 0
                 guard let self else { return }
                 self.recordingMetadataInFlight.remove(path)
-                guard assetDuration > 0.05 else { return }
+                guard assetDuration > 0.05 else {
+                    self.loadNextMetadataCandidates()
+                    return
+                }
                 let previous = self.recordingMetadata[path]
                 if previous == nil || previous?.sizeBytes != size || abs((previous?.modifiedAt.timeIntervalSince(modifiedAt)) ?? .greatestFiniteMagnitude) >= 0.5 {
                     self.recordingMetadata[path] = RecordingMetadata(duration: assetDuration, sizeBytes: size, modifiedAt: modifiedAt)
@@ -2173,7 +2285,7 @@ final class AppModel {
                         self.recordings.sort { $0.startedAt > $1.startedAt }
                     }
                 }
-                self.scheduleMetadataLoads(from: self.scannedRecordingFiles)
+                self.loadNextMetadataCandidates()
             }
         }
     }
@@ -2354,12 +2466,17 @@ final class AppModel {
     // MARK: - Live display helpers
 
     func liveFrame(for cameraID: String) -> VideoFrame? {
-        liveFrames[cameraID]
+        frameStore.frame(for: cameraID)
+    }
+
+    /// Reactive only when frame availability changes (stream start/stop), not per frame.
+    func hasLiveFrame(for cameraID: String) -> Bool {
+        frameStore.hasFrame(for: cameraID)
     }
 
     /// Throttled preview used by small thumbnails so sidebar/list views don't re-render at 20 fps.
     func sidebarFrame(for cameraID: String) -> VideoFrame? {
-        sidebarFrames[cameraID]
+        frameStore.sidebarFrame(for: cameraID)
     }
 
     func displayBoxes(for camera: Camera) -> [BoundingBox] {

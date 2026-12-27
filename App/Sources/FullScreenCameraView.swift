@@ -66,14 +66,14 @@ struct FullScreenCameraView: View {
     let camera: Camera
 
     var body: some View {
-        let frame = model.liveFrame(for: camera.id)
+        let hasFrame = model.hasLiveFrame(for: camera.id)
         let boxes = model.displayBoxes(for: camera)
         let streaming = model.cameraStatus[camera.id]?.isStreaming == true
 
         ZStack {
             Color.black
 
-            FeedView(image: frame?.image, boxes: boxes) {
+            FeedView(liveCameraID: camera.id, store: model.frameStore, boxes: boxes) {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         FeedPill(text: "LIVE", leadingDot: streaming, dotColor: Theme.green)
@@ -88,7 +88,7 @@ struct FullScreenCameraView: View {
                     .padding(.horizontal, 18)
                     .padding(.top, 16)
 
-                    if frame == nil {
+                    if !hasFrame {
                         Spacer(minLength: 0)
                         Text(model.statusText(for: camera))
                             .font(.system(size: 14, weight: .medium))
@@ -102,8 +102,8 @@ struct FullScreenCameraView: View {
                     }
 
                     HStack(spacing: 8) {
-                        if let frame {
-                            FeedTimestamp(text: model.clockText(for: frame.timestamp))
+                        if hasFrame {
+                            LiveFrameTimestamp(cameraID: camera.id, store: model.frameStore)
                         }
                         Spacer(minLength: 0)
                         if !boxes.isEmpty {

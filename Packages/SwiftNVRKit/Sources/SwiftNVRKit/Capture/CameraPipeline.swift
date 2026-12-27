@@ -1157,7 +1157,7 @@ public final class CameraPipeline: @unchecked Sendable {
         return intersectionArea / smallerArea > 0.25
     }
 
-    private static let previewColorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let previewColorSpace = CGDisplayCopyColorSpace(CGMainDisplayID())
     /// Converts a decoded pixel buffer (BGRA, 420v or 420f) into a downscaled BGRA CGImage
     /// using vImage. `maxDimension` bounds the output size; active live views request a larger
     /// preview so 4K/1440p cameras stay sharp on Retina displays.

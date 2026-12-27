@@ -101,17 +101,17 @@ struct CameraEditorView: View {
     }
 
     private func preview(_ camera: Camera) -> some View {
-        let liveImage = model.liveFrame(for: camera.id)?.image
+        let hasFrame = model.hasLiveFrame(for: camera.id)
         let streaming = model.cameraStatus[camera.id]?.isStreaming == true
         return VStack(spacing: 8) {
-            FeedView(image: liveImage, boxes: model.displayBoxes(for: camera)) {
+            FeedView(liveCameraID: camera.id, store: model.frameStore, boxes: model.displayBoxes(for: camera)) {
                 VStack(spacing: 0) {
                     HStack(spacing: 6) {
                         FeedPill(text: "LIVE", leadingDot: streaming, dotColor: Theme.green)
                         FeedPill(text: camera.name)
                         Spacer(minLength: 0)
                     }
-                    if liveImage == nil {
+                    if !hasFrame {
                         Spacer(minLength: 0)
                         Text(model.statusText(for: camera))
                             .font(.system(size: 11.5))

@@ -226,11 +226,11 @@ struct CameraScreen: View {
     }
 
     private func liveHero(_ camera: Camera) -> some View {
-        let frame = model.liveFrame(for: camera.id)
+        let hasFrame = model.hasLiveFrame(for: camera.id)
         let boxes = model.displayBoxes(for: camera)
         let streaming = model.cameraStatus[camera.id]?.isStreaming == true
 
-        return FeedView(image: frame?.image, boxes: boxes) {
+        return FeedView(liveCameraID: camera.id, store: model.frameStore, boxes: boxes) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     FeedPill(text: "LIVE", leadingDot: streaming, dotColor: Theme.green)
@@ -250,7 +250,7 @@ struct CameraScreen: View {
                 .padding(.horizontal, 10)
                 .padding(.top, 7)
 
-                if frame == nil {
+                if !hasFrame {
                     Spacer(minLength: 0)
                     Text(model.statusText(for: camera))
                         .font(.system(size: 13, weight: .medium))
@@ -263,9 +263,9 @@ struct CameraScreen: View {
                     Spacer(minLength: 0)
                 }
 
-                if let frame {
+                if hasFrame {
                     HStack {
-                        FeedTimestamp(text: model.clockText(for: frame.timestamp))
+                        LiveFrameTimestamp(cameraID: camera.id, store: model.frameStore)
                         Spacer(minLength: 0)
                         if !boxes.isEmpty {
                             FeedPill(text: "\(boxes.count) active", mono: true, foreground: Color(hex: 0xCFE0F6))
