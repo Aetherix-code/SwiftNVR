@@ -101,7 +101,12 @@ cd Packages/SwiftNVRKit && swift test
   The event player plays exactly the event window (5 s before the event through 5 s after its
   end), automatically stitching across file segments, and **Save Video…** exports that trimmed
   range as a single MP4. File durations are measured from the actual MP4 media so event pre-roll
-  lines up with the timeline. **Settings → Recording**
+  lines up with the timeline. The camera page header's **Export…** button opens a sheet to choose
+  any start and end date and time (seconds precision, quick ranges such as the last hour or the
+  window around the playhead), shows the total recorded duration in that window, and exports every
+  overlapping clip — trimmed to the exact boundaries across file, midnight and multi-day
+  boundaries, gaps skipped, video and audio included — as one MP4 with live progress.
+  **Settings → Recording**
   shows disk usage and lets you set the retention period (default 30 days), a **Disk Limit**
   (default 50 GB, 5 GB steps) — when total SwiftNVR storage (recordings, snapshots and
   database) exceeds it the oldest recordings are deleted automatically — or delete all
@@ -124,7 +129,6 @@ cd Packages/SwiftNVRKit && swift test
 
 ## Not implemented yet
 
-- Clip export and timeline playback of recordings
 - H.265 streams (H.264 only)
 - Notifications and remote/pairing clients
 
