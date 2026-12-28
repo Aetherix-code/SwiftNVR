@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/detection-on-device-Apple_Vision-blue" alt="On-device detection with Apple Vision" />
   <img src="https://img.shields.io/badge/cloud-none-green" alt="No cloud" />
   <img src="https://img.shields.io/badge/price-free-purple" alt="Free" />
+  <a href="https://www.buymeacoffee.com/JerryVDP"><img src="https://cdn.buymeacoffee.com/buttons/default-yellow.png" alt="Buy Me a Coffee" height="28" /></a>
 </p>
 
 <p align="center">
@@ -114,6 +115,13 @@ It's designed not to. Detection runs on-device with Apple's Vision framework, re
 ## Support
 
 Found a bug or have a feature request? [Open an issue](https://github.com/Aetherix-code/SwiftNVR/issues).
+
+If SwiftNVR is useful to you, consider supporting its development:
+
+<p align="center">
+  <a href="https://www.buymeacoffee.com/JerryVDP"><img src="https://cdn.buymeacoffee.com/buttons/default-yellow.png" alt="Buy Me a Coffee" height="40" /></a>
+  <a href="https://github.com/sponsors/Aetherix-code"><img src="https://img.shields.io/badge/Sponsor-Aetherix--code-ea4aaa?style=forTheBadge&logo=github-sponsors&logoColor=white" alt="Sponsor Aetherix-code on GitHub" height="40" /></a>
+</p>
 
 ---
 
