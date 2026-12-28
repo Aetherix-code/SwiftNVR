@@ -357,6 +357,9 @@ final class AppModel {
 
     /// Current state of the built-in GitHub Releases update check.
     var updateStatus: UpdateStatus = .idle
+    /// Stable or Beta release channel. Defaults to Beta when the installed
+    /// version is itself a prerelease; an explicit user choice is persisted.
+    var updateChannel: UpdateChannel = .stable
     @ObservationIgnored private var updateTask: Task<Void, Never>?
     @ObservationIgnored private let updateChecker = UpdateChecker()
     @ObservationIgnored private let updateInstaller = UpdateInstaller()
@@ -427,6 +430,7 @@ final class AppModel {
         startRecordingsLoop()
         refreshBackupList()
         startBackupLoop()
+        restoreUpdateChannel()
         startUpdateLoop()
         if homeKitBridge.enabled {
             applyHomeKitBridge()
@@ -2692,6 +2696,27 @@ final class AppModel {
         return AppVersion(parsing: text)
     }
 
+    private static let updateChannelDefaultsKey = "swift-nvr.updateChannel"
+
+    /// Beta installs start on the Beta channel so they keep receiving beta
+    /// updates; stable installs start on Stable. A persisted explicit choice
+    /// always wins.
+    private func restoreUpdateChannel() {
+        if let raw = UserDefaults.standard.string(forKey: Self.updateChannelDefaultsKey),
+           let channel = UpdateChannel(rawValue: raw) {
+            updateChannel = channel
+        } else {
+            updateChannel = currentAppVersion?.prerelease != nil ? .beta : .stable
+        }
+    }
+
+    func setUpdateChannel(_ channel: UpdateChannel) {
+        guard channel != updateChannel else { return }
+        updateChannel = channel
+        UserDefaults.standard.set(channel.rawValue, forKey: Self.updateChannelDefaultsKey)
+        Task { await checkForUpdates(manual: true) }
+    }
+
     /// Checks GitHub for a newer release. Automatic checks stay quiet on
     /// failure; manual checks surface the error.
     func checkForUpdates(manual: Bool = false) async {
@@ -2701,7 +2726,7 @@ final class AppModel {
         guard let current = currentAppVersion else { return }
         updateStatus = .checking
         do {
-            switch try await updateChecker.check(currentVersion: current) {
+            switch try await updateChecker.check(currentVersion: current, channel: updateChannel) {
             case .upToDate:
                 updateStatus = .upToDate(Date())
             case .available(let release):

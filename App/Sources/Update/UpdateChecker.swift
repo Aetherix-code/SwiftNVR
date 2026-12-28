@@ -54,8 +54,46 @@ struct UpdateChecker: Sendable {
         self.session = session
     }
 
-    func check(currentVersion: AppVersion) async throws -> UpdateAvailability {
-        guard let url = URL(string: "https://api.github.com/repos/\(Self.repository)/releases/latest") else {
+    func check(currentVersion: AppVersion, channel: UpdateChannel) async throws -> UpdateAvailability {
+        switch channel {
+        case .stable:
+            return try await checkLatest(currentVersion: currentVersion)
+        case .beta:
+            return try await checkNewest(currentVersion: currentVersion)
+        }
+    }
+
+    /// Stable channel: `releases/latest` already excludes drafts and prereleases.
+    private func checkLatest(currentVersion: AppVersion) async throws -> UpdateAvailability {
+        let data = try await fetch("https://api.github.com/repos/\(Self.repository)/releases/latest", currentVersion: currentVersion)
+        guard let data else { return .upToDate } // 404: no stable releases yet
+        let release = try GitHubRelease.decode(from: data)
+        guard let latest = release.version else { throw UpdateError.releaseMissingVersion }
+        return latest > currentVersion ? .available(release) : .upToDate
+    }
+
+    /// Beta channel: the releases list includes prereleases; pick the highest
+    /// parseable version so beta builds see the next beta and stable builds
+    /// still see the stable release when it ships.
+    private func checkNewest(currentVersion: AppVersion) async throws -> UpdateAvailability {
+        let data = try await fetch("https://api.github.com/repos/\(Self.repository)/releases?per_page=20", currentVersion: currentVersion)
+        guard let data else { return .upToDate }
+        let releases = try GitHubRelease.decodeList(from: data)
+        let versioned = releases.compactMap { release -> (GitHubRelease, AppVersion)? in
+            guard let version = release.version else { return nil }
+            return (release, version)
+        }
+        guard let newest = versioned.max(by: { $0.1 < $1.1 })?.0 else {
+            return .upToDate
+        }
+        guard let latest = newest.version else { throw UpdateError.releaseMissingVersion }
+        return latest > currentVersion ? .available(newest) : .upToDate
+    }
+
+    /// Returns the response body, or nil on 404 (no releases yet — not an error
+    /// worth surfacing). Throws for network failures and other HTTP statuses.
+    private func fetch(_ urlString: String, currentVersion: AppVersion) async throws -> Data? {
+        guard let url = URL(string: urlString) else {
             throw UpdateError.invalidDownloadURL
         }
         var request = URLRequest(url: url)
@@ -72,14 +110,11 @@ struct UpdateChecker: Sendable {
         guard let http = response as? HTTPURLResponse else {
             throw UpdateError.downloadFailed("Unexpected response from GitHub.")
         }
-        // No releases yet: nothing to update to, and not an error worth surfacing.
-        if http.statusCode == 404 { return .upToDate }
+        if http.statusCode == 404 { return nil }
         guard (200..<300).contains(http.statusCode) else {
             throw UpdateError.downloadFailed("GitHub returned HTTP \(http.statusCode).")
         }
-        let release = try GitHubRelease.decode(from: data)
-        guard let latest = release.version else { throw UpdateError.releaseMissingVersion }
-        return latest > currentVersion ? .available(release) : .upToDate
+        return data
     }
 
     /// Downloads a small release asset (the checksum file) as text.

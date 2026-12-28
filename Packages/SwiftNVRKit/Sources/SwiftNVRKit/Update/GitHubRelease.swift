@@ -53,23 +53,38 @@ public struct GitHubRelease: Sendable, Equatable {
 
     /// Decodes the `releases/latest` API response body.
     public static func decode(from data: Data) throws -> GitHubRelease {
-        struct Payload: Decodable {
-            let tag_name: String
-            let name: String?
-            let html_url: String
-            let published_at: Date?
-            let assets: [Asset]
+        try makeRelease(from: try decodePayload(from: data))
+    }
 
-            struct Asset: Decodable {
-                let name: String
-                let browser_download_url: String
-                let size: Int
-            }
-        }
+    /// Decodes the `releases` API response body (a list, newest first).
+    public static func decodeList(from data: Data) throws -> [GitHubRelease] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let payload = try decoder.decode(Payload.self, from: data)
-        return GitHubRelease(
+        return try decoder.decode([Payload].self, from: data).map(makeRelease(from:))
+    }
+
+    private struct Payload: Decodable {
+        let tag_name: String
+        let name: String?
+        let html_url: String
+        let published_at: Date?
+        let assets: [Asset]
+
+        struct Asset: Decodable {
+            let name: String
+            let browser_download_url: String
+            let size: Int
+        }
+    }
+
+    private static func decodePayload(from data: Data) throws -> Payload {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(Payload.self, from: data)
+    }
+
+    private static func makeRelease(from payload: Payload) -> GitHubRelease {
+        GitHubRelease(
             tagName: payload.tag_name,
             name: payload.name,
             htmlURL: payload.html_url,

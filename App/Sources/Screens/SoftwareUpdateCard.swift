@@ -74,7 +74,32 @@ struct SoftwareUpdateCard: View {
                         .buttonStyle(ChromeButtonStyle(small: true))
                     }
                 }
+                HStack(spacing: 8) {
+                    Text("Channel")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.text2)
+                    SegmentedPicker(
+                        options: UpdateChannel.allCases.map(\.title),
+                        selection: Binding(
+                            get: { UpdateChannel.allCases.firstIndex(of: model.updateChannel) ?? 0 },
+                            set: { index in
+                                if let channel = UpdateChannel.allCases[safe: index] {
+                                    model.setUpdateChannel(channel)
+                                }
+                            }
+                        )
+                    )
+                    Text(model.updateChannel.description)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text3)
+                }
             }
         }
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }

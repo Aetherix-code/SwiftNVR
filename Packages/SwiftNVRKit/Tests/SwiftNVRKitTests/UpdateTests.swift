@@ -59,6 +59,21 @@ struct GitHubReleaseTests {
         #expect(release.checksumAsset(forDMGName: "Other.dmg") == nil)
     }
 
+    @Test("releases list decodes multiple entries including prerelease tags")
+    func decodeList() throws {
+        let releases = try GitHubRelease.decodeList(from: Data("""
+        [
+          { "tag_name": "v1.0.0-beta.2", "html_url": "https://example.com/beta2", "assets": [] },
+          { "tag_name": "v0.9.0", "html_url": "https://example.com/0.9", "assets": [] }
+        ]
+        """.utf8))
+        #expect(releases.map(\.tagName) == ["v1.0.0-beta.2", "v0.9.0"])
+        #expect(releases.first?.version?.description == "1.0.0-beta.2")
+        let firstVersion = try #require(releases.first?.version)
+        let lastVersion = try #require(releases.last?.version)
+        #expect(firstVersion > lastVersion)
+    }
+
     @Test("missing DMG or checksum assets report nil instead of crashing")
     func missingAssets() throws {
         let release = try GitHubRelease.decode(from: Data("""
