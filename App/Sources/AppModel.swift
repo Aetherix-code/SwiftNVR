@@ -134,6 +134,9 @@ private struct ONVIFMonitorHandle {
 private struct OpenEvent {
     let eventID: String
     let startedAt: Date
+    /// Index into the event's `boxes` owned by this track, so live updates replace the
+    /// right box when several tracks share one event.
+    var boxIndex: Int
 }
 
 /// The app's single source of truth. Cameras, events, regions and settings live in SQLite via
@@ -1181,11 +1184,11 @@ final class AppModel {
     var filteredEvents: [DetectionEvent] {
         let inbox = inboxEvents
         switch inboxFilter {
-        case "People": return inbox.filter { $0.objectClass == .person }
-        case "Animals": return inbox.filter { $0.objectClass == .animal }
-        case "Text": return inbox.filter { $0.objectClass == .text }
-        case "Vehicles": return inbox.filter { $0.objectClass == .vehicle }
-        case "Motion": return inbox.filter { $0.objectClass == .motion }
+        case "People": return inbox.filter { $0.contains(.person) }
+        case "Animals": return inbox.filter { $0.contains(.animal) }
+        case "Text": return inbox.filter { $0.contains(.text) }
+        case "Vehicles": return inbox.filter { $0.contains(.vehicle) }
+        case "Motion": return inbox.filter { $0.contains(.motion) }
         default: return inbox
         }
     }
@@ -1496,8 +1499,8 @@ final class AppModel {
         var effective = settings
         let objects = camera.detectionObjectsOverride ?? settings.enabledObjects
         effective.enabledObjects = Camera.normalizedObjects(objects)
-        if let override = camera.detectionConfidenceOverride {
-            effective.confidence = override
+        if let classConfidences = camera.detectionClassConfidences {
+            effective.classConfidences.merge(classConfidences) { _, cameraValue in cameraValue }
         }
         if let minSize = camera.detectionMinObjectSizeOverride {
             effective.minObjectSize = minSize
@@ -1855,8 +1858,21 @@ final class AppModel {
             case .ended:
                 finishLiveEvent(trackID: event.track.id, cameraID: cameraID, at: event.timestamp)
             case .updated:
-                break
+                updateLiveEventBox(track: event.track, cameraID: cameraID)
             }
+        }
+    }
+
+    /// Refreshes one track's box (and tags, e.g. a face becoming visible) inside its open
+    /// event. In-memory only: the event is persisted when its last track ends.
+    private func updateLiveEventBox(track: TrackedDetection, cameraID: String) {
+        guard let handle = openEvents[cameraID]?[track.id],
+              let index = events.firstIndex(where: { $0.id == handle.eventID }) else { return }
+        if handle.boxIndex < events[index].boxes.count {
+            events[index].boxes[handle.boxIndex] = track.asBoundingBox()
+        }
+        for tag in track.tags where !events[index].tags.contains(tag) {
+            events[index].tags.append(tag)
         }
     }
 
@@ -1948,31 +1964,18 @@ final class AppModel {
         } else {
             // A real object is now present; end any open Motion event so the two don't overlap.
             finishOpenMotionEvents(cameraID: cameraID, at: date)
-        }
-
-        // If another track of the same class is already open for this camera, fold it into
-        // that event instead of creating overlapping events.
-        if let existing = openEvents[cameraID]?.values.first(where: { open in
-            events.first(where: { $0.id == open.eventID })?.objectClass == track.objectClass
-        }) {
-            openEvents[cameraID]?[track.id] = existing
-            return
+            // Several objects at once (a person and an animal, two people, …) share one
+            // event: attach this track to the already-open object event instead of
+            // starting a parallel event for the same moment.
+            if let open = openObjectEvent(cameraID: cameraID) {
+                attach(track, to: open.eventID, cameraID: cameraID)
+                return
+            }
         }
 
         let eventID = "evt-" + UUID().uuidString
         let center = NormalizedPoint(x: Double(track.boundingBox.midX), y: Double(track.boundingBox.midY))
         let zone = RegionFilter(regions: regions(forCamera: cameraID)).zoneName(at: center) ?? "—"
-
-        let summary: String
-        if track.objectClass == .text, let text = track.text, !text.isEmpty {
-            summary = "Text recognized: “\(text)”."
-        } else if track.objectClass == .person, track.tags.contains("face") {
-            summary = "Person detected on \(camera.name) (face visible)."
-        } else if let detail = track.tags.first, track.objectClass == .vehicle {
-            summary = "Vehicle detected on \(camera.name) (\(detail))."
-        } else {
-            summary = "\(track.objectClass.title) detected on \(camera.name)."
-        }
 
         var snapshotPath: String?
         if let image = frameStore.latestImage(for: cameraID) {
@@ -1983,6 +1986,7 @@ final class AppModel {
             id: eventID,
             title: "\(track.objectClass.title) at \(camera.name)",
             objectClass: track.objectClass,
+            objectClasses: [track.objectClass],
             confidence: track.confidence,
             cameraID: cameraID,
             cameraName: camera.name,
@@ -1991,18 +1995,81 @@ final class AppModel {
             duration: 0,
             zone: zone,
             reviewed: false,
-            summary: summary,
+            summary: Self.eventSummary(classes: [track.objectClass], tags: track.tags, text: track.text, cameraName: camera.name),
             snapshotPath: snapshotPath,
             tags: track.tags,
             inInbox: camera.sendToInbox
         )
         events.insert(event, at: 0)
-        openEvents[cameraID, default: [:]][track.id] = OpenEvent(eventID: eventID, startedAt: date)
+        openEvents[cameraID, default: [:]][track.id] = OpenEvent(eventID: eventID, startedAt: date, boxIndex: 0)
         do {
             try database.saveEvent(event)
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    /// The open event that currently holds object (non-Motion) tracks, if any.
+    private func openObjectEvent(cameraID: String) -> OpenEvent? {
+        openEvents[cameraID]?.values.first { handle in
+            events.first(where: { $0.id == handle.eventID })?.objectClass != .motion
+                && events.first(where: { $0.id == handle.eventID }) != nil
+        }
+    }
+
+    /// Adds a newly confirmed track to an already-open event: its own box, its class
+    /// (if new) and its tags. The event stays open until every attached track ends.
+    private func attach(_ track: TrackedDetection, to eventID: String, cameraID: String) {
+        guard let camera = camera(withID: cameraID),
+              let index = events.firstIndex(where: { $0.id == eventID }) else { return }
+        let isNewClass = !events[index].contains(track.objectClass)
+        if isNewClass {
+            events[index].objectClasses.append(track.objectClass)
+        }
+        for tag in track.tags where !events[index].tags.contains(tag) {
+            events[index].tags.append(tag)
+        }
+        events[index].boxes.append(track.asBoundingBox())
+        events[index].title = "\(events[index].classesLabel) at \(camera.name)"
+        events[index].summary = Self.eventSummary(
+            classes: events[index].objectClasses,
+            tags: events[index].tags,
+            text: track.objectClass == .text ? track.text : nil,
+            cameraName: camera.name
+        )
+        // A second class means the first snapshot may not show it yet; re-capture so the
+        // stored frame contains both objects.
+        if isNewClass, let image = frameStore.latestImage(for: cameraID) {
+            events[index].snapshotPath = SnapshotStore.save(image, eventID: eventID)
+        }
+        openEvents[cameraID, default: [:]][track.id] = OpenEvent(
+            eventID: eventID,
+            startedAt: events[index].startedAt,
+            boxIndex: events[index].boxes.count - 1
+        )
+        try? database.saveEvent(events[index])
+    }
+
+    private static func eventSummary(classes: [ObjectClass], tags: [String], text: String?, cameraName: String) -> String {
+        if classes == [.text], let text, !text.isEmpty {
+            return "Text recognized: “\(text)”."
+        }
+        let titles = classes.map(\.title)
+        let joined: String
+        if titles.count == 1 {
+            joined = titles[0]
+        } else if titles.count == 2 {
+            joined = "\(titles[0]) and \(titles[1].lowercased())"
+        } else {
+            joined = titles.dropLast().joined(separator: ", ") + " and \(titles.last!.lowercased())"
+        }
+        var summary = "\(joined) detected on \(cameraName)."
+        if classes.contains(.person), tags.contains("face") {
+            summary = summary.replacingOccurrences(of: ".", with: " (face visible).")
+        } else if classes == [.vehicle], let detail = tags.first {
+            summary = summary.replacingOccurrences(of: ".", with: " (\(detail)).")
+        }
+        return summary
     }
 
     private func hasOpenObjectEvent(cameraID: String) -> Bool {
@@ -2030,7 +2097,8 @@ final class AppModel {
             return
         }
         guard let index = events.firstIndex(where: { $0.id == handle.eventID }) else { return }
-        events[index].duration = max(0, date.timeIntervalSince(handle.startedAt))
+        // Duration spans from the event's first track, not the last one to end.
+        events[index].duration = max(0, date.timeIntervalSince(events[index].startedAt))
         do {
             try database.saveEvent(events[index])
         } catch {
@@ -2044,7 +2112,7 @@ final class AppModel {
         let now = Date()
         for (_, handle) in open {
             guard let index = events.firstIndex(where: { $0.id == handle.eventID }) else { continue }
-            events[index].duration = max(0, now.timeIntervalSince(handle.startedAt))
+            events[index].duration = max(0, now.timeIntervalSince(events[index].startedAt))
             try? database.saveEvent(events[index])
         }
         openEvents[cameraID] = [:]
@@ -2165,7 +2233,7 @@ final class AppModel {
         cameras[index].detectionURL = newDetectionURL
         cameras[index].isDetecting = isDetecting
         cameras[index].detectionObjectsOverride = detectionOverride?.enabledObjects
-        cameras[index].detectionConfidenceOverride = detectionOverride?.confidence
+        cameras[index].detectionClassConfidences = detectionOverride?.classConfidences
         cameras[index].detectionMinObjectSizeOverride = detectionOverride?.minObjectSize
         cameras[index].detectionFPSOverride = detectionOverride?.detectionFPS
         cameras[index].recordingMode = recordingMode

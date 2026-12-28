@@ -131,6 +131,34 @@ struct PipelineTests {
         #expect(tracker.activeTracks.isEmpty)
     }
 
+    @Test("tracker keeps a person and an animal in the same frame as separate tracks")
+    func trackerTracksMultipleClasses() {
+        var tracker = ObjectTracker(iouThreshold: 0.3, maxMissedFrames: 2, minFramesToConfirm: 2)
+        let personBox = CGRect(x: 0.1, y: 0.2, width: 0.2, height: 0.4)
+        let animalBox = CGRect(x: 0.55, y: 0.5, width: 0.15, height: 0.2)
+        let person = Detection(objectClass: .person, confidence: 0.94, boundingBox: personBox, tags: ["face"])
+        let animal = Detection(objectClass: .animal, confidence: 0.81, boundingBox: animalBox)
+
+        // Frame 1: unconfirmed.
+        var output = tracker.update(detections: [person, animal])
+        #expect(output.active.isEmpty)
+
+        // Frame 2: both confirmed, each with its own id and class.
+        output = tracker.update(detections: [person, animal])
+        #expect(output.events.map(\.kind) == [.started, .started])
+        #expect(output.active.count == 2)
+        #expect(Set(output.active.map(\.objectClass)) == [.person, .animal])
+        #expect(output.active.count == Set(output.active.map(\.id)).count)
+        #expect(output.active.first(where: { $0.objectClass == .person })?.tags == ["face"])
+
+        // The animal leaves: it stays active for maxMissedFrames, then drops out
+        // while the person keeps tracking alone.
+        for _ in 0..<3 {
+            output = tracker.update(detections: [person])
+        }
+        #expect(output.active.map(\.objectClass) == [.person])
+    }
+
     @Test("pipeline: RTSP camera → VideoToolbox → Vision detection → tracked events")
     func pipelineEndToEnd() async throws {
         let stream = try H264TestEncoder.makeStream(frameCount: 14, drawText: true)

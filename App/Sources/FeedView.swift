@@ -343,7 +343,7 @@ struct EventClassPill: View {
     var body: some View {
         let colors = event.objectClass.badgeColors
         return FeedPill(
-            text: "\(event.objectLabel) · \(event.confidenceText)",
+            text: "\(event.classesLabel) · \(event.confidenceText)",
             foreground: colors.foreground,
             background: colors.background
         )
@@ -356,7 +356,7 @@ struct EventClassBadge: View {
     var body: some View {
         let colors = event.objectClass.badgeColors
         return FeedPill(
-            text: event.objectLabel,
+            text: event.classesLabel,
             foreground: colors.foreground,
             background: colors.background
         )

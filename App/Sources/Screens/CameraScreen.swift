@@ -354,7 +354,7 @@ struct CameraScreen: View {
                 .padding(.horizontal, 2)
 
                 HStack(spacing: 0) {
-                    miniStat("Confidence", String(format: "%.2f", resolved.confidence))
+                    miniStat("Thresholds", "\(resolved.classConfidences.count) classes")
                     miniStat("Min size", String(format: "%.1f%%", resolved.minObjectSize))
                     miniStat("Rate", "\(resolved.detectionFPS) fps")
                 }

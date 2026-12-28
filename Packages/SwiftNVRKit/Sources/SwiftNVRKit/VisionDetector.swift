@@ -55,17 +55,22 @@ public struct Detection: Sendable, Hashable, Codable {
 /// filtered by confidence and minimum area, and sorted by confidence.
 public struct VisionDetector: Sendable {
     public var enabledClasses: Set<ObjectClass>
+    /// Fallback minimum confidence for classes without a per-class entry.
     public var minimumConfidence: Float
+    /// Minimum Vision confidence per class; takes precedence over `minimumConfidence`.
+    public var classConfidences: [ObjectClass: Double]
     /// Minimum box area as a percentage of the frame (e.g. `0.3` = 0.3%).
     public var minimumAreaPercent: Double
 
     public init(
         enabledClasses: Set<ObjectClass> = Set(ObjectClass.allCases),
         minimumConfidence: Float = 0.5,
+        classConfidences: [ObjectClass: Double] = [:],
         minimumAreaPercent: Double = 0
     ) {
         self.enabledClasses = enabledClasses
         self.minimumConfidence = minimumConfidence
+        self.classConfidences = classConfidences
         self.minimumAreaPercent = minimumAreaPercent
     }
 
@@ -73,8 +78,13 @@ public struct VisionDetector: Sendable {
         self.init(
             enabledClasses: Set(settings.enabledObjects),
             minimumConfidence: Float(settings.confidence),
+            classConfidences: settings.classConfidences,
             minimumAreaPercent: settings.minObjectSize
         )
+    }
+
+    private func threshold(for objectClass: ObjectClass) -> Double {
+        classConfidences[objectClass] ?? Double(minimumConfidence)
     }
 
     // MARK: - Detection
@@ -90,9 +100,10 @@ public struct VisionDetector: Sendable {
             let observations = try await RecognizeAnimalsRequest().perform(on: image, orientation: orientation)
             detections += observations.compactMap { observation in
                 guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
-                // Vision documents the observation confidence and the label distribution
-                // as independent signals; multiply them for a single score.
-                let confidence = Double(observation.confidence) * Double(label.confidence)
+                // Observation confidence and the label distribution are independent
+                // signals; multiplying them double-penalizes animals, so take the
+                // stronger of the two instead.
+                let confidence = max(Double(observation.confidence), Double(label.confidence))
                 return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
             }
         }
@@ -124,7 +135,8 @@ public struct VisionDetector: Sendable {
             let observations = try await RecognizeAnimalsRequest().perform(on: pixelBuffer, orientation: orientation)
             detections += observations.compactMap { observation in
                 guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
-                let confidence = Double(observation.confidence) * Double(label.confidence)
+                // See the CGImage overload: take the stronger of the two signals.
+                let confidence = max(Double(observation.confidence), Double(label.confidence))
                 return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
             }
         }
@@ -274,7 +286,7 @@ public struct VisionDetector: Sendable {
 
     private func postprocess(_ detections: [Detection]) -> [Detection] {
         let filtered = detections
-            .filter { $0.confidence >= Double(minimumConfidence) }
+            .filter { $0.confidence >= threshold(for: $0.objectClass) }
             .filter { $0.boundingBox.width > 0 && $0.boundingBox.height > 0 }
             .filter { Double($0.boundingBox.width * $0.boundingBox.height) * 100 >= minimumAreaPercent }
             .sorted { $0.confidence > $1.confidence }

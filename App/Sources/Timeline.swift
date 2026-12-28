@@ -7,6 +7,8 @@ struct TimelineSegment: Identifiable {
     let start: Double
     let end: Double
     let objectClass: ObjectClass
+    /// All classes detected in the event; a multi-detection event is drawn segmented.
+    var objectClasses: [ObjectClass] = []
 }
 
 /// A span of recorded video on the timeline (minutes from midnight).
@@ -52,7 +54,8 @@ struct TimelineData {
                 id: event.id,
                 start: startMinutes,
                 end: max(endMinutes, startMinutes + 0.3),
-                objectClass: event.objectClass
+                objectClass: event.objectClass,
+                objectClasses: event.objectClasses
             ))
         }
 
@@ -121,13 +124,22 @@ struct TimelineTrackView: View {
 
                 let hasRecordings = !data.recordingSegments.isEmpty
                 ForEach(data.segments) { segment in
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(segment.objectClass.timelineColor)
-                        .frame(width: max(2, (segment.end - segment.start) / 1440 * width), height: hasRecordings ? 10 : 12)
-                        .offset(
-                            x: segment.start / 1440 * width,
-                            y: hasRecordings ? (geo.size.height - 12) / 2 - 4 : (geo.size.height - 12) / 2
-                        )
+                    // One color per detected class, side by side, so multi-detection
+                    // events stand out from single-class ones at a glance.
+                    let classes = segment.objectClasses.isEmpty ? [segment.objectClass] : segment.objectClasses
+                    let segmentWidth = max(2, (segment.end - segment.start) / 1440 * width)
+                    HStack(spacing: 1) {
+                        ForEach(Array(classes.enumerated()), id: \.offset) { _, objectClass in
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(objectClass.timelineColor)
+                                .frame(width: max(1, segmentWidth / CGFloat(classes.count) - 1))
+                        }
+                    }
+                    .frame(width: segmentWidth, alignment: .leading)
+                    .offset(
+                        x: segment.start / 1440 * width,
+                        y: hasRecordings ? (geo.size.height - 12) / 2 - 4 : (geo.size.height - 12) / 2
+                    )
                 }
 
                 ForEach(data.recordingSegments) { segment in

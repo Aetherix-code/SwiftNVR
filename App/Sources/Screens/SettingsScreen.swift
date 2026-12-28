@@ -241,12 +241,27 @@ struct DetectionSettingsPanel: View {
             Card {
                 VStack(alignment: .leading, spacing: 0) {
                     CardHeader(title: "Sensitivity", subtitle: "Applies to all cameras unless overridden in the camera editor")
-                    SliderRow(
-                        label: "Confidence",
-                        value: model.settingsBinding(\.confidence),
-                        range: 0.1...0.95,
-                        display: String(format: "%.2f", model.settings.confidence)
-                    )
+                    // Per-class confidence thresholds; lower = more sensitive. Motion has
+                    // no Vision confidence, so it is not listed here.
+                    ForEach([ObjectClass.person, .animal, .vehicle, .text], id: \.self) { objectClass in
+                        SliderRow(
+                            label: "\(objectClass.title) confidence",
+                            value: Binding(
+                                get: { model.settings.confidence(for: objectClass) },
+                                set: { newValue in
+                                    model.settings.classConfidences[objectClass] = newValue
+                                    model.saveSettings()
+                                }
+                            ),
+                            range: 0.1...0.95,
+                            display: String(format: "%.2f", model.settings.confidence(for: objectClass))
+                        )
+                    }
+                    Text("Lower confidence is more sensitive (more detections, more false positives); higher is stricter.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                        .padding(.top, 1)
+                        .padding(.bottom, 5)
                     SliderRow(
                         label: "Min object size",
                         value: model.settingsBinding(\.minObjectSize),
@@ -290,7 +305,7 @@ struct DetectionSettingsPanel: View {
                             Tag(text: "Detection off", kind: .calm)
                         } else if camera.hasCustomDetection {
                             let resolved = camera.resolvedDetectionOverride(global: model.settings)
-                            Text("Custom · \(resolved.enabledObjects.count) classes, \(String(format: "%.2f", resolved.confidence)), \(resolved.detectionFPS) fps")
+                            Text("Custom · \(resolved.enabledObjects.count) classes, \(resolved.classConfidences.count) thresholds, \(resolved.detectionFPS) fps")
                                 .font(.system(size: 12, weight: .medium))
                         } else {
                             Tag(text: "Default · \(String(format: "%.2f", model.settings.confidence))", kind: .calm)

@@ -48,6 +48,41 @@ struct AppDatabaseTests {
         )
     }
 
+    @Test("a multi-detection event round-trips all of its classes and boxes")
+    func multiDetectionEventRoundTrip() throws {
+        let db = try AppDatabase(inMemory: true)
+        let event = DetectionEvent(
+            id: "evt-multi",
+            title: "Person + Animal at Front Porch",
+            objectClass: .person,
+            objectClasses: [.person, .animal],
+            confidence: 0.94,
+            cameraID: "cam-1",
+            cameraName: "Front Porch",
+            boxes: [
+                BoundingBox(x: 0.1, y: 0.2, width: 0.2, height: 0.4, label: "person 0.94"),
+                BoundingBox(x: 0.5, y: 0.5, width: 0.15, height: 0.2, label: "animal 0.81"),
+            ],
+            startedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            duration: 8.0,
+            zone: "Porch",
+            reviewed: false,
+            summary: "Person and animal detected on Front Porch (face visible).",
+            tags: ["face"]
+        )
+        try db.saveEvent(event)
+
+        let fetched = try #require(try db.fetchEvents().first { $0.id == "evt-multi" })
+        #expect(fetched.objectClass == .person)
+        #expect(fetched.objectClasses == [.person, .animal])
+        #expect(fetched.boxes.count == 2)
+        #expect(fetched.tags == ["face"])
+        #expect(fetched.contains(.animal))
+        #expect(fetched.contains(.person))
+        #expect(!fetched.contains(.vehicle))
+        #expect(fetched.classesLabel == "Person + Animal")
+    }
+
     @Test("a fresh database starts empty with default settings")
     func freshDatabaseIsEmpty() throws {
         let db = try AppDatabase(inMemory: true)
@@ -58,7 +93,9 @@ struct AppDatabaseTests {
         let settings = try db.settings()
         #expect(settings.detectionFPS == 5)
         #expect(settings.confidence == 0.55)
-        #expect(settings.minObjectSize == 0.3)
+        #expect(settings.classConfidences[.animal] == 0.35)
+        #expect(settings.classConfidences[.person] == 0.5)
+        #expect(settings.minObjectSize == 0.1)
         #expect(settings.enabledObjects == [.person, .animal])
         #expect(settings.recordingRetentionDays == 30)
         #expect(settings.storageLimitGB == 50)
@@ -78,7 +115,7 @@ struct AppDatabaseTests {
         camera.isDetecting = false
         camera.resolution = "640×480"
         camera.detectionObjectsOverride = [.person, .text]
-        camera.detectionConfidenceOverride = 0.45
+        camera.detectionClassConfidences = [.person: 0.45, .animal: 0.25]
         camera.detectionMinObjectSizeOverride = 0.12
         camera.detectionFPSOverride = 10
         camera.detectionURL = "rtsp://user:pass@192.168.1.50/sub"
@@ -93,7 +130,7 @@ struct AppDatabaseTests {
         #expect(!reloaded.isDetecting)
         #expect(reloaded.resolution == "640×480")
         #expect(reloaded.detectionObjectsOverride == [.person, .text])
-        #expect(reloaded.detectionConfidenceOverride == 0.45)
+        #expect(reloaded.detectionClassConfidences == [.person: 0.45, .animal: 0.25])
         #expect(reloaded.detectionMinObjectSizeOverride == 0.12)
         #expect(reloaded.detectionFPSOverride == 10)
         #expect(reloaded.hasCustomDetection)
@@ -107,12 +144,16 @@ struct AppDatabaseTests {
 
         var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())
         #expect(resolved.enabledObjects == [.person, .text])
-        #expect(resolved.confidence == 0.45)
+        #expect(resolved.classConfidences[.person] == 0.45)
+        #expect(resolved.classConfidences[.animal] == 0.25)
+        // Classes without a camera override keep the global per-class threshold.
+        #expect(resolved.classConfidences[.vehicle] == 0.45)
+        #expect(resolved.classConfidences[.text] == 0.5)
         #expect(resolved.detectionFPS == 10)
 
         // Clearing overrides returns the camera to the global defaults.
         camera.detectionObjectsOverride = nil
-        camera.detectionConfidenceOverride = nil
+        camera.detectionClassConfidences = nil
         camera.detectionMinObjectSizeOverride = nil
         camera.detectionFPSOverride = nil
         try db.saveCamera(camera)
@@ -120,7 +161,8 @@ struct AppDatabaseTests {
         #expect(!cleared.hasCustomDetection)
         resolved = cleared.resolvedDetectionOverride(global: AppSettings())
         #expect(resolved.enabledObjects == [.person, .animal])
-        #expect(resolved.confidence == 0.55)
+        #expect(resolved.classConfidences[.person] == 0.5)
+        #expect(resolved.classConfidences[.animal] == 0.35)
 
         try db.deleteCamera(id: camera.id)
         #expect(try db.fetchCameras().isEmpty)
@@ -307,7 +349,7 @@ struct AppDatabaseTests {
         #expect(camera.id == "cam-doorbell")
         #expect(camera.name == "Parking Doorbell")
         #expect(camera.rtspURL == "rtsp://admin:pw@192.168.0.169/Preview_01_main")
-        #expect(camera.detectionConfidenceOverride == 0.45)
+        #expect(camera.detectionClassConfidences == [.person: 0.45, .animal: 0.45, .vehicle: 0.45, .text: 0.45])
         #expect(camera.resolution.isEmpty) // the old "Live" placeholder is cleared
         #expect(camera.recordingMode == .off)
         #expect(try db.settings().recordingRetentionDays == 30)

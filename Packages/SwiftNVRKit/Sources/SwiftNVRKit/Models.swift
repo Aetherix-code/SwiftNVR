@@ -176,21 +176,24 @@ public struct NormalizedPoint: Codable, Sendable, Hashable {
 // MARK: - Camera
 
 /// Full set of detection settings used by one camera: its overrides where set, otherwise
-/// the global defaults from Settings → Detection.
+/// the global defaults from Settings → Detection. Every field is filled in by
+/// `Camera.resolvedDetectionOverride(global:)`.
 public struct DetectionOverride: Sendable, Hashable {
     public var enabledObjects: [ObjectClass]
-    public var confidence: Double
+    /// Minimum Vision confidence per class. Motion is not included: motion detections
+    /// have no Vision confidence to threshold.
+    public var classConfidences: [ObjectClass: Double]
     public var minObjectSize: Double
     public var detectionFPS: Int
 
     public init(
         enabledObjects: [ObjectClass],
-        confidence: Double,
+        classConfidences: [ObjectClass: Double],
         minObjectSize: Double,
         detectionFPS: Int
     ) {
         self.enabledObjects = enabledObjects
-        self.confidence = confidence
+        self.classConfidences = classConfidences
         self.minObjectSize = minObjectSize
         self.detectionFPS = detectionFPS
     }
@@ -207,7 +210,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var isDetecting: Bool
     public var sortOrder: Int
     public var detectionObjectsOverride: [ObjectClass]?
-    public var detectionConfidenceOverride: Double?
+    /// Per-class confidence thresholds for this camera, overlaying the global ones.
+    public var detectionClassConfidences: [ObjectClass: Double]?
     public var detectionMinObjectSizeOverride: Double?
     public var detectionFPSOverride: Int?
     public var rtspURL: String
@@ -232,7 +236,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         isDetecting: Bool = true,
         sortOrder: Int = 0,
         detectionObjectsOverride: [ObjectClass]? = nil,
-        detectionConfidenceOverride: Double? = nil,
+        detectionClassConfidences: [ObjectClass: Double]? = nil,
         detectionMinObjectSizeOverride: Double? = nil,
         detectionFPSOverride: Int? = nil,
         rtspURL: String,
@@ -251,7 +255,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.isDetecting = isDetecting
         self.sortOrder = sortOrder
         self.detectionObjectsOverride = detectionObjectsOverride
-        self.detectionConfidenceOverride = detectionConfidenceOverride
+        self.detectionClassConfidences = detectionClassConfidences
         self.detectionMinObjectSizeOverride = detectionMinObjectSizeOverride
         self.detectionFPSOverride = detectionFPSOverride
         self.rtspURL = rtspURL
@@ -272,7 +276,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     /// True when any detection setting is overridden for this camera.
     public var hasCustomDetection: Bool {
         detectionObjectsOverride != nil
-            || detectionConfidenceOverride != nil
+            || detectionClassConfidences != nil
             || detectionMinObjectSizeOverride != nil
             || detectionFPSOverride != nil
     }
@@ -286,10 +290,21 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     }
 
     /// Overrides merged on top of the global defaults, with every field filled in.
+    /// Per-class thresholds layer camera over global; classes missing from both fall
+    /// back to the global base confidence.
     public func resolvedDetectionOverride(global: AppSettings) -> DetectionOverride {
-        DetectionOverride(
+        var thresholds = global.classConfidences
+        for objectClass in ObjectClass.allCases where objectClass != .motion && thresholds[objectClass] == nil {
+            thresholds[objectClass] = global.confidence
+        }
+        if let detectionClassConfidences {
+            for (objectClass, value) in detectionClassConfidences {
+                thresholds[objectClass] = value
+            }
+        }
+        return DetectionOverride(
             enabledObjects: Self.normalizedObjects(detectionObjectsOverride ?? global.enabledObjects),
-            confidence: detectionConfidenceOverride ?? global.confidence,
+            classConfidences: thresholds,
             minObjectSize: detectionMinObjectSizeOverride ?? global.minObjectSize,
             detectionFPS: detectionFPSOverride ?? global.detectionFPS
         )
@@ -301,7 +316,13 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
 public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
     public var id: String
     public var title: String
+    /// Primary (first-detected) class. Kept for single-class displays and filtering fallbacks.
     public var objectClass: ObjectClass
+    /// Every object class detected while this event was open, in first-seen order. An event
+    /// spans the whole moment several objects are present together (e.g. a person and an
+    /// animal), so this can hold more than one class. `face` is never a class here: it is a
+    /// tag on the person detection.
+    public var objectClasses: [ObjectClass]
     public var confidence: Double
     public var cameraID: String
     public var cameraName: String
@@ -323,6 +344,7 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
         id: String,
         title: String,
         objectClass: ObjectClass,
+        objectClasses: [ObjectClass]? = nil,
         confidence: Double,
         cameraID: String,
         cameraName: String,
@@ -339,6 +361,7 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
         self.id = id
         self.title = title
         self.objectClass = objectClass
+        self.objectClasses = objectClasses?.isEmpty == false ? objectClasses! : [objectClass]
         self.confidence = confidence
         self.cameraID = cameraID
         self.cameraName = cameraName
@@ -355,11 +378,25 @@ public struct DetectionEvent: Identifiable, Codable, Sendable, Hashable {
 
     public var objectLabel: String { objectClass.title }
 
+    /// All detected classes as one label, e.g. "Person + Animal".
+    public var classesLabel: String {
+        let titles = objectClasses.map(\.title)
+        guard titles.count > 1 else { return titles.first ?? objectLabel }
+        return titles.dropLast().joined(separator: " + ") + " + " + titles.last!
+    }
+
+    public var hasMultipleClasses: Bool { objectClasses.count > 1 }
+
+    /// Whether this event involved `objectClass` at any point.
+    public func contains(_ objectClass: ObjectClass) -> Bool {
+        objectClasses.contains(objectClass) || self.objectClass == objectClass
+    }
+
     public var hasFaceTag: Bool { tags.contains("face") }
 
     public var confidenceText: String { String(format: "%.2f", confidence) }
 
-    public var detectionText: String { "\(objectClass.identifier) \(confidenceText)" }
+    public var detectionText: String { "\(classesLabel) \(confidenceText)" }
 }
 
 // MARK: - Regions (zones & masks)
@@ -416,8 +453,17 @@ public struct CameraRegion: Identifiable, Codable, Sendable, Hashable {
 public struct AppSettings: Codable, Sendable, Hashable {
     public var id: Int = 1
 
+    /// Fallback confidence threshold for classes without a per-class entry.
     public var confidence: Double = 0.55
-    public var minObjectSize: Double = 0.3
+    /// Minimum Vision confidence per class. Vision's animal model is less calibrated
+    /// than the human one, so animals default lower than people.
+    public var classConfidences: [ObjectClass: Double] = [
+        .person: 0.5,
+        .animal: 0.35,
+        .vehicle: 0.45,
+        .text: 0.5,
+    ]
+    public var minObjectSize: Double = 0.1
     public var detectionFPS: Int = 5
     public var enabledObjects: [ObjectClass] = [.person, .animal]
     /// Recordings older than this many days are deleted.
@@ -438,6 +484,11 @@ public struct AppSettings: Codable, Sendable, Hashable {
     public var backupRetentionCount: Int = 7
 
     public init() {}
+
+    /// Minimum Vision confidence for `objectClass`: its per-class entry, else the base.
+    public func confidence(for objectClass: ObjectClass) -> Double {
+        classConfidences[objectClass] ?? confidence
+    }
 
     public func isObjectEnabled(_ object: ObjectClass) -> Bool {
         enabledObjects.contains(object)

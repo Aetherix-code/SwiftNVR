@@ -83,7 +83,7 @@ struct HistoryScreen: View {
         model.events.filter { event in
             guard matchesDate(event.startedAt) else { return false }
             if let cameraID, event.cameraID != cameraID { return false }
-            if let objectClass, event.objectClass != objectClass { return false }
+            if let objectClass, !event.contains(objectClass) { return false }
             switch reviewFilter {
             case .all: break
             case .unreviewed: if event.reviewed { return false }

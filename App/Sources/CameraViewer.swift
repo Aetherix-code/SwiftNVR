@@ -600,13 +600,40 @@ private struct TimelineRecordingSpan: Identifiable {
 private let viewerRecordingColor = Color(hex: 0x477FD9)
 private let viewerCyanColor = Color(hex: 0x5AC8FA)
 
-private func eventColor(_ event: DetectionEvent) -> Color {
-    switch event.objectClass {
+private func classColor(_ objectClass: ObjectClass) -> Color {
+    switch objectClass {
     case .person, .face: Theme.amber
     case .animal: Theme.green
     case .vehicle: viewerCyanColor
     case .motion: Theme.purple
     case .text: Theme.blue
+    }
+}
+
+private func eventColor(_ event: DetectionEvent) -> Color {
+    classColor(event.objectClass)
+}
+
+/// Fills a timeline block with one color per detected class, so a multi-detection
+/// event (e.g. person + animal) reads as a segmented bar instead of a single-class
+/// color. Equal segments indicate presence, not each class's exact timing.
+private func fillSegmentedBlock(
+    _ layer: inout GraphicsContext,
+    rect: CGRect,
+    colors: [Color],
+    cornerRadius: CGFloat
+) {
+    guard !colors.isEmpty else { return }
+    guard colors.count > 1, rect.width > CGFloat(colors.count) * 4 else {
+        layer.fill(Path(roundedRect: rect, cornerRadius: cornerRadius), with: .color(colors[0]))
+        return
+    }
+    let segmentWidth = rect.width / CGFloat(colors.count)
+    for (index, color) in colors.enumerated() {
+        let x = rect.minX + segmentWidth * CGFloat(index)
+        let width = index == colors.count - 1 ? rect.maxX - x : segmentWidth - 1
+        let segment = CGRect(x: x, y: rect.minY, width: max(1, width), height: rect.height)
+        layer.fill(Path(roundedRect: segment, cornerRadius: min(2, cornerRadius)), with: .color(color))
     }
 }
 
@@ -900,7 +927,7 @@ struct CameraTimelinePanel: View {
         if viewer.mode == .live {
             meta = "Following now · click or drag the timeline to enter playback"
         } else if let activeEvent {
-            meta = "\(activeEvent.objectClass.title) event at \(CameraViewerModel.clockString(activeEvent.startedAt)) · \(hasRecording ? "recording available" : "no recording")"
+            meta = "\(activeEvent.classesLabel) event at \(CameraViewerModel.clockString(activeEvent.startedAt)) · \(hasRecording ? "recording available" : "no recording")"
         } else if hasRecording {
             meta = "Recording · \(CameraViewerModel.clockString(playheadDate))"
         } else {
@@ -1136,7 +1163,12 @@ private struct ViewerTimelineOverview: View {
                 let x = min(startX, max(0, width - blockWidth))
                 let y = trackTop + 5 + CGFloat(block.lane) * 14
                 let rect = CGRect(x: x, y: y, width: blockWidth, height: 12)
-                layer.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(eventColor(block.event)))
+                fillSegmentedBlock(
+                    &layer,
+                    rect: rect,
+                    colors: block.event.objectClasses.map { classColor($0) },
+                    cornerRadius: 3
+                )
             }
             // Recording lane background + spans
             let recordRect = CGRect(x: 0, y: trackTop + 40, width: width, height: 18)
@@ -1335,9 +1367,14 @@ private struct ViewerTimelineDetail: View {
                 let endX = CGFloat((b - windowStart) / span) * width
                 let blockWidth = max(4, endX - startX)
                 let rect = CGRect(x: startX, y: eventsTop, width: blockWidth, height: 20)
-                layer.fill(Path(roundedRect: rect, cornerRadius: 4), with: .color(eventColor(block.event)))
-                if blockWidth > 30 {
-                    let label = Text(block.event.objectClass.title)
+                fillSegmentedBlock(
+                    &layer,
+                    rect: rect,
+                    colors: block.event.objectClasses.map { classColor($0) },
+                    cornerRadius: 4
+                )
+                if blockWidth > (block.event.hasMultipleClasses ? 84 : 30) {
+                    let label = Text(block.event.classesLabel)
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(Color(hex: 0x0B111A))
                     layer.draw(label, at: CGPoint(x: rect.minX + 5, y: rect.midY), anchor: .leading)

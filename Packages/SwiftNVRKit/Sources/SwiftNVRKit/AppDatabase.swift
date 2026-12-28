@@ -56,7 +56,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -78,7 +78,7 @@ public final class AppDatabase: @unchecked Sendable {
                         isDetecting INTEGER NOT NULL,
                         sortOrder INTEGER NOT NULL,
                         detectionObjectsOverride TEXT,
-                        detectionConfidenceOverride REAL,
+                        detectionClassConfidences TEXT,
                         detectionMinObjectSizeOverride REAL,
                         detectionFPSOverride INTEGER,
                         rtspURL TEXT NOT NULL,
@@ -108,6 +108,7 @@ public final class AppDatabase: @unchecked Sendable {
                     CREATE TABLE app_settings (
                         id INTEGER PRIMARY KEY,
                         confidence REAL NOT NULL,
+                        classConfidences TEXT NOT NULL DEFAULT '',
                         minObjectSize REAL NOT NULL,
                         detectionFPS INTEGER NOT NULL,
                         enabledObjects TEXT NOT NULL,
@@ -137,7 +138,9 @@ public final class AppDatabase: @unchecked Sendable {
                         resolution: legacy.resolution,
                         isDetecting: legacy.isDetecting,
                         sortOrder: index,
-                        detectionConfidenceOverride: legacy.confidenceOverride,
+                        detectionClassConfidences: legacy.confidenceOverride.map { value in
+                            [.person: value, .animal: value, .vehicle: value, .text: value]
+                        },
                         rtspURL: legacy.rtspURL
                     )
                     try insertCamera(camera)
@@ -497,6 +500,69 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v21") {
+                try connection.transaction {
+                    // Multi-detection events: one event can span several object classes
+                    // (e.g. person + animal). Existing rows fall back to their single
+                    // objectClass when the column is empty.
+                    let eventTables = try connection.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'event'"
+                    ) { $0.string(0) }
+                    if !eventTables.isEmpty {
+                        let eventColumns = try connection.query("PRAGMA table_info(event)") { $0.string(1) }
+                        if !eventColumns.contains("objectClasses") {
+                            try connection.execute("ALTER TABLE event ADD COLUMN objectClasses TEXT NOT NULL DEFAULT '[]'")
+                        }
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v21"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
+
+            if !applied.contains("v22") {
+                try connection.transaction {
+                    // Per-class confidence thresholds: global map on app_settings and a
+                    // per-camera override map. Existing single-value camera overrides are
+                    // expanded to every class so their tuning is preserved.
+                    let cameraTables = try connection.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'camera'"
+                    ) { $0.string(0) }
+                    if !cameraTables.isEmpty {
+                        let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                        if !cameraColumns.contains("detectionClassConfidences") {
+                            try connection.execute("ALTER TABLE camera ADD COLUMN detectionClassConfidences TEXT")
+                        }
+                        if cameraColumns.contains("detectionConfidenceOverride") {
+                            let legacy = try connection.query(
+                                "SELECT id, detectionConfidenceOverride FROM camera WHERE detectionConfidenceOverride IS NOT NULL AND detectionClassConfidences IS NULL"
+                            ) { ($0.string(0), $0.double(1)) }
+                            for (id, value) in legacy {
+                                let map: [ObjectClass: Double] = [.person: value, .animal: value, .vehicle: value, .text: value]
+                                try connection.run(
+                                    "UPDATE camera SET detectionClassConfidences = ? WHERE id = ?",
+                                    [.text(try encode(map)), .text(id)]
+                                )
+                            }
+                        }
+                    }
+                    let settingsTables = try connection.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+                    ) { $0.string(0) }
+                    if !settingsTables.isEmpty {
+                        let settingsColumns = try connection.query("PRAGMA table_info(app_settings)") { $0.string(1) }
+                        if !settingsColumns.contains("classConfidences") {
+                            try connection.execute("ALTER TABLE app_settings ADD COLUMN classConfidences TEXT NOT NULL DEFAULT ''")
+                        }
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v22"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -606,13 +672,16 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.query("""
                 SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
-                       detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
+                       detectionObjectsOverride, detectionClassConfidences, detectionMinObjectSizeOverride,
                        detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
                        homeKitEnabled
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
                     try decode([ObjectClass].self, from: $0)
+                }
+                let classConfidences: [ObjectClass: Double]? = try row.optionalString(9).map {
+                    try decode([ObjectClass: Double].self, from: $0)
                 }
                 return Camera(
                     id: row.string(0),
@@ -624,7 +693,7 @@ public final class AppDatabase: @unchecked Sendable {
                     isDetecting: row.bool(6),
                     sortOrder: row.int(7),
                     detectionObjectsOverride: objectsOverride,
-                    detectionConfidenceOverride: row.optionalDouble(9),
+                    detectionClassConfidences: classConfidences,
                     detectionMinObjectSizeOverride: row.optionalDouble(10),
                     detectionFPSOverride: row.optionalInt(11),
                     rtspURL: row.string(12),
@@ -641,7 +710,7 @@ public final class AppDatabase: @unchecked Sendable {
     private func insertCamera(_ camera: Camera) throws {
         try connection.run("""
             INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
-                               detectionObjectsOverride, detectionConfidenceOverride, detectionMinObjectSizeOverride,
+                               detectionObjectsOverride, detectionClassConfidences, detectionMinObjectSizeOverride,
                                detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
                                homeKitEnabled)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -649,7 +718,7 @@ public final class AppDatabase: @unchecked Sendable {
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
                 detectionObjectsOverride = excluded.detectionObjectsOverride,
-                detectionConfidenceOverride = excluded.detectionConfidenceOverride,
+                detectionClassConfidences = excluded.detectionClassConfidences,
                 detectionMinObjectSizeOverride = excluded.detectionMinObjectSizeOverride,
                 detectionFPSOverride = excluded.detectionFPSOverride,
                 rtspURL = excluded.rtspURL, detectionURL = excluded.detectionURL, recordingMode = excluded.recordingMode,
@@ -665,7 +734,7 @@ public final class AppDatabase: @unchecked Sendable {
                 .int(camera.isDetecting ? 1 : 0),
                 .int(camera.sortOrder),
                 camera.detectionObjectsOverride.map { .text((try? encode($0)) ?? "[]") } ?? .null,
-                camera.detectionConfidenceOverride.map { .double($0) } ?? .null,
+                camera.detectionClassConfidences.map { .text((try? encode($0)) ?? "{}") } ?? .null,
                 camera.detectionMinObjectSizeOverride.map { .double($0) } ?? .null,
                 camera.detectionFPSOverride.map { .int($0) } ?? .null,
                 .text(camera.rtspURL),
@@ -695,15 +764,18 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.query("""
                 SELECT id, title, objectClass, confidence, cameraID, cameraName, boxes, startedAt, duration,
-                       zone, reviewed, summary, snapshotPath, tags, inInbox
+                       zone, reviewed, summary, snapshotPath, tags, inInbox, objectClasses
                 FROM event ORDER BY startedAt DESC
                 """) { row in
                 let boxes: [BoundingBox] = try decode([BoundingBox].self, from: row.string(6))
                 let tags: [String] = (try? decode([String].self, from: row.string(13))) ?? []
+                let primary = ObjectClass(rawValue: row.string(2)) ?? .person
+                let storedClasses: [ObjectClass] = (try? decode([ObjectClass].self, from: row.string(15))) ?? []
                 return DetectionEvent(
                     id: row.string(0),
                     title: row.string(1),
-                    objectClass: ObjectClass(rawValue: row.string(2)) ?? .person,
+                    objectClass: primary,
+                    objectClasses: storedClasses.isEmpty ? [primary] : storedClasses,
                     confidence: row.double(3),
                     cameraID: row.string(4),
                     cameraName: row.string(5),
@@ -724,11 +796,12 @@ public final class AppDatabase: @unchecked Sendable {
     public func saveEvent(_ event: DetectionEvent) throws {
         try withLock {
             try connection.run("""
-                INSERT INTO event (id, title, objectClass, confidence, cameraID, cameraName, boxes, startedAt,
-                                   duration, zone, reviewed, summary, snapshotPath, tags, inInbox)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO event (id, title, objectClass, objectClasses, confidence, cameraID, cameraName, boxes,
+                                   startedAt, duration, zone, reviewed, summary, snapshotPath, tags, inInbox)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
-                    title = excluded.title, objectClass = excluded.objectClass, confidence = excluded.confidence,
+                    title = excluded.title, objectClass = excluded.objectClass,
+                    objectClasses = excluded.objectClasses, confidence = excluded.confidence,
                     cameraID = excluded.cameraID, cameraName = excluded.cameraName, boxes = excluded.boxes,
                     startedAt = excluded.startedAt, duration = excluded.duration, zone = excluded.zone,
                     reviewed = excluded.reviewed, summary = excluded.summary, snapshotPath = excluded.snapshotPath,
@@ -737,6 +810,7 @@ public final class AppDatabase: @unchecked Sendable {
                     .text(event.id),
                     .text(event.title),
                     .text(event.objectClass.rawValue),
+                    .text(try encode(event.objectClasses)),
                     .double(event.confidence),
                     .text(event.cameraID),
                     .text(event.cameraName),
@@ -831,22 +905,27 @@ public final class AppDatabase: @unchecked Sendable {
     public func settings() throws -> AppSettings {
         let stored: AppSettings? = try withLock {
             try connection.query("""
-                SELECT confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount
+                SELECT confidence, classConfidences, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount
                 FROM app_settings WHERE id = 1
                 """) { row in
                 var settings = AppSettings()
                 settings.confidence = row.double(0)
-                settings.minObjectSize = row.double(1)
-                settings.detectionFPS = row.int(2)
-                settings.enabledObjects = Camera.normalizedObjects(try decode([ObjectClass].self, from: row.string(3)))
-                settings.recordingRetentionDays = row.int(4)
-                settings.storageLimitGB = row.int(5)
-                settings.appearance = AppAppearance(rawValue: row.string(6)) ?? .system
-                settings.recordingSegmentMinutes = row.int(7)
-                settings.motionSensitivity = MotionSensitivity(rawValue: row.string(8)) ?? .low
-                settings.backupEnabled = row.bool(9)
-                settings.backupInterval = BackupInterval(rawValue: row.string(10)) ?? .daily
-                settings.backupRetentionCount = row.int(11)
+                if !row.string(1).isEmpty,
+                   let decoded: [ObjectClass: Double] = try? decode([ObjectClass: Double].self, from: row.string(1)),
+                   !decoded.isEmpty {
+                    settings.classConfidences = decoded
+                }
+                settings.minObjectSize = row.double(2)
+                settings.detectionFPS = row.int(3)
+                settings.enabledObjects = Camera.normalizedObjects(try decode([ObjectClass].self, from: row.string(4)))
+                settings.recordingRetentionDays = row.int(5)
+                settings.storageLimitGB = row.int(6)
+                settings.appearance = AppAppearance(rawValue: row.string(7)) ?? .system
+                settings.recordingSegmentMinutes = row.int(8)
+                settings.motionSensitivity = MotionSensitivity(rawValue: row.string(9)) ?? .low
+                settings.backupEnabled = row.bool(10)
+                settings.backupInterval = BackupInterval(rawValue: row.string(11)) ?? .daily
+                settings.backupRetentionCount = row.int(12)
                 return settings
             }.first
         }
@@ -1030,10 +1109,11 @@ public final class AppDatabase: @unchecked Sendable {
     public func saveSettings(_ settings: AppSettings) throws {
         try withLock {
             try connection.run("""
-                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO app_settings (id, confidence, classConfidences, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
-                    confidence = excluded.confidence, minObjectSize = excluded.minObjectSize,
+                    confidence = excluded.confidence, classConfidences = excluded.classConfidences,
+                    minObjectSize = excluded.minObjectSize,
                     detectionFPS = excluded.detectionFPS, enabledObjects = excluded.enabledObjects,
                     recordingRetentionDays = excluded.recordingRetentionDays,
                     storageLimitGB = excluded.storageLimitGB,
@@ -1045,6 +1125,7 @@ public final class AppDatabase: @unchecked Sendable {
                     backupRetentionCount = excluded.backupRetentionCount
                 """, [
                     .double(settings.confidence),
+                    .text(try encode(settings.classConfidences)),
                     .double(settings.minObjectSize),
                     .int(settings.detectionFPS),
                     .text(try encode(settings.enabledObjects)),

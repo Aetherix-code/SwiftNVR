@@ -15,8 +15,8 @@ struct CameraEditorView: View {
     @State private var isDetecting = true
     @State private var useCustomDetection = false
     @State private var customObjects: [ObjectClass] = []
-    @State private var confidenceOverride = 0.55
-    @State private var minObjectSizeOverride = 0.3
+    @State private var classConfidences: [ObjectClass: Double] = [:]
+    @State private var minObjectSizeOverride = 0.1
     @State private var fpsIndex = 1
     @State private var recordingMode: RecordingMode = .off
     @State private var useONVIFMotionTrigger = false
@@ -182,18 +182,30 @@ struct CameraEditorView: View {
                         }
                         .padding(.bottom, 4)
 
-                        SliderRow(
-                            label: "Confidence",
-                            value: $confidenceOverride,
-                            range: 0.1...0.95,
-                            display: String(format: "%.2f", confidenceOverride)
-                        )
+                        ForEach([ObjectClass.person, .animal, .vehicle, .text], id: \.self) { objectClass in
+                            SliderRow(
+                                label: "\(objectClass.title) confidence",
+                                value: Binding(
+                                    get: { classConfidences[objectClass] ?? model.settings.confidence(for: objectClass) },
+                                    set: { classConfidences[objectClass] = $0 }
+                                ),
+                                range: 0.1...0.95,
+                                display: String(format: "%.2f", classConfidences[objectClass] ?? model.settings.confidence(for: objectClass))
+                            )
+                        }
+                        Text("Lower confidence is more sensitive (more detections, more false positives); higher is stricter.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text3)
+                            .padding(.top, 1)
+                            .padding(.bottom, 5)
                         SliderRow(
                             label: "Min object size",
                             value: $minObjectSizeOverride,
                             range: 0.05...2.0,
                             display: String(format: "%.1f%%", minObjectSizeOverride)
                         )
+                        MinObjectSizePreview(cameraID: cameraID, minObjectSizePercent: $minObjectSizeOverride)
+                            .padding(.top, 2)
                         HStack(spacing: 10) {
                             Text("Detection rate").font(.system(size: 12.5)).foregroundStyle(Theme.text2)
                             Spacer(minLength: 8)
@@ -223,7 +235,10 @@ struct CameraEditorView: View {
     private var globalDetectionSummary: String {
         let objects = model.settings.enabledObjects.map(\.title).joined(separator: ", ")
         let objectText = objects.isEmpty ? "none" : objects
-        return "Uses the global settings from Settings → Detection: \(objectText), confidence \(String(format: "%.2f", model.settings.confidence)), \(model.settings.detectionFPS) fps."
+        let thresholds = [ObjectClass.person, .animal, .vehicle, .text]
+            .map { "\($0.title) \(String(format: "%.2f", model.settings.confidence(for: $0)))" }
+            .joined(separator: " · ")
+        return "Uses the global settings from Settings → Detection: \(objectText); thresholds \(thresholds); min size \(String(format: "%.1f%%", model.settings.minObjectSize)), \(model.settings.detectionFPS) fps."
     }
 
     private func toggleCustomObject(_ object: ObjectClass) {
@@ -424,7 +439,7 @@ struct CameraEditorView: View {
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
         useCustomDetection = camera.hasCustomDetection
         customObjects = Camera.normalizedObjects(resolved.enabledObjects)
-        confidenceOverride = resolved.confidence
+        classConfidences = resolved.classConfidences
         minObjectSizeOverride = resolved.minObjectSize
         fpsIndex = [2, 5, 10].firstIndex(of: resolved.detectionFPS) ?? 1
     }
@@ -434,7 +449,7 @@ struct CameraEditorView: View {
         let override: DetectionOverride? = useCustomDetection
             ? DetectionOverride(
                 enabledObjects: customObjects,
-                confidence: confidenceOverride,
+                classConfidences: classConfidences,
                 minObjectSize: minObjectSizeOverride,
                 detectionFPS: [2, 5, 10][fpsIndex]
             )
@@ -455,5 +470,91 @@ struct CameraEditorView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// Snapshot of the camera being edited with a box whose area equals the chosen
+/// minimum object size, so the slider's effect is visible before saving. Uses the
+/// camera's most recent event snapshot; when it has none, a fresh frame is
+/// captured from the live stream instead of showing a stock image.
+struct MinObjectSizePreview: View {
+    @Environment(AppModel.self) private var model
+    let cameraID: String
+    @Binding var minObjectSizePercent: Double
+
+    /// Fresh frame captured from the live stream when no event snapshot exists.
+    @State private var capturedImage: CGImage?
+
+    /// Most recent snapshot captured from this camera.
+    private var cameraSnapshot: CGImage? {
+        guard let event = model.events(forCamera: cameraID).first(where: { $0.snapshotPath != nil }) else {
+            return nil
+        }
+        return model.snapshotImage(for: event)
+    }
+
+    private var displayImage: CGImage? { cameraSnapshot ?? capturedImage }
+
+    private func captureLiveFrame() {
+        if cameraSnapshot == nil {
+            capturedImage = model.frameStore.latestImage(for: cameraID)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { geo in
+                ZStack {
+                    if let displayImage {
+                        // Fit, never fill: a snapshot with a non-16:9 aspect (e.g. 4:3)
+                        // letterboxes instead of being cropped.
+                        Image(decorative: displayImage, scale: 1)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                    } else {
+                        Color(hex: 0x0B0F15)
+                        Text("Waiting for a live frame…")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.text2)
+                    }
+                    // The image is centered and letterboxed; measure the box against
+                    // the displayed image rect, not the container.
+                    let imageAspect = displayImage.map { Double($0.width) / Double($0.height) } ?? 16.0 / 9.0
+                    let containerAspect = Double(geo.size.width) / max(1, Double(geo.size.height))
+                    let displayedSize: CGSize = imageAspect > containerAspect
+                        ? CGSize(width: geo.size.width, height: geo.size.width / imageAspect)
+                        : CGSize(width: geo.size.height * imageAspect, height: geo.size.height)
+                    // Box area = minObjectSizePercent of the displayed frame, person-like aspect.
+                    let fraction = min(1, max(0, minObjectSizePercent / 100))
+                    let aspect: CGFloat = 0.55
+                    let height = min(displayedSize.height, sqrt(displayedSize.width * displayedSize.height * fraction / aspect))
+                    let width = min(displayedSize.width, height * aspect)
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(Theme.amber, lineWidth: 2)
+                        .frame(width: width, height: height)
+                        .background(Theme.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                    Text(String(format: "%.1f%%", minObjectSizePercent))
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Theme.amber)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color(hex: 0x0B0F15).opacity(0.75), in: Capsule())
+                        .position(x: geo.size.width / 2, y: geo.size.height / 2 - height / 2 - 10)
+                }
+            }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.line, lineWidth: 1))
+
+            Text(cameraSnapshot != nil
+                 ? "Snapshot from this camera: detections smaller than this box are ignored."
+                 : capturedImage != nil
+                    ? "Live frame captured just now: detections smaller than this box are ignored."
+                    : "Waiting for a live frame from this camera.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.text3)
+        }
+        .onAppear(perform: captureLiveFrame)
     }
 }
