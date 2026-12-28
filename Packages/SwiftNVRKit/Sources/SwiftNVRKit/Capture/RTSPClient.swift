@@ -1,5 +1,18 @@
+import CryptoKit
 import Foundation
 import Network
+import Security
+
+/// Controls TLS certificate verification for `rtsps://` connections.
+public enum RTSPTLSTrustPolicy: Sendable, Hashable {
+    /// Standard system TLS trust evaluation (default).
+    case system
+    /// Trusts only a server whose leaf certificate SHA-256 DER digest matches the given bytes.
+    /// Useful for local LAN cameras/NVRs using self-signed certificates.
+    case pinnedSHA256(Data)
+    /// Accepts any server certificate without verification. Only use for explicit local testing.
+    case allowUntrusted
+}
 
 /// Minimal RTSP client for H.264 cameras over TCP-interleaved RTP.
 /// Uses Network.framework directly — no ffmpeg, go2rtc or other helpers.
@@ -22,14 +35,18 @@ public struct RTSPMediaPacket: Sendable, Hashable {
 
 public final class RTSPClient: @unchecked Sendable {
     public let url: RTSPURL
+    public let tlsTrustPolicy: RTSPTLSTrustPolicy
 
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "app.swiftnvr.rtsp")
+    private let stateLock = NSLock()
     private var buffer = Data()
     private var queuedRTP: [RTSPMediaPacket] = []
     private var cseq = 0
     private var sessionID: String?
+    private var contentBase: String?
     private var isConnected = false
+    private var isStopped = false
 
     private enum AuthState {
         case none
@@ -38,20 +55,99 @@ public final class RTSPClient: @unchecked Sendable {
     }
     private var authState: AuthState = .none
 
-    public init(url: RTSPURL) {
+    public init(url: RTSPURL, tlsTrustPolicy: RTSPTLSTrustPolicy = .system) {
         self.url = url
+        self.tlsTrustPolicy = tlsTrustPolicy
         let host = NWEndpoint.Host(url.host)
-        let port = NWEndpoint.Port(rawValue: UInt16(url.port)) ?? 554
-        self.connection = NWConnection(host: host, port: port, using: .tcp)
+        let defaultPort: NWEndpoint.Port = url.isTLS ? 322 : 554
+        let port = NWEndpoint.Port(rawValue: UInt16(url.port)) ?? defaultPort
+        let parameters = Self.makeParameters(isTLS: url.isTLS, trustPolicy: tlsTrustPolicy)
+        self.connection = NWConnection(host: host, port: port, using: parameters)
+    }
+
+    /// Builds TCP or TLS network parameters for RTSP/RTSPS.
+    ///
+    /// Defaults to standard system trust evaluation. Self-signed LAN cameras should opt into
+    /// `.pinnedSHA256(_:)` rather than disabling verification globally.
+    static func makeParameters(isTLS: Bool, trustPolicy: RTSPTLSTrustPolicy = .system) -> NWParameters {
+        guard isTLS else { return .tcp }
+        let tlsOptions = NWProtocolTLS.Options()
+        switch trustPolicy {
+        case .system:
+            break
+        case .pinnedSHA256(let expectedDigest):
+            sec_protocol_options_set_verify_block(
+                tlsOptions.securityProtocolOptions,
+                { _, secTrust, completion in
+                    let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
+                    guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+                          let leaf = chain.first else {
+                        completion(false)
+                        return
+                    }
+                    let certData = SecCertificateCopyData(leaf) as Data
+                    let digest = Data(SHA256.hash(data: certData))
+                    completion(digest == expectedDigest)
+                },
+                DispatchQueue.global(qos: .userInitiated)
+            )
+        case .allowUntrusted:
+            sec_protocol_options_set_verify_block(
+                tlsOptions.securityProtocolOptions,
+                { _, _, completion in
+                    completion(true)
+                },
+                DispatchQueue.global(qos: .userInitiated)
+            )
+        }
+        return NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
     }
 
     deinit {
-        connection.cancel()
+        stop()
     }
 
     public func stop() {
-        connection.cancel()
+        let shouldCancel: Bool
+        stateLock.lock()
         isConnected = false
+        shouldCancel = !isStopped
+        isStopped = true
+        stateLock.unlock()
+        if shouldCancel {
+            connection.cancel()
+        }
+    }
+
+    private func setConnected(_ connected: Bool) {
+        stateLock.lock()
+        isConnected = connected && !isStopped
+        stateLock.unlock()
+    }
+
+    private func setSessionID(_ id: String?) {
+        stateLock.lock()
+        sessionID = id
+        stateLock.unlock()
+    }
+
+    private func currentSessionID() -> String? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return sessionID
+    }
+
+    private func keepAliveSnapshot() -> (connected: Bool, sessionID: String?) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return (isConnected && !isStopped, sessionID)
+    }
+
+    private func nextCSeq() -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        cseq += 1
+        return cseq
     }
 
     // MARK: - Handshake
@@ -65,6 +161,10 @@ public final class RTSPClient: @unchecked Sendable {
 
         let describe = try await request("DESCRIBE", headers: ["Accept": "application/sdp"])
         guard describe.statusCode == 200 else { throw CaptureError.rtspError(method: "DESCRIBE", status: describe.statusCode) }
+        if let base = describe.headers["content-base"] ?? describe.headers["content-location"],
+           !base.trimmingCharacters(in: .whitespaces).isEmpty {
+            contentBase = base.trimmingCharacters(in: .whitespaces)
+        }
         guard var info = SDPParser.parse(String(decoding: describe.body, as: UTF8.self)) else {
             throw CaptureError.unsupportedStream("The camera's SDP has no H.264 video track.")
         }
@@ -72,7 +172,7 @@ public final class RTSPClient: @unchecked Sendable {
         let setup = try await request("SETUP", url: resolveControl(info.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"])
         guard setup.statusCode == 200 else { throw CaptureError.rtspError(method: "SETUP", status: setup.statusCode) }
         if let header = setup.headers["session"] {
-            sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+            setSessionID(header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) })
         }
 
         // Optional AAC audio track on interleaved channels 2-3. If the camera rejects the
@@ -80,24 +180,50 @@ public final class RTSPClient: @unchecked Sendable {
         if let audio = info.audio {
             let audioSetup = try await request("SETUP", url: resolveControl(audio.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=2-3"])
             if audioSetup.statusCode == 200 {
-                if let header = audioSetup.headers["session"], sessionID == nil {
-                    sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+                if let header = audioSetup.headers["session"], currentSessionID() == nil {
+                    setSessionID(header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) })
                 }
             } else {
                 info.audio = nil
             }
         }
 
-        let play = try await request("PLAY", headers: ["Range": "npt=0.000-"])
+        let play = try await request("PLAY", url: contentBase ?? url.baseURL, headers: ["Range": "npt=0.000-"])
         guard play.statusCode == 200 else { throw CaptureError.rtspError(method: "PLAY", status: play.statusCode) }
         return info
     }
 
     private func resolveControl(_ control: String?) -> String {
-        let base = url.baseURL
-        guard let control, !control.isEmpty, control != "*" else { return base }
-        if control.lowercased().hasPrefix("rtsp://") || control.lowercased().hasPrefix("rtsps://") { return control }
-        return base.hasSuffix("/") ? base + control : base + "/" + control
+        Self.resolveControl(control, baseURL: url.baseURL, contentBase: contentBase)
+    }
+
+    /// Resolves an SDP `a=control:` value against `contentBase` (from `DESCRIBE`'s
+    /// `Content-Base`/`Content-Location`) or the request's `baseURL` per RFC 2326 §C.1.1.
+    /// Query strings and fragments are stripped from the base before appending relative paths so
+    /// query-bearing URLs like `rtsps://host:7441/stream?token=1` resolve `trackID=0` correctly.
+    static func resolveControl(_ control: String?, baseURL: String, contentBase: String? = nil) -> String {
+        let trimmedBase = (contentBase?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 } ?? baseURL
+        guard let rawControl = control?.trimmingCharacters(in: .whitespaces),
+              !rawControl.isEmpty,
+              rawControl != "*" else {
+            return trimmedBase
+        }
+        let lower = rawControl.lowercased()
+        if lower.hasPrefix("rtsp://") || lower.hasPrefix("rtsps://") {
+            return rawControl
+        }
+        let withoutFragment = trimmedBase.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        let withoutQuery = String(withoutFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0])
+        if rawControl.hasPrefix("/") {
+            if let schemeRange = withoutQuery.range(of: "://") {
+                let afterScheme = withoutQuery[schemeRange.upperBound...]
+                if let slash = afterScheme.firstIndex(of: "/") {
+                    return String(withoutQuery[..<slash]) + rawControl
+                }
+            }
+            return withoutQuery + rawControl
+        }
+        return withoutQuery.hasSuffix("/") ? withoutQuery + rawControl : withoutQuery + "/" + rawControl
     }
 
     // MARK: - Streaming
@@ -155,7 +281,7 @@ public final class RTSPClient: @unchecked Sendable {
     // MARK: - Connection plumbing
 
     private func connect() async throws {
-        if isConnected { return }
+        if keepAliveSnapshot().connected { return }
         let once = OnceContinuation()
         connection.stateUpdateHandler = { state in
             switch state {
@@ -173,7 +299,7 @@ public final class RTSPClient: @unchecked Sendable {
         }
         connection.start(queue: queue)
         try await once.wait()
-        isConnected = true
+        setConnected(true)
         // Keep the handler so a later failure is visible through receive errors; no continuation left.
     }
 
@@ -193,15 +319,16 @@ public final class RTSPClient: @unchecked Sendable {
     /// streaming past its session timeout. Safe to call while `nextPacket()` is running: it only
     /// writes to the connection; the server's reply is consumed by `nextPacket()`.
     public func sendKeepAlive() async throws {
-        guard isConnected, let sessionID else { return }
-        cseq += 1
-        let target = url.baseURL
+        let state = keepAliveSnapshot()
+        guard state.connected, let activeSessionID = state.sessionID else { return }
+        let seq = nextCSeq()
+        let target = contentBase ?? url.baseURL
         let authorization = authorizationHeader(method: "GET_PARAMETER", uri: target)
         let message = RTSPMessage.request(
             method: "GET_PARAMETER",
             url: target,
-            cseq: cseq,
-            headers: ["Session": sessionID],
+            cseq: seq,
+            headers: ["Session": activeSessionID],
             authorization: authorization
         )
         try await send(message)
@@ -288,15 +415,15 @@ public final class RTSPClient: @unchecked Sendable {
     }
 
     private func sendRequest(_ method: String, url target: String, headers: [String: String]) async throws -> RTSPResponse {
-        cseq += 1
+        let seq = nextCSeq()
         var merged = headers
-        if let sessionID {
-            merged["Session"] = sessionID
+        if let activeSessionID = currentSessionID() {
+            merged["Session"] = activeSessionID
         }
         let message = RTSPMessage.request(
             method: method,
             url: target,
-            cseq: cseq,
+            cseq: seq,
             headers: merged,
             authorization: authorizationHeader(method: method, uri: target)
         )
@@ -394,30 +521,47 @@ public final class RTSPClient: @unchecked Sendable {
     }
 }
 
-/// Resumes a continuation at most once, ignoring later connection state changes.
+/// Resumes a continuation at most once, storing an early result if the state callback fires
+/// before `wait()` installs the continuation.
 private final class OnceContinuation: @unchecked Sendable {
     private var continuation: CheckedContinuation<Void, Error>?
+    private var pendingResult: Result<Void, Error>?
+    private var completed = false
     private let lock = NSLock()
 
     func resume() {
-        lock.lock()
-        let current = continuation
-        continuation = nil
-        lock.unlock()
-        current?.resume()
+        resolve(.success(()))
     }
 
     func resume(throwing error: Error) {
+        resolve(.failure(error))
+    }
+
+    private func resolve(_ result: Result<Void, Error>) {
         lock.lock()
+        guard !completed else {
+            lock.unlock()
+            return
+        }
+        completed = true
         let current = continuation
         continuation = nil
+        if current == nil {
+            pendingResult = result
+        }
         lock.unlock()
-        current?.resume(throwing: error)
+        current?.resume(with: result)
     }
 
     func wait() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             lock.lock()
+            if let result = pendingResult {
+                pendingResult = nil
+                lock.unlock()
+                continuation.resume(with: result)
+                return
+            }
             self.continuation = continuation
             lock.unlock()
         }
