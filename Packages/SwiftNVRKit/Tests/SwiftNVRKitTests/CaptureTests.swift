@@ -937,4 +937,341 @@ struct CaptureTests {
         #expect(decoder.dimensions?.width == 640)
         #expect(decoder.dimensions?.height == 360)
     }
+
+    @Test("SDP parser extracts H.265/HEVC track and binds fmtp/framesize to the chosen payload type")
+    func sdpH265Parsing() throws {
+        let vps = Data([0x40, 0x01, 0x0C, 0x01])
+        let sps = Data([0x42, 0x01, 0x01, 0x01])
+        let pps = Data([0x44, 0x01, 0xC1, 0x72])
+        let sdp = [
+            "v=0",
+            "m=video 0 RTP/AVP 96",
+            "a=fmtp:96 sprop-vps=\(vps.base64EncodedString()); sprop-sps=\(sps.base64EncodedString()); sprop-pps=\(pps.base64EncodedString())",
+            "a=framesize:96 1920-1080",
+            "a=rtpmap:96 H265/90000",
+            "a=fmtp:97 sprop-parameter-sets=AAAA",
+            "a=framesize:97 320-240",
+            "a=control:trackID=0",
+            "",
+        ].joined(separator: "\r\n")
+
+        let info = try #require(SDPParser.parse(sdp))
+        #expect(info.codec == .h265)
+        #expect(info.payloadType == 96)
+        #expect(info.clockRate == 90000)
+        #expect(info.control == "trackID=0")
+        #expect(info.vps == [vps])
+        #expect(info.sps == [sps])
+        #expect(info.pps == [pps])
+        #expect(info.width == 1920)
+        #expect(info.height == 1080)
+        #expect(!info.usesDONL)
+
+        // Separate m=video sections reusing payload type 96 must never leak attributes.
+        let dualTrackSDP = [
+            "v=0",
+            "m=video 0 RTP/AVP 96",
+            "a=rtpmap:96 H265/90000",
+            "a=fmtp:96 sprop-vps=\(vps.base64EncodedString()); sprop-sps=\(sps.base64EncodedString()); sprop-pps=\(pps.base64EncodedString())",
+            "a=framesize:96 3840-2160",
+            "a=control:main",
+            "m=video 0 RTP/AVP 96",
+            "a=rtpmap:96 H265/90000",
+            "a=fmtp:96 sprop-max-don-diff=2; sprop-pps=AAAA",
+            "a=framesize:96 640-360",
+            "a=control:sub",
+            "",
+        ].joined(separator: "\r\n")
+        let mainInfo = try #require(SDPParser.parse(dualTrackSDP))
+        #expect(mainInfo.control == "main")
+        #expect(mainInfo.width == 3840)
+        #expect(mainInfo.height == 2160)
+        #expect(mainInfo.pps == [pps])
+        #expect(!mainInfo.usesDONL)
+
+        let donlSDP = [
+            "v=0",
+            "m=video 0 RTP/AVP 96",
+            "a=rtpmap:96 H265/90000",
+            "a=fmtp:96 sprop-max-don-diff=4",
+            "",
+        ].joined(separator: "\r\n")
+        #expect(try #require(SDPParser.parse(donlSDP)).usesDONL)
+
+        // Out-of-range RTP payload types (outside 0...127) must be rejected.
+        for badPT in [-1, 128, 256] {
+            let badSDP = [
+                "v=0",
+                "m=video 0 RTP/AVP \(badPT)",
+                "a=rtpmap:\(badPT) H265/90000",
+                "",
+            ].joined(separator: "\r\n")
+            #expect(SDPParser.parse(badSDP) == nil)
+        }
+    }
+
+    @Test("H.265 depacketizer reassembles single NAL, AP and FU packets and drops broken fragments")
+    func h265Depacketization() throws {
+        // VPS (32), SPS (33), PPS (34)
+        let vps = Data([0x40, 0x01, 0x0C, 0x01])
+        let sps = Data([0x42, 0x01, 0x01, 0x01, 0xAA])
+        let pps = Data([0x44, 0x01, 0xC1, 0x72])
+        // Large IDR_W_RADL (type 19 -> header byte0 = 19 << 1 = 0x26, byte1 = 0x01)
+        var largeIDR = Data([0x26, 0x01])
+        largeIDR.append(Data(repeating: 0x3C, count: 2500))
+        // Small TRAIL_R (type 1 -> header byte0 = 0x02, byte1 = 0x01)
+        let smallSlice = Data([0x02, 0x01, 0xDE, 0xAD])
+
+        var depacketizer = H265Depacketizer()
+        var sequence: UInt16 = 10
+
+        // AP (type 48 -> byte0 = 48 << 1 = 0x60, byte1 = 0x01)
+        var apPayload = Data([0x60, 0x01])
+        for nal in [vps, sps, pps] {
+            let len = UInt16(nal.count)
+            apPayload.append(UInt8(len >> 8))
+            apPayload.append(UInt8(len & 0xFF))
+            apPayload.append(nal)
+        }
+        let apPacket = RTPTestPacketizer.packet(payload: apPayload, marker: false, timestamp: 500, sequence: sequence)
+        sequence &+= 1
+        let apOptional = depacketizer.push(apPacket)
+        let apResult = try #require(apOptional)
+        #expect(apResult.nalUnits == [vps, sps, pps])
+        #expect(!apResult.endOfAccessUnit)
+        #expect(!apResult.hadDiscontinuity)
+
+        // FU (type 49 -> byte0 = 49 << 1 = 0x62, byte1 = 0x01) for largeIDR + single NAL for smallSlice
+        let body = [UInt8](largeIDR.dropFirst(2))
+        let fuHeader0: UInt8 = (largeIDR[0] & 0x81) | (49 << 1)
+        let fuHeader1: UInt8 = largeIDR[1]
+        let fuType: UInt8 = (largeIDR[0] >> 1) & 0x3F
+        let split = body.count / 2
+        var fuStart = Data([fuHeader0, fuHeader1, 0x80 | fuType])
+        fuStart.append(contentsOf: body[..<split])
+        var fuEnd = Data([fuHeader0, fuHeader1, 0x40 | fuType])
+        fuEnd.append(contentsOf: body[split...])
+
+        #expect(depacketizer.push(RTPTestPacketizer.packet(payload: fuStart, marker: false, timestamp: 500, sequence: sequence)) == nil)
+        sequence &+= 1
+        let idrOptional = depacketizer.push(RTPTestPacketizer.packet(payload: fuEnd, marker: false, timestamp: 500, sequence: sequence))
+        let idrResult = try #require(idrOptional)
+        sequence &+= 1
+        #expect(idrResult.nalUnits == [largeIDR])
+        // Intermediate FU suppression must NOT be reported as a discontinuity.
+        #expect(!idrResult.hadDiscontinuity)
+
+        let sliceOptional = depacketizer.push(RTPTestPacketizer.packet(payload: smallSlice, marker: true, timestamp: 500, sequence: sequence))
+        let sliceResult = try #require(sliceOptional)
+        sequence &+= 1
+        #expect(sliceResult.nalUnits == [smallSlice])
+        #expect(sliceResult.endOfAccessUnit)
+
+        // Sequence gap mid-FU discards the incomplete fragment cleanly.
+        #expect(depacketizer.push(RTPTestPacketizer.packet(payload: fuStart, marker: false, timestamp: 900, sequence: sequence)) == nil)
+        sequence &+= 2 // simulate lost packet
+        #expect(depacketizer.push(RTPTestPacketizer.packet(payload: fuEnd, marker: false, timestamp: 900, sequence: sequence)) == nil)
+
+        // Truncated AP is rejected atomically with no partial NALs emitted.
+        var badAP = Data([0x60, 0x01])
+        badAP.append(contentsOf: [0x00, 0x04, 0x40, 0x01, 0x0C, 0x01]) // valid NAL
+        badAP.append(contentsOf: [0x00, 0x10, 0x42, 0x01]) // truncated length
+        #expect(depacketizer.push(RTPTestPacketizer.packet(payload: badAP, marker: true, timestamp: 1200, sequence: sequence)) == nil)
+    }
+
+    @Test("VideoToolbox H.265 decoder turns an encoded HEVC stream into pixel buffers")
+    func videoToolboxH265RoundTrip() throws {
+        let stream = try H265TestEncoder.makeStream(frameCount: 4)
+        #expect(stream.accessUnits.count == 4)
+
+        let decoder = H265Decoder()
+        #expect(try decoder.decode(accessUnit: [stream.vps, stream.sps, stream.pps]).isEmpty)
+        #expect(decoder.dimensions?.width == 640)
+        #expect(decoder.dimensions?.height == 360)
+
+        // Non-IRAP slices before the first keyframe are skipped without failing.
+        if stream.accessUnits.count > 1 {
+            #expect(try decoder.decode(accessUnit: stream.accessUnits[1]).isEmpty)
+        }
+
+        var frames: [CVPixelBuffer] = []
+        for accessUnit in stream.accessUnits {
+            frames += try decoder.decode(accessUnit: accessUnit)
+        }
+        #expect(frames.count == stream.accessUnits.count)
+        let first = try #require(frames.first)
+        #expect(CVPixelBufferGetWidth(first) == 640)
+        #expect(CVPixelBufferGetHeight(first) == 360)
+        #expect(CVPixelBufferGetPixelFormatType(first) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+
+        // Resetting retains cached parameter sets and rebuilds the session on identical sets.
+        decoder.reset()
+        #expect(decoder.dimensions == nil)
+        var afterReset: [CVPixelBuffer] = []
+        for accessUnit in stream.accessUnits {
+            afterReset += try decoder.decode(accessUnit: accessUnit)
+        }
+        #expect(afterReset.count == stream.accessUnits.count)
+        #expect(decoder.dimensions?.width == 640)
+        #expect(decoder.dimensions?.height == 360)
+    }
+}
+
+// MARK: - H.265 test encoder (VideoToolbox)
+
+/// Produces a real H.265 (HEVC) elementary stream with VideoToolbox so capture and recorder
+/// tests need no binary fixtures.
+final class H265TestEncoder: @unchecked Sendable {
+    struct Stream {
+        let vps: Data
+        let sps: Data
+        let pps: Data
+        /// NAL units per frame (video slices only).
+        let accessUnits: [[Data]]
+    }
+
+    private let lock = NSLock()
+    private var encoded: [CMSampleBuffer] = []
+
+    static func makeStream(width: Int = 640, height: Int = 360, frameCount: Int = 4) throws -> Stream {
+        try H265TestEncoder().encode(width: width, height: height, frameCount: frameCount)
+    }
+
+    private func encode(width: Int, height: Int, frameCount: Int) throws -> Stream {
+        var session: VTCompressionSession?
+        let createStatus = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: Int32(width),
+            height: Int32(height),
+            codecType: kCMVideoCodecType_HEVC,
+            encoderSpecification: nil,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &session
+        )
+        guard createStatus == noErr, let session else {
+            throw NSError(domain: "H265TestEncoder", code: Int(createStatus), userInfo: [NSLocalizedDescriptionKey: "VTCompressionSessionCreate failed"])
+        }
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
+        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: NSNumber(value: 5))
+        VTCompressionSessionPrepareToEncodeFrames(session)
+
+        for frameIndex in 0..<frameCount {
+            let pixelBuffer = try Self.makePixelBuffer(width: width, height: height, frameIndex: frameIndex)
+            let status = VTCompressionSessionEncodeFrame(
+                session,
+                imageBuffer: pixelBuffer,
+                presentationTimeStamp: CMTime(value: CMTimeValue(frameIndex), timescale: 30),
+                duration: CMTime(value: 1, timescale: 30),
+                frameProperties: nil,
+                infoFlagsOut: nil
+            ) { [weak self] status, _, sampleBuffer in
+                guard status == noErr, let sampleBuffer, let self else { return }
+                self.lock.lock()
+                self.encoded.append(sampleBuffer)
+                self.lock.unlock()
+            }
+            guard status == noErr else {
+                throw NSError(domain: "H265TestEncoder", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "VTCompressionSessionEncodeFrame failed"])
+            }
+        }
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid)
+        VTCompressionSessionInvalidate(session)
+
+        var buffers: [CMSampleBuffer] = []
+        for _ in 0..<100 {
+            lock.lock()
+            buffers = encoded
+            lock.unlock()
+            if buffers.count >= frameCount { break }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        guard let first = buffers.first else {
+            throw NSError(domain: "H265TestEncoder", code: -1, userInfo: [NSLocalizedDescriptionKey: "No HEVC frames were encoded"])
+        }
+        let (vps, sps, pps, _) = Self.parse(first)
+        guard let vps, let sps, let pps else {
+            throw NSError(domain: "H265TestEncoder", code: -2, userInfo: [NSLocalizedDescriptionKey: "Encoded HEVC stream has no VPS/SPS/PPS"])
+        }
+
+        var accessUnits: [[Data]] = []
+        for buffer in buffers {
+            let (_, _, _, nals) = Self.parse(buffer)
+            if !nals.isEmpty { accessUnits.append(nals) }
+        }
+        return Stream(vps: vps, sps: sps, pps: pps, accessUnits: accessUnits)
+    }
+
+    private static func makePixelBuffer(width: Int, height: Int, frameIndex: Int) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+        ]
+        let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes as CFDictionary, &buffer)
+        guard status == kCVReturnSuccess, let buffer else {
+            throw NSError(domain: "H265TestEncoder", code: Int(status))
+        }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let context = CGContext(
+            data: CVPixelBufferGetBaseAddress(buffer),
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        ) else {
+            throw NSError(domain: "H265TestEncoder", code: -3)
+        }
+        let shade = 0.15 + 0.18 * CGFloat(frameIndex % 4)
+        context.setFillColor(CGColor(red: shade, green: 0.35, blue: 0.55, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.setFillColor(CGColor(red: 0.92, green: 0.85, blue: 0.72, alpha: 1))
+        context.fill(CGRect(x: 60 + 50 * (frameIndex % 4), y: 40, width: 160, height: 100))
+        return buffer
+    }
+
+    private static func parse(_ sampleBuffer: CMSampleBuffer) -> (vps: Data?, sps: Data?, pps: Data?, nalUnits: [Data]) {
+        var vps: Data?
+        var sps: Data?
+        var pps: Data?
+        if let format = CMSampleBufferGetFormatDescription(sampleBuffer) {
+            var count = 0
+            CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(format, parameterSetIndex: 0, parameterSetPointerOut: nil, parameterSetSizeOut: nil, parameterSetCountOut: &count, nalUnitHeaderLengthOut: nil)
+            for index in 0..<count {
+                var pointer: UnsafePointer<UInt8>?
+                var size = 0
+                let status = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(format, parameterSetIndex: index, parameterSetPointerOut: &pointer, parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+                guard status == noErr, let pointer else { continue }
+                let data = Data(bytes: pointer, count: size)
+                guard let first = data.first else { continue }
+                switch (first >> 1) & 0x3F {
+                case 32: vps = data
+                case 33: sps = data
+                case 34: pps = data
+                default: break
+                }
+            }
+        }
+        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return (vps, sps, pps, []) }
+        let totalLength = CMBlockBufferGetDataLength(block)
+        guard totalLength > 0 else { return (vps, sps, pps, []) }
+        var bytes = [UInt8](repeating: 0, count: totalLength)
+        let copyStatus = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: totalLength, destination: &bytes)
+        guard copyStatus == kCMBlockBufferNoErr else { return (vps, sps, pps, []) }
+        var nalUnits: [Data] = []
+        var offset = 0
+        while offset + 4 <= totalLength {
+            let length = Int(bytes[offset]) << 24 | Int(bytes[offset + 1]) << 16 | Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3])
+            offset += 4
+            guard length > 0, offset + length <= totalLength else { break }
+            nalUnits.append(Data(bytes[offset..<(offset + length)]))
+            offset += length
+        }
+        return (vps, sps, pps, nalUnits)
+    }
 }

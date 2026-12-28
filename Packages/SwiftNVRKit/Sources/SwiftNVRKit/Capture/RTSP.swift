@@ -156,51 +156,78 @@ public struct RTSPAudioInfo: Sendable, Hashable {
     }
 }
 
+/// Video codec carried by an RTSP stream.
+public enum RTSPVideoCodec: String, Sendable, Hashable {
+    case h264
+    case h265
+
+    public var displayName: String {
+        switch self {
+        case .h264: "H.264"
+        case .h265: "H.265"
+        }
+    }
+}
+
 /// Video stream details parsed from an SDP description (plus the AAC audio track, if present).
 public struct RTSPStreamInfo: Sendable, Hashable {
     public var control: String?
     public var payloadType: Int
     public var clockRate: Int
+    public var codec: RTSPVideoCodec
+    public var vps: [Data]
     public var sps: [Data]
     public var pps: [Data]
     public var width: Int?
     public var height: Int?
     public var audio: RTSPAudioInfo?
+    /// True when the SDP declared a nonzero `sprop-max-don-diff` (RFC 7798 DONL/DOND interleaving).
+    public var usesDONL: Bool
 
     public init(
         control: String? = nil,
         payloadType: Int,
         clockRate: Int = 90000,
+        codec: RTSPVideoCodec = .h264,
+        vps: [Data] = [],
         sps: [Data] = [],
         pps: [Data] = [],
         width: Int? = nil,
         height: Int? = nil,
-        audio: RTSPAudioInfo? = nil
+        audio: RTSPAudioInfo? = nil,
+        usesDONL: Bool = false
     ) {
         self.control = control
         self.payloadType = payloadType
         self.clockRate = clockRate
+        self.codec = codec
+        self.vps = vps
         self.sps = sps
         self.pps = pps
         self.width = width
         self.height = height
         self.audio = audio
+        self.usesDONL = usesDONL
     }
 }
 
 enum SDPParser {
-    /// Finds the first H.264 video track and (when present) the AAC audio track.
+    /// Finds the first supported H.264 or H.265 video track and (when present) the audio track.
+    /// Each `m=video` section is parsed independently so attributes never leak across tracks that
+    /// reuse the same dynamic payload type (commonly 96).
     static func parse(_ sdp: String) -> RTSPStreamInfo? {
         enum Section { case none, video, audio }
 
+        struct VideoTrack {
+            var control: String?
+            var rtpmap: [Int: (codec: RTSPVideoCodec, clockRate: Int)] = [:]
+            var fmtpByPT: [Int: [String: String]] = [:]
+            var framesizeByPT: [Int: (width: Int, height: Int)] = [:]
+            var orderedPayloadTypes: [Int] = []
+        }
+
         var section: Section = .none
-        var payloadType: Int?
-        var clockRate = 90000
-        var control: String?
-        var sps: [Data] = []
-        var pps: [Data] = []
-        var width: Int?
-        var height: Int?
+        var videoTracks: [VideoTrack] = []
 
         var audioPayloadType: Int?
         var audioCodec: RTSPAudioCodec = .aac
@@ -217,7 +244,7 @@ enum SDPParser {
             if line.hasPrefix("m=") {
                 if line.hasPrefix("m=video") {
                     section = .video
-                    if let last = line.split(separator: " ").last, let pt = Int(last) { payloadType = pt }
+                    videoTracks.append(VideoTrack())
                 } else if line.hasPrefix("m=audio") {
                     section = .audio
                     // Only expose an audio track once a supported AAC rtpmap is seen below.
@@ -232,36 +259,50 @@ enum SDPParser {
 
             switch section {
             case .video:
+                guard !videoTracks.isEmpty else { continue }
+                let trackIndex = videoTracks.count - 1
                 if line.hasPrefix("a=control:") {
-                    control = String(line.dropFirst("a=control:".count))
+                    videoTracks[trackIndex].control = String(line.dropFirst("a=control:".count))
                 } else if line.hasPrefix("a=rtpmap:") {
-                    // a=rtpmap:96 H264/90000
+                    // a=rtpmap:96 H264/90000 or a=rtpmap:96 H265/90000
                     let value = String(line.dropFirst("a=rtpmap:".count))
                     let parts = value.split(separator: " ")
-                    guard parts.count >= 2, let pt = Int(parts[0]) else { continue }
-                    let codec = parts[1].split(separator: "/")
-                    guard codec.first?.uppercased().hasPrefix("H264") == true else { continue }
-                    payloadType = pt
-                    if codec.count >= 2, let rate = Int(codec[1]) { clockRate = rate }
+                    guard parts.count >= 2, let pt = Int(parts[0]), (0...127).contains(pt) else { continue }
+                    let codecParts = parts[1].split(separator: "/")
+                    guard let name = codecParts.first?.uppercased() else { continue }
+                    let matched: RTSPVideoCodec?
+                    if name.hasPrefix("H264") {
+                        matched = .h264
+                    } else if name.hasPrefix("H265") || name.hasPrefix("HEVC") {
+                        matched = .h265
+                    } else {
+                        matched = nil
+                    }
+                    guard let matched else { continue }
+                    let clockRate = codecParts.count >= 2 ? (Int(codecParts[1]) ?? 90000) : 90000
+                    if videoTracks[trackIndex].rtpmap[pt] == nil {
+                        videoTracks[trackIndex].orderedPayloadTypes.append(pt)
+                    }
+                    videoTracks[trackIndex].rtpmap[pt] = (matched, clockRate)
                 } else if line.hasPrefix("a=fmtp:") {
                     let value = String(line.dropFirst("a=fmtp:".count))
                     let parts = value.split(separator: " ", maxSplits: 1).map(String.init)
-                    guard parts.count == 2 else { continue }
+                    guard parts.count == 2, let pt = Int(parts[0]) else { continue }
+                    var params = videoTracks[trackIndex].fmtpByPT[pt] ?? [:]
                     for rawParameter in parts[1].split(separator: ";") {
                         let parameter = rawParameter.trimmingCharacters(in: .whitespaces)
                         let kv = parameter.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                        guard kv.count == 2, kv[0] == "sprop-parameter-sets" else { continue }
-                        let sets = kv[1].split(separator: ",").compactMap { Data(base64Encoded: String($0)) }
-                        if let first = sets.first { sps = [first] }
-                        if sets.count > 1 { pps = Array(sets[1...]) }
+                        guard kv.count == 2 else { continue }
+                        params[kv[0].lowercased()] = kv[1]
                     }
+                    videoTracks[trackIndex].fmtpByPT[pt] = params
                 } else if line.hasPrefix("a=framesize:") {
                     // a=framesize:96 1920-1080
-                    if let size = line.split(separator: " ").last?.split(separator: "-"), size.count == 2,
-                       let w = Int(size[0]), let h = Int(size[1]) {
-                        width = w
-                        height = h
-                    }
+                    let parts = line.dropFirst("a=framesize:".count).split(separator: " ")
+                    guard parts.count >= 2, let pt = Int(parts[0]) else { continue }
+                    let size = parts[1].split(separator: "-")
+                    guard size.count == 2, let w = Int(size[0]), let h = Int(size[1]) else { continue }
+                    videoTracks[trackIndex].framesizeByPT[pt] = (w, h)
                 }
 
             case .audio:
@@ -310,7 +351,40 @@ enum SDPParser {
             }
         }
 
-        guard let payloadType else { return nil }
+        guard let selectedTrack = videoTracks.first(where: { !$0.orderedPayloadTypes.isEmpty }),
+              let payloadType = selectedTrack.orderedPayloadTypes.first,
+              let videoMeta = selectedTrack.rtpmap[payloadType] else {
+            return nil
+        }
+
+        var vps: [Data] = []
+        var sps: [Data] = []
+        var pps: [Data] = []
+        var usesDONL = false
+        if let params = selectedTrack.fmtpByPT[payloadType] {
+            switch videoMeta.codec {
+            case .h264:
+                if let raw = params["sprop-parameter-sets"] {
+                    let sets = raw.split(separator: ",").compactMap { Data(base64Encoded: String($0)) }
+                    if let first = sets.first { sps = [first] }
+                    if sets.count > 1 { pps = Array(sets[1...]) }
+                }
+            case .h265:
+                if let raw = params["sprop-max-don-diff"], let donDiff = Int(raw), donDiff > 0 {
+                    usesDONL = true
+                }
+                if let raw = params["sprop-vps"] {
+                    vps = raw.split(separator: ",").compactMap { Data(base64Encoded: String($0)) }
+                }
+                if let raw = params["sprop-sps"] {
+                    sps = raw.split(separator: ",").compactMap { Data(base64Encoded: String($0)) }
+                }
+                if let raw = params["sprop-pps"] {
+                    pps = raw.split(separator: ",").compactMap { Data(base64Encoded: String($0)) }
+                }
+            }
+        }
+        let framesize = selectedTrack.framesizeByPT[payloadType]
 
         var audio: RTSPAudioInfo?
         if let audioPayloadType {
@@ -328,14 +402,17 @@ enum SDPParser {
             )
         }
         return RTSPStreamInfo(
-            control: control,
+            control: selectedTrack.control,
             payloadType: payloadType,
-            clockRate: clockRate,
+            clockRate: videoMeta.clockRate,
+            codec: videoMeta.codec,
+            vps: vps,
             sps: sps,
             pps: pps,
-            width: width,
-            height: height,
-            audio: audio
+            width: framesize?.width,
+            height: framesize?.height,
+            audio: audio,
+            usesDONL: usesDONL
         )
     }
 

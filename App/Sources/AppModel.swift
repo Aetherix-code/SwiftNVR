@@ -1827,18 +1827,29 @@ final class AppModel {
             detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
         }
 
-        if case .streaming(let width, let height) = update.status, width > 0, height > 0 {
-            let resolution = "\(width)×\(height)"
-            if let index = cameras.firstIndex(where: { $0.id == cameraID }), cameras[index].resolution != resolution {
-                let hadResolution = !cameras[index].resolution.isEmpty
-                let exposed = cameras[index].homeKitEnabled
-                cameras[index].resolution = resolution
-                try? database.saveCamera(cameras[index])
-                if hadResolution && exposed {
-                    homeKitBridge.configNumber += 1
-                    persistHomeKitBridge()
-                    applyHomeKitBridge()
+        if case .streaming(let width, let height) = update.status,
+           let index = cameras.firstIndex(where: { $0.id == cameraID }) {
+            var changed = false
+            if let detectedCodec = update.codec?.displayName, cameras[index].codec != detectedCodec {
+                cameras[index].codec = detectedCodec
+                changed = true
+            }
+            if width > 0, height > 0 {
+                let resolution = "\(width)×\(height)"
+                if cameras[index].resolution != resolution {
+                    let hadResolution = !cameras[index].resolution.isEmpty
+                    let exposed = cameras[index].homeKitEnabled
+                    cameras[index].resolution = resolution
+                    changed = true
+                    if hadResolution && exposed {
+                        homeKitBridge.configNumber += 1
+                        persistHomeKitBridge()
+                        applyHomeKitBridge()
+                    }
                 }
+            }
+            if changed {
+                try? database.saveCamera(cameras[index])
             }
         }
 

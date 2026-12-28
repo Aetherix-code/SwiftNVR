@@ -308,4 +308,62 @@ struct RecorderTests {
         #expect(mp4Files(in: directory, cameraID: "idle-cam").isEmpty)
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("idle-cam").path))
     }
+
+    @Test("continuous mode writes a valid playable H.265 mp4 in pass-through mode")
+    func continuousModeWritesValidHEVCMP4() async throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let stream = try H265TestEncoder.makeStream(width: 640, height: 360, frameCount: 20)
+        let recorder = StreamRecorder(cameraID: "hevc-cam", mode: .continuous, directory: directory, segmentDuration: 60)
+        recorder.configureVideo(codec: .h265)
+        for index in stream.accessUnits.indices {
+            let accessUnit = index == 0 ? [stream.vps, stream.sps, stream.pps] + stream.accessUnits[index] : stream.accessUnits[index]
+            recorder.append(accessUnit: accessUnit, timestamp: frameTime(index))
+        }
+        recorder.finish()
+
+        let files = mp4Files(in: directory, cameraID: "hevc-cam")
+        #expect(files.count == 1)
+        let file = try #require(files.first)
+        let asset = AVURLAsset(url: file)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try #require(videoTracks.first)
+        let descriptions = try await track.load(.formatDescriptions)
+        let format = try #require(descriptions.first)
+        #expect(CMFormatDescriptionGetMediaSubType(format) == kCMVideoCodecType_HEVC)
+        let size = CMVideoFormatDescriptionGetDimensions(format)
+        #expect(size.width == 640)
+        #expect(size.height == 360)
+        #expect(try await decodesFrame(from: file))
+    }
+
+    @Test("events mode clears stale pre-roll when HEVC parameter sets change")
+    func eventsModeClearsPreRollOnHEVCParameterSetChange() throws {
+        let directory = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let streamA = try H265TestEncoder.makeStream(width: 640, height: 360, frameCount: 5)
+        let streamB = try H265TestEncoder.makeStream(width: 320, height: 180, frameCount: 3)
+        let recorder = StreamRecorder(
+            cameraID: "hevc-fmt-cam",
+            mode: .events,
+            directory: directory,
+            segmentDuration: 10,
+            preRoll: 5,
+            postRoll: 1
+        )
+        recorder.configureVideo(codec: .h265)
+        for index in streamA.accessUnits.indices {
+            let unit = index == 0 ? [streamA.vps, streamA.sps, streamA.pps] + streamA.accessUnits[index] : streamA.accessUnits[index]
+            recorder.append(accessUnit: unit, timestamp: frameTime(index))
+        }
+        // New resolution parameter-set update must drop old-format pre-roll so activation
+        // before a new keyframe does not write 640x360 samples under a 320x180 header.
+        recorder.append(accessUnit: [streamB.vps, streamB.sps, streamB.pps], timestamp: frameTime(6))
+        recorder.setObjectsActive(true, at: frameTime(6))
+        #expect(!recorder.isRecording)
+        recorder.finish()
+        #expect(mp4Files(in: directory, cameraID: "hevc-fmt-cam").isEmpty)
+    }
 }

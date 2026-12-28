@@ -384,8 +384,23 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         if passThroughNative {
             videoTranscoder = nil
         } else if let transcodeConfiguration = HAPLegacyVideoTranscodeConfiguration(selected: video) {
-            videoTranscoder = try? HAPLegacyVideoTranscoder(configuration: transcodeConfiguration)
+            do {
+                videoTranscoder = try HAPLegacyVideoTranscoder(configuration: transcodeConfiguration)
+            } catch {
+                homeKitDelegateLog.error("StartStream transcoder init failed camera=\(cameraID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                if cachedParameterSets == nil {
+                    pendingSetups.removeValue(forKey: slot.key)
+                    transport.close()
+                    return .failure(.unableToCommunicate)
+                }
+                videoTranscoder = nil
+            }
         } else {
+            if cachedParameterSets == nil {
+                pendingSetups.removeValue(forKey: slot.key)
+                transport.close()
+                return .failure(.unableToCommunicate)
+            }
             videoTranscoder = nil
         }
         let parameterSets = videoTranscoder == nil ? cachedParameterSets : nil
