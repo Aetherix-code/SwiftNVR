@@ -355,6 +355,12 @@ final class AppModel {
     var backupError: String?
     var backupBusy: Bool = false
 
+    /// Current state of the built-in GitHub Releases update check.
+    var updateStatus: UpdateStatus = .idle
+    @ObservationIgnored private var updateTask: Task<Void, Never>?
+    @ObservationIgnored private let updateChecker = UpdateChecker()
+    @ObservationIgnored private let updateInstaller = UpdateInstaller()
+
     init() {
         var loaded: AppDatabase
         var loadError: String?
@@ -421,6 +427,7 @@ final class AppModel {
         startRecordingsLoop()
         refreshBackupList()
         startBackupLoop()
+        startUpdateLoop()
         if homeKitBridge.enabled {
             applyHomeKitBridge()
         }
@@ -434,6 +441,7 @@ final class AppModel {
         storageLimitTask?.cancel()
         snapshotRepairTask?.cancel()
         backupTask?.cancel()
+        updateTask?.cancel()
         for player in audioPlayers.values { player.reset() }
         audioPlayers.removeAll()
         let handles = pipelines
@@ -729,9 +737,11 @@ final class AppModel {
             homeKitBridge = try database.homeKitBridge()
             // One-time configuration bump for the native-resolution live streaming profile,
             // multi-slot CameraRTPStreamManagement services and stable service IIDs for cached
-            // HomeKit controllers (motion sensor / HKSV subscriptions).
-            if homeKitBridge.liveProfileVersion < 4 {
-                homeKitBridge.liveProfileVersion = 4
+            // HomeKit controllers (motion sensor / HKSV subscriptions). v5: HKSV recording
+            // resolutions are now advertised per camera in its native aspect, so non-16:9
+            // cameras (e.g. 4:3 doorbells) no longer letterbox into a 16:9 recording canvas.
+            if homeKitBridge.liveProfileVersion < 5 {
+                homeKitBridge.liveProfileVersion = 5
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
@@ -2657,6 +2667,77 @@ final class AppModel {
                 if tick % 15 == 0 {
                     self.repairMissingSnapshots()
                 }
+            }
+        }
+    }
+
+    // MARK: - Software updates
+
+    /// What the update check knows right now, surfaced in Settings → General
+    /// and as an indicator in the menu bar.
+    enum UpdateStatus: Equatable {
+        case idle
+        case checking
+        case upToDate(Date)
+        case available(GitHubRelease)
+        case downloading(Double)
+        case installing
+        case failed(String)
+    }
+
+    var currentAppVersion: AppVersion? {
+        guard let text = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else {
+            return nil
+        }
+        return AppVersion(parsing: text)
+    }
+
+    /// Checks GitHub for a newer release. Automatic checks stay quiet on
+    /// failure; manual checks surface the error.
+    func checkForUpdates(manual: Bool = false) async {
+        if case .checking = updateStatus { return }
+        if case .downloading = updateStatus { return }
+        if case .installing = updateStatus { return }
+        guard let current = currentAppVersion else { return }
+        updateStatus = .checking
+        do {
+            switch try await updateChecker.check(currentVersion: current) {
+            case .upToDate:
+                updateStatus = .upToDate(Date())
+            case .available(let release):
+                updateStatus = .available(release)
+            }
+        } catch {
+            updateStatus = manual ? .failed(error.localizedDescription) : .idle
+        }
+    }
+
+    /// Downloads the pending release, verifies it and replaces the installed
+    /// app. On success the app quits and the swap helper relaunches the new
+    /// version; this function only returns when installation fails.
+    func installAvailableUpdate() async {
+        guard case .available(let release) = updateStatus else { return }
+        do {
+            try await updateInstaller.install(release: release) { fraction in
+                self.updateStatus = .downloading(fraction)
+            }
+            updateStatus = .installing
+        } catch {
+            updateStatus = .failed(error.localizedDescription)
+        }
+    }
+
+    /// First check shortly after launch, then every six hours.
+    private func startUpdateLoop() {
+        updateTask?.cancel()
+        updateTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled else { return }
+            await self?.checkForUpdates()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(6 * 3600))
+                guard !Task.isCancelled else { break }
+                await self?.checkForUpdates()
             }
         }
     }

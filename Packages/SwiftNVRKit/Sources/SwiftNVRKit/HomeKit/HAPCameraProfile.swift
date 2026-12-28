@@ -245,6 +245,23 @@ public enum HAPCameraAccessoryBuilder {
         return HAPAccessory(aid: 1, services: [information, protocolInformation])
     }
 
+    /// HKSV recording resolutions for a camera, derived from its live-streaming profile so
+    /// the advertised resolutions keep the camera's native aspect. The previous fixed 16:9
+    /// list letterboxed non-16:9 cameras (e.g. a 4:3 doorbell at 1920×1440 would record
+    /// into a 1920×1080 canvas, leaving large black bars). HKSV caps at 1080p, so tiers
+    /// with a long edge above 1920 are dropped; falls back to the defaults when nothing
+    /// qualifies.
+    private static func recordingResolutions(from streaming: HAPLegacyStreamingProfile) -> [HKSVVideoAttributes] {
+        var seen = Set<String>()
+        var result: [HKSVVideoAttributes] = []
+        for resolution in streaming.resolutions {
+            guard max(resolution.width, resolution.height) <= 1920 else { continue }
+            guard seen.insert("\(resolution.width)x\(resolution.height)").inserted else { continue }
+            result.append(HKSVVideoAttributes(width: resolution.width, height: resolution.height, frameRate: resolution.frameRate))
+        }
+        return result.isEmpty ? HKSVRecordingCapabilities.defaultResolutions : result
+    }
+
     /// Builds one bridged camera accessory with live RTP and classic HomeKit Secure Video services.
     public static func cameraAccessory(aid: Int, spec: HAPCameraAccessorySpec) -> HAPAccessory {
         let builder = NodeBuilder()
@@ -374,7 +391,7 @@ public enum HAPCameraAccessoryBuilder {
                 ),
                 node.characteristic(
                     HAPCharacteristicType.supportedVideoRecordingConfiguration, [.pairedRead, .notify], .tlv8,
-                    value: .string(HKSVRecordingCapabilities.supportedVideoRecordingConfiguration().base64EncodedString())
+                    value: .string(HKSVRecordingCapabilities.supportedVideoRecordingConfiguration(resolutions: recordingResolutions(from: spec.streaming)).base64EncodedString())
                 ),
                 node.characteristic(
                     HAPCharacteristicType.supportedAudioRecordingConfiguration, [.pairedRead, .notify], .tlv8,

@@ -8,9 +8,12 @@
 
 /* Begin PBXBuildFile section */
 		00F79DC6027E9F347C0C26B6 /* SwiftNVRKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5BE8DAC4AF874D2A3E26786D /* SwiftNVRKit */; };
+		02D04291399A549B502F2EE6 /* SoftwareUpdateCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B42F5E9448F8EC2FA34B097 /* SoftwareUpdateCard.swift */; };
+		058D1BD8AEA0D9F23621BC32 /* UpdateInstaller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7308C03956B4BF8416BB4BFB /* UpdateInstaller.swift */; };
 		0B00FF60C92F1BFAA06BBB10 /* SettingsRecordingPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A28060989C7BDA6453F7FFE1 /* SettingsRecordingPanel.swift */; };
 		0B105EFE5F622C8B4507B2BA /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */; };
 		200760EDA8134768A351512F /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E82C2E7B8D28ADD979EF7309 /* FeedView.swift */; };
+		2EEC2C0C08E98D912C67F4C1 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D729EBE9EF1AF9557BC5347 /* UpdateChecker.swift */; };
 		4164D673AD76924DBD67E668 /* InboxScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 194F227E25508FB258D89120 /* InboxScreen.swift */; };
 		4A4A1D5E2EA4064B5E4EA44F /* HomeKitMediaStreaming.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1FD0D2B2A193120D8312162 /* HomeKitMediaStreaming.swift */; };
 		4E2F3547A41BB6B176072E5E /* OnboardingScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB776149E50C766BDCD14C88 /* OnboardingScreen.swift */; };
@@ -42,6 +45,7 @@
 /* Begin PBXFileReference section */
 		1019ED4F9CA5C6D908E92983 /* HistoryScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryScreen.swift; sourceTree = "<group>"; };
 		194F227E25508FB258D89120 /* InboxScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxScreen.swift; sourceTree = "<group>"; };
+		1D729EBE9EF1AF9557BC5347 /* UpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateChecker.swift; sourceTree = "<group>"; };
 		2D691FC3DC16E83C05FD3927 /* CameraTimelineSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraTimelineSection.swift; sourceTree = "<group>"; };
 		2E4E6292206A15E8F8F91CA1 /* SidebarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarView.swift; sourceTree = "<group>"; };
 		37A2E51EF0A4BA9129BA36D5 /* EventVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventVideo.swift; sourceTree = "<group>"; };
@@ -50,9 +54,11 @@
 		43FAEA48339841B8DD8B1B67 /* RecordingExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingExport.swift; sourceTree = "<group>"; };
 		5047B54794E44BBFCD265D06 /* FullScreenCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenCameraView.swift; sourceTree = "<group>"; };
 		72680C73EEB002CD78DFEAA2 /* SwiftNVRKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SwiftNVRKit; path = Packages/SwiftNVRKit; sourceTree = SOURCE_ROOT; };
+		7308C03956B4BF8416BB4BFB /* UpdateInstaller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateInstaller.swift; sourceTree = "<group>"; };
 		7C64E7CF7B94CA97ACDE4D96 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		85E406263E31C50B4394E750 /* Timeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Timeline.swift; sourceTree = "<group>"; };
 		8810577A8307666194A1AA9F /* LiveAudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveAudioPlayer.swift; sourceTree = "<group>"; };
+		8B42F5E9448F8EC2FA34B097 /* SoftwareUpdateCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoftwareUpdateCard.swift; sourceTree = "<group>"; };
 		8C290B00C1F6E7551F7EE6A4 /* RecordingWindowBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingWindowBuilder.swift; sourceTree = "<group>"; };
 		950E40EF263706360FF9898F /* HomeKitSettingsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeKitSettingsPanel.swift; sourceTree = "<group>"; };
 		9BF7CD7EA73C7D7450F72399 /* SettingsBackupPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsBackupPanel.swift; sourceTree = "<group>"; };
@@ -85,6 +91,15 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		11CADD434CB6A2A945B74117 /* Update */ = {
+			isa = PBXGroup;
+			children = (
+				1D729EBE9EF1AF9557BC5347 /* UpdateChecker.swift */,
+				7308C03956B4BF8416BB4BFB /* UpdateInstaller.swift */,
+			);
+			path = Update;
+			sourceTree = "<group>";
+		};
 		22EE3CA6C6D2820C0423C4DA /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -106,6 +121,7 @@
 			isa = PBXGroup;
 			children = (
 				5FBE98E25058B16D5CF2E660 /* Screens */,
+				11CADD434CB6A2A945B74117 /* Update */,
 				D41B944948585B227FFF0424 /* AppModel.swift */,
 				B6D42A458CDD37C330070524 /* CameraViewer.swift */,
 				B1929EFB2FAD02EC7FA7D764 /* DebugSnapshot.swift */,
@@ -141,6 +157,7 @@
 				9BF7CD7EA73C7D7450F72399 /* SettingsBackupPanel.swift */,
 				A28060989C7BDA6453F7FFE1 /* SettingsRecordingPanel.swift */,
 				B1A34F09D44DF7D4FF4E50E7 /* SettingsScreen.swift */,
+				8B42F5E9448F8EC2FA34B097 /* SoftwareUpdateCard.swift */,
 			);
 			path = Screens;
 			sourceTree = "<group>";
@@ -272,8 +289,11 @@
 				0B00FF60C92F1BFAA06BBB10 /* SettingsRecordingPanel.swift in Sources */,
 				BAC5DFE9AF833ED361619C96 /* SettingsScreen.swift in Sources */,
 				0B105EFE5F622C8B4507B2BA /* SidebarView.swift in Sources */,
+				02D04291399A549B502F2EE6 /* SoftwareUpdateCard.swift in Sources */,
 				FE58AC5131C5D929B4A20DF5 /* SwiftNVRApp.swift in Sources */,
 				F9D9B4190D46C11478131614 /* Timeline.swift in Sources */,
+				2EEC2C0C08E98D912C67F4C1 /* UpdateChecker.swift in Sources */,
+				058D1BD8AEA0D9F23621BC32 /* UpdateInstaller.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

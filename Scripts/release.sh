@@ -19,7 +19,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 APP_NAME="SwiftNVR"
-VERSION="${VERSION:-0.1.0}"
+# Default to the project's MARKETING_VERSION so the DMG name matches the app.
+VERSION="${VERSION:-$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' "$ROOT/project.yml" | head -1)}"
+VERSION="${VERSION:-1.0.0}"
 BUILD_DIR="$ROOT/build"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 TEAM_ID="${TEAM_ID:-}"
@@ -117,4 +119,8 @@ if [ "$SIGN_IDENTITY" != "-" ]; then
     fi
 fi
 
-echo "Done: $DMG"
+# SHA-256 for the in-app update checker to verify downloads before installing.
+echo "==> Writing checksum"
+(cd "$BUILD_DIR" && shasum -a 256 "$APP_NAME-$VERSION.dmg" > "$APP_NAME-$VERSION.dmg.sha256")
+
+echo "Done: $DMG (+ $APP_NAME-$VERSION.dmg.sha256)"

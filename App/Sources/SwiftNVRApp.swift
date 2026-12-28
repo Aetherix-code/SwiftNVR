@@ -83,6 +83,17 @@ struct MenuBarMenuView: View {
         Text("\(model.liveCameraCount) of \(model.cameras.count) cameras live")
         Text("\(model.eventsTodayCount) event\(model.eventsTodayCount == 1 ? "" : "s") today")
         Text("CPU \(model.menuBarCPU ?? "—") · RAM \(model.menuBarMemory ?? "—")")
+        if case .available(let release) = model.updateStatus {
+            Divider()
+            Button {
+                model.route = .settings
+                model.settingsPanel = .general
+                openWindow(id: "main")
+                NSApp.activate(ignoringOtherApps: true)
+            } label: {
+                Label("Update available — v\(release.version?.description ?? release.tagName)", systemImage: "arrow.down.circle")
+            }
+        }
         Divider()
         Button("Open SwiftNVR") {
             openWindow(id: "main")

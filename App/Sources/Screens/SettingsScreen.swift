@@ -360,6 +360,7 @@ struct GeneralSettingsPanel: View {
                     }
                 }
             }
+            SoftwareUpdateCard()
             Card {
                 VStack(alignment: .leading, spacing: 12) {
                     CardHeader(

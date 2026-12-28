@@ -200,6 +200,43 @@ struct HAPCameraProfileTests {
         #expect(mixed.accessories.map(\.aid) == [1, 2, 7])
     }
 
+    @Test("HKSV recording resolutions keep the camera's aspect instead of fixed 16:9")
+    func recordingResolutionsMatchCameraAspect() throws {
+        let identity = makeTestIdentity(name: "SwiftNVR Bridge")
+        func advertisedAttributes(_ spec: HAPCameraAccessorySpec) throws -> [HKSVVideoAttributes] {
+            let camera = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: [spec]).accessories[1]
+            let recording = try #require(camera.services.first(where: { $0.type == "204" }))
+            let characteristic = try #require(recording.characteristics.first(where: { $0.type == "206" }))
+            guard case .string(let base64) = characteristic.value,
+                  let data = Data(base64Encoded: base64) else {
+                throw NSError(domain: "test", code: 1)
+            }
+            return try #require(HKSVVideoRecordingConfiguration.decodeSupportedList(data).first).attributes
+        }
+
+        // A 4:3 doorbell must advertise 4:3 resolutions capped at 1920, not 16:9
+        // ones that would letterbox the frame with black bars.
+        let doorbell = HAPCameraAccessorySpec(id: "doorbell", name: "Parking Doorbell", streaming: .live(resolution: "2560×1920"))
+        #expect(try advertisedAttributes(doorbell) == [
+            HKSVVideoAttributes(width: 1920, height: 1440, frameRate: 30),
+            HKSVVideoAttributes(width: 1440, height: 1080, frameRate: 30),
+            HKSVVideoAttributes(width: 1280, height: 960, frameRate: 30),
+            HKSVVideoAttributes(width: 1024, height: 768, frameRate: 30),
+            HKSVVideoAttributes(width: 640, height: 480, frameRate: 30),
+            HKSVVideoAttributes(width: 480, height: 360, frameRate: 30),
+            HKSVVideoAttributes(width: 320, height: 240, frameRate: 15),
+        ])
+
+        let wide = HAPCameraAccessorySpec(id: "wide", name: "Street", streaming: .live(resolution: "3840×2160"))
+        #expect(try advertisedAttributes(wide) == [
+            HKSVVideoAttributes(width: 1920, height: 1080, frameRate: 30),
+            HKSVVideoAttributes(width: 1280, height: 720, frameRate: 30),
+            HKSVVideoAttributes(width: 960, height: 540, frameRate: 30),
+            HKSVVideoAttributes(width: 640, height: 360, frameRate: 30),
+            HKSVVideoAttributes(width: 320, height: 240, frameRate: 15),
+        ])
+    }
+
     @Test("bridge database assigns aids and publishes classic HKSV camera services")
     func bridgeDatabaseShape() throws {
         let identity = makeTestIdentity(name: "SwiftNVR Bridge")
