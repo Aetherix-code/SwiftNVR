@@ -66,7 +66,10 @@ public final class RTSPClient: @unchecked Sendable {
         let describe = try await request("DESCRIBE", headers: ["Accept": "application/sdp"])
         guard describe.statusCode == 200 else { throw CaptureError.rtspError(method: "DESCRIBE", status: describe.statusCode) }
         guard var info = SDPParser.parse(String(decoding: describe.body, as: UTF8.self)) else {
-            throw CaptureError.unsupportedStream("The camera's SDP has no H.264 video track.")
+            throw CaptureError.unsupportedStream("The camera's SDP has no H.264 or H.265 video track.")
+        }
+        if info.usesDONL {
+            throw CaptureError.unsupportedStream("This H.265 stream uses RFC 7798 DONL/DOND interleaving (sprop-max-don-diff > 0), which is not supported yet.")
         }
 
         let setup = try await request("SETUP", url: resolveControl(info.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"])

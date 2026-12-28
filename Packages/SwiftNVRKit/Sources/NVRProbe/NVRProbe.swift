@@ -44,18 +44,29 @@ struct NVRProbe {
         do {
             let info = try await client.start()
             print("✓ RTSP handshake succeeded — authentication accepted")
-            print("  Video: payload type \(info.payloadType), clock \(info.clockRate), control \(info.control ?? "-")")
-            print("  Size: \(info.width.map(String.init) ?? "?")×\(info.height.map(String.init) ?? "?") · SPS/PPS in SDP: \(info.sps.count)/\(info.pps.count)")
+            print("  Video: \(info.codec.displayName) payload type \(info.payloadType), clock \(info.clockRate), control \(info.control ?? "-")")
+            if info.codec == .h265 {
+                print("  Size: \(info.width.map(String.init) ?? "?")×\(info.height.map(String.init) ?? "?") · VPS/SPS/PPS in SDP: \(info.vps.count)/\(info.sps.count)/\(info.pps.count)")
+            } else {
+                print("  Size: \(info.width.map(String.init) ?? "?")×\(info.height.map(String.init) ?? "?") · SPS/PPS in SDP: \(info.sps.count)/\(info.pps.count)")
+            }
             if let audio = info.audio {
                 print("  Audio: AAC payload type \(audio.payloadType), \(audio.clockRate) Hz, \(audio.channels) ch, control \(audio.control ?? "-"), config \(audio.config?.count ?? 0) byte(s)")
             } else {
                 print("  Audio: none in SDP (or audio SETUP was rejected)")
             }
 
-            var depacketizer = H264Depacketizer()
-            let decoder = H264Decoder()
-            if !info.sps.isEmpty || !info.pps.isEmpty {
-                _ = try? decoder.decode(accessUnit: info.sps + info.pps)
+            var h264Depacketizer = info.codec == .h264 ? H264Depacketizer() : nil
+            var h265Depacketizer = info.codec == .h265 ? H265Depacketizer(payloadType: UInt8(info.payloadType)) : nil
+            let h264Decoder = info.codec == .h264 ? H264Decoder() : nil
+            let h265Decoder = info.codec == .h265 ? H265Decoder() : nil
+            let parameterSets = info.vps + info.sps + info.pps
+            if !parameterSets.isEmpty {
+                if let h264Decoder {
+                    _ = try? h264Decoder.decode(accessUnit: parameterSets)
+                } else if let h265Decoder {
+                    _ = try? h265Decoder.decode(accessUnit: parameterSets)
+                }
             }
             var audioDepacketizer = info.audio.map {
                 AACDepacketizer(payloadType: $0.payloadType, sizeLength: $0.sizeLength, indexLength: $0.indexLength, indexDeltaLength: $0.indexDeltaLength)
@@ -87,11 +98,20 @@ struct NVRProbe {
                     continue
                 }
                 packets += 1
-                guard let result = depacketizer.push(media.payload) else { continue }
+                let depacketized: (nalUnits: [Data], endOfAccessUnit: Bool)?
+                switch info.codec {
+                case .h264:
+                    depacketized = h264Depacketizer?.push(media.payload).map { ($0.nalUnits, $0.endOfAccessUnit) }
+                case .h265:
+                    depacketized = h265Depacketizer?.push(media.payload).map { ($0.nalUnits, $0.endOfAccessUnit) }
+                }
+                guard let result = depacketized else { continue }
                 currentUnit += result.nalUnits
                 guard result.endOfAccessUnit else { continue }
                 accessUnits += 1
-                if let decoded = try? decoder.decode(accessUnit: currentUnit) {
+                if let h264Decoder, let decoded = try? h264Decoder.decode(accessUnit: currentUnit) {
+                    frames += decoded.count
+                } else if let h265Decoder, let decoded = try? h265Decoder.decode(accessUnit: currentUnit) {
                     frames += decoded.count
                 }
                 currentUnit = []
@@ -102,11 +122,11 @@ struct NVRProbe {
             if info.audio != nil {
                 print("  Received \(audioPackets) audio RTP packets → \(audioFrames) AAC frame(s) → \(pcmSamples) PCM samples")
             }
-            if let dimensions = decoder.dimensions {
-                print("  Decoded video: \(dimensions.width)×\(dimensions.height) H.264")
+            if let dimensions = h264Decoder?.dimensions ?? h265Decoder?.dimensions {
+                print("  Decoded video: \(dimensions.width)×\(dimensions.height) \(info.codec.displayName)")
             }
             if frames == 0 {
-                print("✗ No H.264 frames were decoded — SwiftNVR cannot use this stream yet (H.265 is not supported; try the H.264 substream).")
+                print("✗ No \(info.codec.displayName) frames were decoded — check the stream profile or credentials.")
                 client.stop()
                 exit(1)
             }

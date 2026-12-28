@@ -107,6 +107,8 @@ public struct PipelineUpdate: Sendable {
     public let detectionLatencyMs: Double?
     /// Decoded PCM audio for one AAC access unit, when the camera has an audio track.
     public let audio: AudioChunk?
+    /// Video codec reported by the RTSP stream once connected.
+    public let codec: RTSPVideoCodec?
 
     public init(
         status: PipelineStatus,
@@ -115,7 +117,8 @@ public struct PipelineUpdate: Sendable {
         trackerEvents: [TrackerEvent] = [],
         frameIndex: Int = 0,
         detectionLatencyMs: Double? = nil,
-        audio: AudioChunk? = nil
+        audio: AudioChunk? = nil,
+        codec: RTSPVideoCodec? = nil
     ) {
         self.status = status
         self.frame = frame
@@ -124,41 +127,51 @@ public struct PipelineUpdate: Sendable {
         self.frameIndex = frameIndex
         self.detectionLatencyMs = detectionLatencyMs
         self.audio = audio
+        self.codec = codec
     }
 }
 
 // MARK: - Streaming taps
 
-/// One compressed H.264 access unit handed to the pipeline's video tap (for live streaming, e.g.
-/// HomeKit `CameraRTPStreamManagement`).
+/// One compressed H.264 or H.265 access unit handed to the pipeline's video tap (for live
+/// streaming, e.g. HomeKit `CameraRTPStreamManagement`).
 ///
 /// - `nalUnits` are the same NAL units without length prefixes that `StreamRecorder` receives:
-///   SPS/PPS (type 7/8), optional access unit delimiters (type 9) and the slice NAL units
-///   (IDR type 5 / non-IDR type 1). The first access unit produced after the pipeline starts is
-///   seeded with the SPS/PPS from the RTSP SDP when the stream itself does not repeat them
+///   for H.264, SPS/PPS (type 7/8), optional access unit delimiters (type 9) and slice NAL units
+///   (IDR type 5 / non-IDR type 1); for H.265, VPS/SPS/PPS (type 32/33/34), optional AUD (35) and
+///   VCL slice NAL units (0...31). The first access unit produced after the pipeline starts is
+///   seeded with parameter sets from the RTSP SDP when the stream itself does not repeat them
 ///   in-band, so consumers that need in-band parameter sets can rely on the first access unit
-///   carrying them. Later in-band SPS/PPS NAL units are passed through unchanged.
+///   carrying them. Later in-band parameter sets are passed through unchanged.
 /// - `timestamp` is the same monotonic presentation timestamp (90 kHz timescale, starting at zero)
 ///   used for stream-copy recording, so audio/video can be aligned to one clock.
-/// - `isKeyframe` is true for access units containing an IDR slice (NAL unit type 5). Access units
-///   that only carry parameter sets (or other non-slice NAL units) have `isKeyframe == false`.
+/// - `isKeyframe` is true for access units containing an IDR slice (H.264 type 5) or IRAP slice
+///   (H.265 types 16...21). Access units that only carry parameter sets have `isKeyframe == false`.
 public struct EncodedVideoFrame: Sendable {
     public let nalUnits: [Data]
     public let timestamp: CMTime
     public let isKeyframe: Bool
+    public let codec: RTSPVideoCodec
 
-    public init(nalUnits: [Data], timestamp: CMTime, isKeyframe: Bool) {
+    public init(nalUnits: [Data], timestamp: CMTime, isKeyframe: Bool, codec: RTSPVideoCodec = .h264) {
         self.nalUnits = nalUnits
         self.timestamp = timestamp
         self.isKeyframe = isKeyframe
+        self.codec = codec
     }
 
-    /// True when the access unit contains an SPS or PPS NAL unit.
+    /// True when the access unit contains parameter-set NAL units (SPS/PPS for H.264, VPS/SPS/PPS for H.265).
     public var containsParameterSets: Bool {
         nalUnits.contains { nal in
             guard let first = nal.first else { return false }
-            let type = first & 0x1F
-            return type == 7 || type == 8
+            switch codec {
+            case .h264:
+                let type = first & 0x1F
+                return type == 7 || type == 8
+            case .h265:
+                let type = (first >> 1) & 0x3F
+                return type == 32 || type == 33 || type == 34
+            }
         }
     }
 }
@@ -887,7 +900,8 @@ public final class CameraPipeline: @unchecked Sendable {
         events: [TrackerEvent] = [],
         index: Int = 0,
         latency: Double? = nil,
-        audio: AudioChunk? = nil
+        audio: AudioChunk? = nil,
+        codec: RTSPVideoCodec? = nil
     ) {
         continuation.yield(PipelineUpdate(
             status: status,
@@ -896,7 +910,8 @@ public final class CameraPipeline: @unchecked Sendable {
             trackerEvents: events,
             frameIndex: index,
             detectionLatencyMs: latency,
-            audio: audio
+            audio: audio,
+            codec: codec
         ))
     }
 
@@ -925,6 +940,7 @@ public final class CameraPipeline: @unchecked Sendable {
 
     private func runLoop(client: RTSPClient, continuation: AsyncStream<PipelineUpdate>.Continuation) async throws {
         let info = try await client.start()
+        recorder?.configureVideo(codec: info.codec)
         if let audio = info.audio, includeAudio {
             let audioRate = (audio.codec == .pcma || audio.codec == .pcmu)
                 ? G711Decoder.upsampledRate
@@ -934,7 +950,7 @@ public final class CameraPipeline: @unchecked Sendable {
         var width = info.width ?? 0
         var height = info.height ?? 0
         let statusBox = StatusBox(.streaming(width: width, height: height))
-        emit(continuation, status: statusBox.current)
+        emit(continuation, status: statusBox.current, codec: info.codec)
 
         // RTSP keep-alive (cameras commonly stop streaming after ~30 s without one) and a
         // watchdog that ends the pipeline if no RTP packets arrive for a while, so the UI
@@ -958,9 +974,15 @@ public final class CameraPipeline: @unchecked Sendable {
             }
         }
 
-        let decoder = H264Decoder()
-        if !info.sps.isEmpty || !info.pps.isEmpty {
-            _ = try? decoder.decode(accessUnit: info.sps + info.pps)
+        let h264Decoder = info.codec == .h264 ? H264Decoder() : nil
+        let h265Decoder = info.codec == .h265 ? H265Decoder() : nil
+        let initialParameterSets = info.vps + info.sps + info.pps
+        if !initialParameterSets.isEmpty {
+            if let h264Decoder {
+                _ = try? h264Decoder.decode(accessUnit: initialParameterSets)
+            } else if let h265Decoder {
+                _ = try? h265Decoder.decode(accessUnit: initialParameterSets)
+            }
         }
 
         let mailbox = DetectionMailbox()
@@ -1025,7 +1047,8 @@ public final class CameraPipeline: @unchecked Sendable {
             detectionTask?.cancel()
         }
 
-        var depacketizer = H264Depacketizer()
+        var h264Depacketizer = info.codec == .h264 ? H264Depacketizer() : nil
+        var h265Depacketizer = info.codec == .h265 ? H265Depacketizer(payloadType: UInt8(info.payloadType)) : nil
         let previewFrameScaler = PreviewFrameScaler()
         let audioCodec = info.audio?.codec ?? .aac
         let isG711 = audioCodec == .pcma || audioCodec == .pcmu
@@ -1060,6 +1083,9 @@ public final class CameraPipeline: @unchecked Sendable {
         var lastAudioDeltaTicks: Int64 = Int64(max(1, audioClockRate / 25))
         var audioElapsedTicks: Int64 = 0
         var seededParameterSets = false
+        var currentAccessUnitTimestamp: UInt32?
+        var accessUnitBytes = 0
+        let maxAccessUnitBytes = 16 * 1024 * 1024
 
         while let media = try await client.nextMediaPacket() {
             if Task.isCancelled { break }
@@ -1127,27 +1153,83 @@ public final class CameraPipeline: @unchecked Sendable {
 
             guard media.channel == 0 else { continue }
             activity.touch()
-            guard let result = depacketizer.push(media.payload) else { continue }
+            let depacketized: (nalUnits: [Data], endOfAccessUnit: Bool, timestamp: UInt32, sequenceNumber: UInt16?, hadDiscontinuity: Bool)?
+            switch info.codec {
+            case .h264:
+                depacketized = h264Depacketizer?.push(media.payload).map { ($0.nalUnits, $0.endOfAccessUnit, $0.timestamp, nil, false) }
+            case .h265:
+                depacketized = h265Depacketizer?.push(media.payload).map { ($0.nalUnits, $0.endOfAccessUnit, $0.timestamp, $0.sequenceNumber, $0.hadDiscontinuity) }
+            }
+            guard let result = depacketized else { continue }
+            if info.codec == .h265 {
+                if result.hadDiscontinuity
+                    || (currentAccessUnitTimestamp != nil && currentAccessUnitTimestamp != result.timestamp) {
+                    accessUnit.removeAll(keepingCapacity: true)
+                    accessUnitBytes = 0
+                    currentAccessUnitTimestamp = nil
+                }
+                currentAccessUnitTimestamp = result.timestamp
+            }
             accessUnit.append(contentsOf: result.nalUnits)
+            accessUnitBytes += result.nalUnits.reduce(0) { $0 + $1.count }
+            if accessUnitBytes > maxAccessUnitBytes {
+                accessUnit.removeAll(keepingCapacity: true)
+                accessUnitBytes = 0
+                currentAccessUnitTimestamp = nil
+                continue
+            }
             guard result.endOfAccessUnit else { continue }
+            currentAccessUnitTimestamp = nil
+            accessUnitBytes = 0
 
             // Some cameras (e.g. TP-Link/Tapo) send SEI/metadata NAL units in their own RTP
             // access unit, separate from the coded picture. Feeding those metadata-only units to
             // the decoder/recorder as video samples fails VideoToolbox decoding and corrupts MP4
             // files (samples with no picture). Drop them without advancing the video clock.
-            // Standalone SPS/PPS access units are still passed through so decoders/recorders can
-            // pick up parameter-set changes.
-            let hasPicture = accessUnit.contains { nal in
-                guard let first = nal.first else { return false }
-                let type = first & 0x1F
-                return type >= 1 && type <= 5
-            }
-            let hasParameterSets = accessUnit.contains { nal in
-                guard let first = nal.first else { return false }
-                let type = first & 0x1F
-                return type == 7 || type == 8
+            // Standalone parameter-set access units are still passed through so decoders/recorders
+            // can pick up parameter-set changes without advancing the picture timeline.
+            let hasPicture: Bool
+            let hasParameterSets: Bool
+            switch info.codec {
+            case .h264:
+                hasPicture = accessUnit.contains { nal in
+                    guard let first = nal.first else { return false }
+                    let type = first & 0x1F
+                    return type >= 1 && type <= 5
+                }
+                hasParameterSets = accessUnit.contains { nal in
+                    guard let first = nal.first else { return false }
+                    let type = first & 0x1F
+                    return type == 7 || type == 8
+                }
+            case .h265:
+                hasPicture = accessUnit.contains(where: H265Decoder.isVCLSlice)
+                hasParameterSets = accessUnit.contains(where: H265Decoder.isParameterSet)
             }
             if !hasPicture && !hasParameterSets {
+                accessUnit.removeAll(keepingCapacity: true)
+                continue
+            }
+
+            if !hasPicture && hasParameterSets {
+                let paramTime = videoClock.next(timestamp: result.timestamp)
+                lastVideoPresentationTime = paramTime
+                var paramUnit = accessUnit
+                if !seededParameterSets {
+                    paramUnit = initialParameterSets + accessUnit
+                    seededParameterSets = true
+                }
+                if let recorder {
+                    recorder.append(accessUnit: paramUnit, timestamp: paramTime)
+                }
+                if let videoTap = videoTapBox.current() {
+                    videoTap(EncodedVideoFrame(nalUnits: paramUnit, timestamp: paramTime, isKeyframe: false, codec: info.codec))
+                }
+                if let h264Decoder {
+                    _ = try? h264Decoder.decode(accessUnit: accessUnit)
+                } else if let h265Decoder {
+                    _ = try? h265Decoder.decode(accessUnit: accessUnit)
+                }
                 accessUnit.removeAll(keepingCapacity: true)
                 continue
             }
@@ -1156,10 +1238,10 @@ public final class CameraPipeline: @unchecked Sendable {
             lastVideoPresentationTime = presentationTime
 
             // Stream-copy recording and the live-streaming tap get the same compressed access unit
-            // (with SPS/PPS seeded from the SDP on the first unit when the stream doesn't carry them).
+            // (with parameter sets seeded from the SDP on the first unit when the stream doesn't carry them).
             var streamUnit = accessUnit
             if !seededParameterSets {
-                streamUnit = info.sps + info.pps + accessUnit
+                streamUnit = initialParameterSets + accessUnit
                 seededParameterSets = true
             }
             if let recorder {
@@ -1169,14 +1251,27 @@ public final class CameraPipeline: @unchecked Sendable {
                 }
             }
             if let videoTap = videoTapBox.current() {
-                let isKeyframe = streamUnit.contains { nal in
-                    guard let first = nal.first else { return false }
-                    return (first & 0x1F) == 5
+                let isKeyframe: Bool
+                switch info.codec {
+                case .h264:
+                    isKeyframe = streamUnit.contains { nal in
+                        guard let first = nal.first else { return false }
+                        return (first & 0x1F) == 5
+                    }
+                case .h265:
+                    isKeyframe = streamUnit.contains(where: H265Decoder.isKeyframeSlice)
                 }
-                videoTap(EncodedVideoFrame(nalUnits: streamUnit, timestamp: presentationTime, isKeyframe: isKeyframe))
+                videoTap(EncodedVideoFrame(nalUnits: streamUnit, timestamp: presentationTime, isKeyframe: isKeyframe, codec: info.codec))
             }
 
-            let decoded = try decoder.decode(accessUnit: accessUnit)
+            let decoded: [CVPixelBuffer]
+            if let h264Decoder {
+                decoded = try h264Decoder.decode(accessUnit: accessUnit)
+            } else if let h265Decoder {
+                decoded = try h265Decoder.decode(accessUnit: accessUnit)
+            } else {
+                decoded = []
+            }
             accessUnit.removeAll(keepingCapacity: true)
             guard let pixelBuffer = decoded.last else { continue }
 

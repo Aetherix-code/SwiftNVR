@@ -4,7 +4,7 @@ import CoreAudioTypes
 import CoreMedia
 import Foundation
 
-/// Records an H.264 access-unit stream into fragmented MP4 segments using `AVAssetWriter`
+/// Records an H.264 or H.265 access-unit stream into fragmented MP4 segments using `AVAssetWriter`
 /// in pass-through mode (no re-encoding).
 ///
 /// - `.off`: ignores everything and never creates files.
@@ -28,6 +28,8 @@ public final class StreamRecorder: @unchecked Sendable {
     private var disabled = false
 
     // Latest parameter sets seen on the stream.
+    private var videoCodec: RTSPVideoCodec = .h264
+    private var vps: Data?
     private var sps: Data?
     private var pps: Data?
 
@@ -82,6 +84,22 @@ public final class StreamRecorder: @unchecked Sendable {
         }
     }
 
+    /// Configures the compressed video codec for subsequent recordings. Call before appending frames.
+    public func configureVideo(codec: RTSPVideoCodec) {
+        queue.sync {
+            guard !self.finished, self.mode != .off else { return }
+            guard self.videoCodec != codec else { return }
+            self.endWriter()
+            self.ring.removeAll()
+            self.videoCodec = codec
+            self.vps = nil
+            self.sps = nil
+            self.pps = nil
+            self.cachedFormat = nil
+            self.cachedFormatKey = nil
+        }
+    }
+
     /// Configures an AAC audio track for subsequent recordings. Call once before appending frames.
     public func configureAudio(sampleRate: Double, channels: Int) {
         queue.sync {
@@ -133,35 +151,65 @@ public final class StreamRecorder: @unchecked Sendable {
         guard !finished, !disabled, mode != .off, timestamp.isValid else { return }
 
         var videoNals: [Data] = []
-        for nal in accessUnit where !nal.isEmpty {
-            switch nal[nal.startIndex] & 0x1F {
-            case 7: // SPS
-                if sps != nal { sps = nal }
-            case 8: // PPS
-                if pps != nal { pps = nal }
-            case 9: // Access unit delimiter
-                continue
-            default:
-                videoNals.append(nal)
+        var parameterSetsChanged = false
+        switch videoCodec {
+        case .h264:
+            for nal in accessUnit where !nal.isEmpty {
+                switch nal[nal.startIndex] & 0x1F {
+                case 7: // SPS
+                    if sps != nal { sps = nal; parameterSetsChanged = true }
+                case 8: // PPS
+                    if pps != nal { pps = nal; parameterSetsChanged = true }
+                case 9: // Access unit delimiter
+                    continue
+                default:
+                    videoNals.append(nal)
+                }
+            }
+        case .h265:
+            for nal in accessUnit where !nal.isEmpty {
+                switch H265Decoder.nalType(nal) {
+                case 32: // VPS
+                    if vps != nal { vps = nal; parameterSetsChanged = true }
+                case 33: // SPS
+                    if sps != nal { sps = nal; parameterSetsChanged = true }
+                case 34: // PPS
+                    if pps != nal { pps = nal; parameterSetsChanged = true }
+                case 35: // Access unit delimiter
+                    continue
+                default:
+                    videoNals.append(nal)
+                }
             }
         }
 
-        // Parameter sets changed while recording: finalize the current file so the next
-        // file starts with the new format description.
-        if let writer, let key = parameterSetsKey(), writer.formatKey != key {
-            endWriter()
+        // Parameter sets changed: finalize any active segment and drop buffered pre-roll frames
+        // from the old format so they can never be written under the new format description.
+        if parameterSetsChanged {
+            if let writer, let key = parameterSetsKey(), writer.formatKey != key {
+                endWriter()
+            }
+            ring.removeAll()
         }
 
         guard !videoNals.isEmpty else { return }
         // Skip metadata-only access units (SEI/AUD, no VCL slice): writing them as MP4 samples
         // produces files AVFoundation cannot decode. Recorded files must contain one picture per
         // video sample.
-        let hasPicture = videoNals.contains { nal in
-            let type = nal[nal.startIndex] & 0x1F
-            return type >= 1 && type <= 5
+        let hasPicture: Bool
+        let isKeyframe: Bool
+        switch videoCodec {
+        case .h264:
+            hasPicture = videoNals.contains { nal in
+                let type = nal[nal.startIndex] & 0x1F
+                return type >= 1 && type <= 5
+            }
+            isKeyframe = videoNals.contains { ($0[$0.startIndex] & 0x1F) == 5 }
+        case .h265:
+            hasPicture = videoNals.contains(where: H265Decoder.isVCLSlice)
+            isKeyframe = videoNals.contains(where: H265Decoder.isKeyframeSlice)
         }
         guard hasPicture else { return }
-        let isKeyframe = videoNals.contains { ($0[$0.startIndex] & 0x1F) == 5 }
 
         switch mode {
         case .off:
@@ -406,7 +454,13 @@ public final class StreamRecorder: @unchecked Sendable {
 
     private func parameterSetsKey() -> String? {
         guard let sps, let pps, !sps.isEmpty, !pps.isEmpty else { return nil }
-        return sps.base64EncodedString() + "|" + pps.base64EncodedString()
+        switch videoCodec {
+        case .h264:
+            return "h264|" + sps.base64EncodedString() + "|" + pps.base64EncodedString()
+        case .h265:
+            guard let vps, !vps.isEmpty else { return nil }
+            return "h265|" + vps.base64EncodedString() + "|" + sps.base64EncodedString() + "|" + pps.base64EncodedString()
+        }
     }
 
     private func ensureFormatDescription() -> (CMVideoFormatDescription, String)? {
@@ -416,22 +470,50 @@ public final class StreamRecorder: @unchecked Sendable {
         }
 
         var format: CMVideoFormatDescription?
-        let status: OSStatus = sps.withUnsafeBytes { spsRaw in
-            pps.withUnsafeBytes { ppsRaw in
-                guard let spsBase = spsRaw.bindMemory(to: UInt8.self).baseAddress,
-                      let ppsBase = ppsRaw.bindMemory(to: UInt8.self).baseAddress else {
-                    return -1
+        let status: OSStatus
+        switch videoCodec {
+        case .h264:
+            status = sps.withUnsafeBytes { spsRaw in
+                pps.withUnsafeBytes { ppsRaw in
+                    guard let spsBase = spsRaw.bindMemory(to: UInt8.self).baseAddress,
+                          let ppsBase = ppsRaw.bindMemory(to: UInt8.self).baseAddress else {
+                        return -1
+                    }
+                    let pointers: [UnsafePointer<UInt8>] = [spsBase, ppsBase]
+                    let sizes: [Int] = [sps.count, pps.count]
+                    return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                        allocator: kCFAllocatorDefault,
+                        parameterSetCount: 2,
+                        parameterSetPointers: pointers,
+                        parameterSetSizes: sizes,
+                        nalUnitHeaderLength: 4,
+                        formatDescriptionOut: &format
+                    )
                 }
-                let pointers: [UnsafePointer<UInt8>] = [spsBase, ppsBase]
-                let sizes: [Int] = [sps.count, pps.count]
-                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                    allocator: kCFAllocatorDefault,
-                    parameterSetCount: 2,
-                    parameterSetPointers: pointers,
-                    parameterSetSizes: sizes,
-                    nalUnitHeaderLength: 4,
-                    formatDescriptionOut: &format
-                )
+            }
+        case .h265:
+            guard let vps, !vps.isEmpty else { return nil }
+            status = vps.withUnsafeBytes { vpsRaw in
+                sps.withUnsafeBytes { spsRaw in
+                    pps.withUnsafeBytes { ppsRaw in
+                        guard let vpsBase = vpsRaw.bindMemory(to: UInt8.self).baseAddress,
+                              let spsBase = spsRaw.bindMemory(to: UInt8.self).baseAddress,
+                              let ppsBase = ppsRaw.bindMemory(to: UInt8.self).baseAddress else {
+                            return -1
+                        }
+                        let pointers: [UnsafePointer<UInt8>] = [vpsBase, spsBase, ppsBase]
+                        let sizes: [Int] = [vps.count, sps.count, pps.count]
+                        return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                            allocator: kCFAllocatorDefault,
+                            parameterSetCount: 3,
+                            parameterSetPointers: pointers,
+                            parameterSetSizes: sizes,
+                            nalUnitHeaderLength: 4,
+                            extensions: nil,
+                            formatDescriptionOut: &format
+                        )
+                    }
+                }
             }
         }
         guard status == noErr, let format else { return nil }

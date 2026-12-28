@@ -54,6 +54,16 @@ final class HomeKitMediaRouter: @unchecked Sendable {
     }
 
     func handleVideo(cameraID: String, frame: EncodedVideoFrame) {
+        // Legacy HomeKit pass-through only supports H.264. H.265 cameras transcode via the
+        // decoded-frame tap (AppModel.nativeVideoSize already returns nil for H.265/HEVC).
+        // Clear any stale H.264 parameter sets if the camera switched codecs.
+        guard frame.codec == .h264 else {
+            lock.lock()
+            sps.removeValue(forKey: cameraID)
+            pps.removeValue(forKey: cameraID)
+            lock.unlock()
+            return
+        }
         lock.lock()
         var updatedSPS: Data?
         var updatedPPS: Data?
