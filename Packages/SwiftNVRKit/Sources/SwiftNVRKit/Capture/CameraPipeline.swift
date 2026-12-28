@@ -573,21 +573,24 @@ private final class PreviewSettingsBox: @unchecked Sendable {
     }
 }
 
-/// Thread-safe timestamp of the last RTP packet received by a pipeline.
+/// Thread-safe monotonic timestamp for stream activity watchdogs.
+/// Uses `ContinuousClock` so manual clock adjustments or NTP jumps cannot cause false stalls.
 private final class ActivityClock: @unchecked Sendable {
     private let lock = NSLock()
-    private var last = Date()
+    private var last = ContinuousClock.now
 
     func touch() {
         lock.lock()
-        last = Date()
+        last = ContinuousClock.now
         lock.unlock()
     }
 
     func secondsSinceTouch() -> TimeInterval {
         lock.lock()
-        defer { lock.unlock() }
-        return Date().timeIntervalSince(last)
+        let snapshot = last
+        lock.unlock()
+        let elapsed = snapshot.duration(to: ContinuousClock.now)
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
     }
 }
 
@@ -757,6 +760,11 @@ public final class CameraPipeline: @unchecked Sendable {
     public let generatePreview: Bool
     /// When false AAC packets are ignored (used by detection-only pipelines).
     public let includeAudio: Bool
+    /// Seconds without a decoded video frame before the pipeline finishes with `.failed` so the
+    /// consumer can reconnect. Catches streams that keep delivering RTP packets but stop producing
+    /// decodable frames. Defaults to 15 seconds (with a 2× startup grace period before the first
+    /// decoded frame); pass `0` to disable.
+    public let decodedFrameStallTimeout: TimeInterval
 
     public init(
         name: String,
@@ -766,7 +774,8 @@ public final class CameraPipeline: @unchecked Sendable {
         recorder: StreamRecorder? = nil,
         enableDetection: Bool = true,
         generatePreview: Bool = true,
-        includeAudio: Bool = true
+        includeAudio: Bool = true,
+        decodedFrameStallTimeout: TimeInterval = 15
     ) {
         self.cameraName = name
         self.url = url
@@ -776,6 +785,7 @@ public final class CameraPipeline: @unchecked Sendable {
         self.enableDetection = enableDetection
         self.generatePreview = generatePreview
         self.includeAudio = includeAudio
+        self.decodedFrameStallTimeout = max(0, decodedFrameStallTimeout)
     }
 
     public init(
@@ -786,7 +796,8 @@ public final class CameraPipeline: @unchecked Sendable {
         recorder: StreamRecorder? = nil,
         enableDetection: Bool = true,
         generatePreview: Bool = true,
-        includeAudio: Bool = true
+        includeAudio: Bool = true,
+        decodedFrameStallTimeout: TimeInterval = 15
     ) {
         self.cameraName = name
         self.url = url
@@ -796,6 +807,7 @@ public final class CameraPipeline: @unchecked Sendable {
         self.enableDetection = enableDetection
         self.generatePreview = generatePreview
         self.includeAudio = includeAudio
+        self.decodedFrameStallTimeout = max(0, decodedFrameStallTimeout)
     }
 
     /// Starts the pipeline. Cancelling the consuming task (or the stream's termination) stops it.
@@ -936,10 +948,14 @@ public final class CameraPipeline: @unchecked Sendable {
         let statusBox = StatusBox(.streaming(width: width, height: height))
         emit(continuation, status: statusBox.current)
 
-        // RTSP keep-alive (cameras commonly stop streaming after ~30 s without one) and a
-        // watchdog that ends the pipeline if no RTP packets arrive for a while, so the UI
-        // never shows a stale "LIVE" state on a dead stream.
+        // RTSP keep-alive (cameras commonly stop streaming after ~30 s without one) and
+        // watchdogs that end the pipeline if RTP packets stop arriving or if packets keep
+        // arriving without producing any decodable frames, so the UI never stays stuck on a
+        // frozen stream.
         let activity = ActivityClock()
+        let decodedActivity = ActivityClock()
+        let hasDecodedFrame = ActivityFlag()
+        let decodedStalled = ActivityFlag()
         let keepAliveTask = Task { [weak client] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
@@ -957,6 +973,21 @@ public final class CameraPipeline: @unchecked Sendable {
                 }
             }
         }
+        let stallTimeout = decodedFrameStallTimeout
+        let startupTimeout = stallTimeout * 2.0
+        let stallWatchdogTask: Task<Void, Never>? = stallTimeout > 0 ? Task { [weak client] in
+            let pollInterval = min(3.0, max(0.05, stallTimeout / 4.0))
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(pollInterval))
+                guard !Task.isCancelled else { break }
+                let threshold = hasDecodedFrame.current ? stallTimeout : startupTimeout
+                if decodedActivity.secondsSinceTouch() > threshold {
+                    decodedStalled.set(true)
+                    client?.stop()
+                    break
+                }
+            }
+        } : nil
 
         let decoder = H264Decoder()
         if !info.sps.isEmpty || !info.pps.isEmpty {
@@ -1021,6 +1052,7 @@ public final class CameraPipeline: @unchecked Sendable {
         defer {
             keepAliveTask.cancel()
             watchdogTask.cancel()
+            stallWatchdogTask?.cancel()
             wakeContinuation.finish()
             detectionTask?.cancel()
         }
@@ -1179,6 +1211,8 @@ public final class CameraPipeline: @unchecked Sendable {
             let decoded = try decoder.decode(accessUnit: accessUnit)
             accessUnit.removeAll(keepingCapacity: true)
             guard let pixelBuffer = decoded.last else { continue }
+            hasDecodedFrame.set(true)
+            decodedActivity.touch()
 
             // The SDP does not always carry frame dimensions; use the decoded frame size.
             let frameWidth = CVPixelBufferGetWidth(pixelBuffer)
@@ -1222,10 +1256,27 @@ public final class CameraPipeline: @unchecked Sendable {
             }
         }
 
+        // Disarm watchdogs immediately after reading stops so slow teardown (draining detection
+        // or finalizing the last MP4 segment) can never be misclassified as a stall.
+        keepAliveTask.cancel()
+        watchdogTask.cancel()
+        stallWatchdogTask?.cancel()
+        let didStall = decodedStalled.current && !Task.isCancelled
+
         wakeContinuation.finish()
         await detectionTask?.value
         let finalEvents = trackerBox.finish(at: Date())
         recorder?.finish()
+        if didStall {
+            emit(
+                continuation,
+                status: .failed("Stream stopped producing decodable frames."),
+                active: [],
+                events: finalEvents,
+                index: frameIndex
+            )
+            return
+        }
         emit(continuation, status: .idle, active: [], events: finalEvents, index: frameIndex)
     }
 

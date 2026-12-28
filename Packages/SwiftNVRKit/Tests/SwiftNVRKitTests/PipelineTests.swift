@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreMedia
 import CoreAudioTypes
 import Foundation
+import Network
 import Testing
 @testable import SwiftNVRKit
 
@@ -543,5 +544,248 @@ struct PipelineTests {
             let expected = CMTimeAdd(base, CMTime(value: CMTimeValue(index * 1024), timescale: 16_000))
             #expect(abs(CMTimeGetSeconds(tappedChunk.timestamp) - CMTimeGetSeconds(expected)) < 1e-9)
         }
+    }
+
+    @Test("pipeline fails when RTP packets arrive without decodable frames after healthy playback")
+    func decodedFrameStallWatchdog() async throws {
+        let stream = try H264TestEncoder.makeStream(frameCount: 4)
+        let initialPackets = makePackets(for: stream)
+        let server = try StalledMockRTSPCamera(sps: stream.sps, pps: stream.pps, initialPackets: initialPackets)
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pipeline = CameraPipeline(
+            name: "Stalled Cam",
+            url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"),
+            settings: AppSettings(),
+            enableDetection: false,
+            generatePreview: false,
+            includeAudio: false,
+            decodedFrameStallTimeout: 0.4
+        )
+
+        let collector = LockedValues<PipelineUpdate>()
+        let readerTask = Task {
+            for await update in pipeline.updates() {
+                collector.append(update)
+            }
+        }
+        let deadlineTask = Task {
+            try? await Task.sleep(for: .seconds(5))
+            readerTask.cancel()
+        }
+        await readerTask.value
+        deadlineTask.cancel()
+
+        let updates = collector.values
+        let failure = try #require(updates.first { update in
+            if case .failed(let message) = update.status {
+                return message.contains("decodable frames")
+            }
+            return false
+        })
+        #expect(failure.frameIndex == stream.accessUnits.count)
+    }
+
+    @Test("pipeline fails within startup grace when RTP packets never produce a frame")
+    func decodedFrameStallAtStartup() async throws {
+        let server = try StalledMockRTSPCamera()
+        let port = try await server.start()
+        defer { server.stop() }
+
+        let pipeline = CameraPipeline(
+            name: "Never Decodes Cam",
+            url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"),
+            settings: AppSettings(),
+            enableDetection: false,
+            generatePreview: false,
+            includeAudio: false,
+            decodedFrameStallTimeout: 0.3
+        )
+
+        let collector = LockedValues<PipelineStatus>()
+        let readerTask = Task {
+            for await update in pipeline.updates() {
+                collector.append(update.status)
+            }
+        }
+        let deadlineTask = Task {
+            try? await Task.sleep(for: .seconds(5))
+            readerTask.cancel()
+        }
+        await readerTask.value
+        deadlineTask.cancel()
+
+        #expect(collector.values.contains { status in
+            if case .failed(let message) = status {
+                return message.contains("decodable frames")
+            }
+            return false
+        })
+    }
+}
+
+/// Minimal loopback RTSP server that optionally sends valid initial H.264 frames and then keeps
+/// sending RTP packets containing non-decodable SEI data so the RTP packet watchdog never fires.
+private final class StalledMockRTSPCamera: @unchecked Sendable {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "app.swiftnvr.tests.stalledcamera")
+    private let sps: Data?
+    private let pps: Data?
+    private let initialPackets: [Data]
+    private let lock = NSLock()
+    private var connections: [NWConnection] = []
+    private var timers: [DispatchSourceTimer] = []
+
+    init(sps: Data? = nil, pps: Data? = nil, initialPackets: [Data] = []) throws {
+        self.sps = sps
+        self.pps = pps
+        self.initialPackets = initialPackets
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        self.listener = try NWListener(using: parameters)
+    }
+
+    func start() async throws -> Int {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
+            let resumed = LockedFlag()
+            listener.stateUpdateHandler = { [weak self] state in
+                switch state {
+                case .ready:
+                    guard resumed.claim() else { return }
+                    continuation.resume(returning: Int(self?.listener.port?.rawValue ?? 0))
+                case .failed(let error):
+                    guard resumed.claim() else { return }
+                    continuation.resume(throwing: error)
+                case .cancelled:
+                    guard resumed.claim() else { return }
+                    continuation.resume(throwing: CancellationError())
+                default:
+                    break
+                }
+            }
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.accept(connection)
+            }
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() {
+        listener.cancel()
+        lock.lock()
+        let openTimers = timers
+        let openConnections = connections
+        timers = []
+        connections = []
+        lock.unlock()
+        openTimers.forEach { $0.cancel() }
+        openConnections.forEach { $0.cancel() }
+    }
+
+    private func accept(_ connection: NWConnection) {
+        lock.lock()
+        connections.append(connection)
+        lock.unlock()
+        connection.start(queue: queue)
+        receive(connection, buffer: Data())
+    }
+
+    private func receive(_ connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self, error == nil, !isComplete else { return }
+            var next = buffer
+            if let data { next.append(data) }
+            while let range = next.range(of: Data("\r\n\r\n".utf8)) {
+                let head = String(decoding: next[next.startIndex..<range.lowerBound], as: UTF8.self)
+                next = Data(next[range.upperBound...])
+                let lines = head.components(separatedBy: "\r\n")
+                let method = lines.first?.split(separator: " ").first.map(String.init) ?? ""
+                let cseq = lines.first { $0.lowercased().hasPrefix("cseq:") }?
+                    .split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces) ?? "0"
+                self.handle(method: method, cseq: cseq, connection: connection)
+            }
+            self.receive(connection, buffer: next)
+        }
+    }
+
+    private func handle(method: String, cseq: String, connection: NWConnection) {
+        func send(_ status: String = "200 OK", headers: [String: String] = [:], body: Data = Data()) {
+            var merged = headers
+            if !body.isEmpty { merged["Content-Length"] = "\(body.count)" }
+            var lines = ["RTSP/1.0 \(status)", "CSeq: \(cseq)"]
+            for key in merged.keys.sorted() { lines.append("\(key): \(merged[key]!)") }
+            lines.append("")
+            lines.append("")
+            var payload = Data(lines.joined(separator: "\r\n").utf8)
+            payload.append(body)
+            connection.send(content: payload, completion: .contentProcessed { _ in })
+        }
+
+        switch method {
+        case "OPTIONS":
+            send(headers: ["Public": "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN"])
+        case "DESCRIBE":
+            var lines = [
+                "v=0",
+                "o=- 0 0 IN IP4 127.0.0.1",
+                "s=Stalled Camera",
+                "t=0 0",
+                "a=control:*",
+                "m=video 0 RTP/AVP 96",
+                "a=rtpmap:96 H264/90000",
+            ]
+            if let sps, let pps {
+                lines.append("a=fmtp:96 packetization-mode=1; sprop-parameter-sets=\(sps.base64EncodedString()),\(pps.base64EncodedString())")
+            }
+            lines += ["a=control:trackID=0", ""]
+            let sdp = lines.joined(separator: "\r\n")
+            send(headers: ["Content-Type": "application/sdp"], body: Data(sdp.utf8))
+        case "SETUP":
+            send(headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1", "Session": "11223344;timeout=60"])
+        case "PLAY":
+            send(headers: ["Session": "11223344", "Range": "npt=0.000-"])
+            startDrippingPackets(on: connection)
+        default:
+            send()
+        }
+    }
+
+    private func startDrippingPackets(on connection: NWConnection) {
+        for rtp in initialPackets {
+            var frame = Data([0x24, 0x00, UInt8((rtp.count >> 8) & 0xFF), UInt8(rtp.count & 0xFF)])
+            frame.append(rtp)
+            connection.send(content: frame, completion: .contentProcessed { _ in })
+        }
+        var sequence: UInt16 = UInt16(truncatingIfNeeded: initialPackets.count + 1)
+        var timestamp: UInt32 = 120_000
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(50))
+        timer.setEventHandler {
+            let sei = Data([0x06, 0x05, 0x00, 0x80])
+            let rtp = RTPTestPacketizer.packet(payload: sei, marker: true, timestamp: timestamp, sequence: sequence)
+            sequence &+= 1
+            timestamp &+= 3_000
+            var frame = Data([0x24, 0x00, UInt8((rtp.count >> 8) & 0xFF), UInt8(rtp.count & 0xFF)])
+            frame.append(rtp)
+            connection.send(content: frame, completion: .contentProcessed { _ in })
+        }
+        lock.lock()
+        timers.append(timer)
+        lock.unlock()
+        timer.resume()
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !claimed else { return false }
+        claimed = true
+        return true
     }
 }
