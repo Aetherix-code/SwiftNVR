@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/Aetherix-code/SwiftNVR/releases/latest"><img src="https://img.shields.io/badge/version-1.0.0-blue" alt="Version 1.0.0" /></a>
   <img src="https://img.shields.io/badge/macOS-27%2B-lightgrey" alt="macOS 27 or later" />
+  <img src="https://img.shields.io/badge/detection-on-device-Apple_Vision-blue" alt="On-device detection with Apple Vision" />
   <img src="https://img.shields.io/badge/cloud-none-green" alt="No cloud" />
   <img src="https://img.shields.io/badge/price-free-purple" alt="Free" />
 </p>
@@ -29,6 +30,19 @@ Most camera software wants your footage in someone else's cloud. SwiftNVR does t
 - **Your video never leaves your Mac.** Streams, detection and recordings stay on your local network and your local disk.
 - **Detection happens on-device**, using Apple's built-in Vision models — no cloud AI, no per-camera fees.
 - **It just runs.** SwiftNVR keeps recording and detecting from the menu bar, even with the window closed, and can start automatically when you log in.
+- **It's built to stay out of your way.** Optimized at every layer, SwiftNVR sips CPU and memory instead of hogging them — see below.
+
+## Optimized at every layer
+
+Most NVR software treats your Mac like a server. SwiftNVR is written from the ground up to be fast and light:
+
+- **Apple's AI, on your chip.** Detection runs on Apple's Vision framework — the same models Apple silicon was designed for — so people, animals and vehicles are recognized locally, instantly, with no network round-trip and no cloud service watching.
+- **No re-encoding.** Recordings copy your camera's H.264 stream straight to disk. Nothing is decoded and re-compressed, which means less CPU work, smaller files and a recording that looks exactly like the live feed.
+- **Only the camera you're watching gets full speed.** The live wall refreshes at a relaxed ~3 frames per second and background thumbnails at ~1, while the camera you open gets every frame at full resolution. Thumbnails are capped at 1024 px, so idle screens cost almost nothing.
+- **Detection on the substream.** Point detection at your camera's low-resolution substream and Vision runs on small frames while live view and recording stay on the main stream.
+- **It can sleep until something moves.** With ONVIF motion wake-up, detection stays off while the scene is quiet and switches on the moment your camera reports movement.
+- **Zero-copy where it counts.** Packets flow from the network straight into hardware decoding without needless copying, and detection runs in its own pipeline so a slow frame never stalls your live view.
+- **Apple frameworks only.** Swift, SwiftUI, VideoToolbox and Vision — no third-party SDKs, no helper services, no background bloat. You can even watch the numbers yourself: the sidebar shows SwiftNVR's live CPU, memory and disk usage.
 
 ## Features
 
@@ -93,6 +107,9 @@ Yes. Enable HomeKit in Settings, pair with the QR code, and switch cameras on. L
 
 **How do I update?**
 SwiftNVR checks for updates automatically and shows an indicator when one is available. You can also check manually in **Settings → General → Software Update**.
+
+**Will SwiftNVR slow down my Mac?**
+It's designed not to. Detection runs on-device with Apple's Vision framework, recordings copy the camera's stream instead of re-encoding it, and previews are throttled to match what you're actually looking at. The sidebar shows live CPU and memory usage so you can see it for yourself.
 
 ## Support
 
