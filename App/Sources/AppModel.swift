@@ -309,6 +309,7 @@ final class AppModel {
 
     @ObservationIgnored private var pipelines: [String: PipelineHandle] = [:]
     @ObservationIgnored private var detectionPipelines: [String: PipelineHandle] = [:]
+    @ObservationIgnored private var activeMonitoringActivity: NSObjectProtocol?
     @ObservationIgnored private var openEvents: [String: [Int: OpenEvent]] = [:]
     @ObservationIgnored private var snapshotCache: [String: CGImage] = [:]
     @ObservationIgnored private var snapshotCacheOrder: [String] = []
@@ -321,6 +322,9 @@ final class AppModel {
     @ObservationIgnored private var pipelineGeneration: [String: Int] = [:]
     @ObservationIgnored private var reconnectAttempts: [String: Int] = [:]
     @ObservationIgnored private var reconnectTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var detectionPipelineGeneration: [String: Int] = [:]
+    @ObservationIgnored private var detectionReconnectAttempts: [String: Int] = [:]
+    @ObservationIgnored private var detectionReconnectTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var recordingMetadata: [String: RecordingMetadata] = [:]
     @ObservationIgnored private var recordingMetadataInFlight: Set<String> = []
     @ObservationIgnored private var pendingMetadataCandidates: [RecordingFileInfo] = []
@@ -450,6 +454,7 @@ final class AppModel {
         audioPlayers.removeAll()
         let handles = pipelines
         pipelines.removeAll()
+        updateBackgroundActivity()
         for handle in handles.values {
             handle.pipeline.recorder?.finish()
             handle.task.cancel()
@@ -468,6 +473,8 @@ final class AppModel {
         onvifStopTasks.removeAll()
         for task in reconnectTasks.values { task.cancel() }
         reconnectTasks.removeAll()
+        for task in detectionReconnectTasks.values { task.cancel() }
+        detectionReconnectTasks.removeAll()
         homeKitTask?.cancel()
         homeKitMonitorTask?.cancel()
         homeKitAddresses = []
@@ -1604,6 +1611,7 @@ final class AppModel {
         pipeline.setPreviewInterval(previewInterval(for: camera.id))
         pipeline.setPreviewMaxDimension(previewMaxDimension(for: camera.id))
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
+        updateBackgroundActivity()
         // A camera that came online after the bridge started (or reconnected) needs its HKSV
         // recording pipeline armed and its decoded frames tapped.
         if homeKitDelegate != nil {
@@ -1728,13 +1736,15 @@ final class AppModel {
 
     /// Starts a second pipeline on the camera's low-resolution detection stream. It runs Vision
     /// and tracking only; live preview, audio and recording stay on the main stream.
-    private func startDetectionPipeline(for camera: Camera) {
-        stopDetectionPipeline(for: camera.id, finalize: true)
+    private func startDetectionPipeline(for camera: Camera, resetBackoff: Bool = true) {
+        stopDetectionPipeline(for: camera.id, finalize: true, resetBackoff: resetBackoff)
+        detectionPipelineGeneration[camera.id, default: 0] += 1
         pipelines[camera.id]?.pipeline.setExternalObjectsActive(false)
         guard camera.isDetecting,
               let raw = camera.detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = try? RTSPURL(raw) else { return }
 
+        let generation = detectionPipelineGeneration[camera.id] ?? 0
         let pipeline = CameraPipeline(
             name: "\(camera.name) (detection)",
             url: url,
@@ -1747,14 +1757,20 @@ final class AppModel {
         )
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
-                guard !Task.isCancelled, let self else { break }
+                guard !Task.isCancelled, let self,
+                      self.detectionPipelineGeneration[camera.id] == generation else { break }
                 self.handleDetectionUpdate(update, cameraID: camera.id)
             }
         }
         detectionPipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
     }
 
-    private func stopDetectionPipeline(for cameraID: String, finalize: Bool) {
+    private func stopDetectionPipeline(for cameraID: String, finalize: Bool, resetBackoff: Bool = true) {
+        detectionPipelineGeneration[cameraID, default: 0] += 1
+        detectionReconnectTasks.removeValue(forKey: cameraID)?.cancel()
+        if resetBackoff {
+            detectionReconnectAttempts[cameraID] = nil
+        }
         detectionPipelines.removeValue(forKey: cameraID)?.task.cancel()
         pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
         if finalize {
@@ -1766,6 +1782,7 @@ final class AppModel {
     func stopPipeline(for cameraID: String) {
         homeKitDelegate?.stopStreams(forPipelineCameraID: cameraID)
         pipelines.removeValue(forKey: cameraID)?.task.cancel()
+        updateBackgroundActivity()
         stopDetectionPipeline(for: cameraID, finalize: false)
         stopONVIFMonitor(for: cameraID)
         audioPlayers.removeValue(forKey: cameraID)?.reset()
@@ -1774,6 +1791,23 @@ final class AppModel {
         lastSidebarFrameUpdate[cameraID] = nil
         liveTracks[cameraID] = nil
         cameraStatus[cameraID] = .idle
+    }
+
+    /// Prevents macOS idle sleep and automatic termination while at least one camera pipeline
+    /// is configured to run (including during reconnect retries), and releases the assertion once
+    /// all pipelines stop so an idle app lets the Mac sleep.
+    private func updateBackgroundActivity() {
+        if pipelines.isEmpty {
+            if let token = activeMonitoringActivity {
+                ProcessInfo.processInfo.endActivity(token)
+                activeMonitoringActivity = nil
+            }
+        } else if activeMonitoringActivity == nil {
+            activeMonitoringActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.idleSystemSleepDisabled, .automaticTerminationDisabled],
+                reason: "Monitoring and recording active camera streams"
+            )
+        }
     }
 
     /// Restarts the pipeline for a live camera (e.g. after changing its URL or to retry).
@@ -1865,6 +1899,12 @@ final class AppModel {
 
     private func handleDetectionUpdate(_ update: PipelineUpdate, cameraID: String) {
         guard camera(withID: cameraID) != nil else { return }
+        if update.status.isStreaming, update.frameIndex > 0 {
+            if detectionReconnectAttempts[cameraID] != nil || detectionReconnectTasks[cameraID] != nil {
+                detectionReconnectAttempts[cameraID] = nil
+                detectionReconnectTasks.removeValue(forKey: cameraID)?.cancel()
+            }
+        }
         if let latency = update.detectionLatencyMs {
             detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
         }
@@ -1875,12 +1915,52 @@ final class AppModel {
         pipelines[cameraID]?.pipeline.setExternalObjectsActive(!update.activeTracks.isEmpty)
         switch update.status {
         case .idle, .failed:
+            detectionPipelines.removeValue(forKey: cameraID)
             pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
             finalizeOpenEvents(for: cameraID)
             liveTracks[cameraID] = []
             notifyHomeKitMotion(cameraID: cameraID, active: false)
+            scheduleDetectionReconnectIfNeeded(cameraID: cameraID)
         default:
             break
+        }
+    }
+
+    /// Retries a dropped or stalled detection substream independently of the main stream so
+    /// detection and events-only recording recover without interrupting live view or recording.
+    private func scheduleDetectionReconnectIfNeeded(cameraID: String) {
+        guard let camera = camera(withID: cameraID),
+              camera.isDetecting,
+              hasSeparateDetection(for: camera),
+              pipelines[cameraID] != nil else { return }
+        // Only gate on motion while an ONVIF monitor is active; if ONVIF fell back to
+        // always-on detection (monitor removed), retries must continue.
+        if onvifMonitors[cameraID] != nil, onvifMotionActive[cameraID] != true {
+            return
+        }
+        let generation = detectionPipelineGeneration[cameraID] ?? 0
+        detectionReconnectTasks[cameraID]?.cancel()
+        let attempt = (detectionReconnectAttempts[cameraID] ?? 0) + 1
+        detectionReconnectAttempts[cameraID] = attempt
+        let delay: TimeInterval
+        switch attempt {
+        case 1...3: delay = 3
+        case 4...6: delay = 10
+        case 7...10: delay = 30
+        default: delay = 60
+        }
+        detectionReconnectTasks[cameraID] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            guard let current = self.camera(withID: cameraID),
+                  current.isDetecting,
+                  self.hasSeparateDetection(for: current),
+                  self.pipelines[cameraID] != nil,
+                  self.detectionPipelineGeneration[cameraID] == generation else { return }
+            if self.onvifMonitors[cameraID] != nil, self.onvifMotionActive[cameraID] != true {
+                return
+            }
+            self.startDetectionPipeline(for: current, resetBackoff: false)
         }
     }
 

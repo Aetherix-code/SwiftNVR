@@ -25,11 +25,13 @@ public final class RTSPClient: @unchecked Sendable {
 
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "app.swiftnvr.rtsp")
+    private let stateLock = NSLock()
     private var buffer = Data()
     private var queuedRTP: [RTSPMediaPacket] = []
     private var cseq = 0
     private var sessionID: String?
     private var isConnected = false
+    private var isStopped = false
 
     private enum AuthState {
         case none
@@ -50,8 +52,46 @@ public final class RTSPClient: @unchecked Sendable {
     }
 
     public func stop() {
-        connection.cancel()
+        let shouldCancel: Bool
+        stateLock.lock()
         isConnected = false
+        shouldCancel = !isStopped
+        isStopped = true
+        stateLock.unlock()
+        if shouldCancel {
+            connection.cancel()
+        }
+    }
+
+    private func setConnected(_ connected: Bool) {
+        stateLock.lock()
+        isConnected = connected && !isStopped
+        stateLock.unlock()
+    }
+
+    private func setSessionID(_ id: String?) {
+        stateLock.lock()
+        sessionID = id
+        stateLock.unlock()
+    }
+
+    private func currentSessionID() -> String? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return sessionID
+    }
+
+    private func keepAliveSnapshot() -> (connected: Bool, sessionID: String?) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return (isConnected && !isStopped, sessionID)
+    }
+
+    private func nextCSeq() -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        cseq += 1
+        return cseq
     }
 
     // MARK: - Handshake
@@ -72,7 +112,7 @@ public final class RTSPClient: @unchecked Sendable {
         let setup = try await request("SETUP", url: resolveControl(info.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"])
         guard setup.statusCode == 200 else { throw CaptureError.rtspError(method: "SETUP", status: setup.statusCode) }
         if let header = setup.headers["session"] {
-            sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+            setSessionID(header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) })
         }
 
         // Optional AAC audio track on interleaved channels 2-3. If the camera rejects the
@@ -80,8 +120,8 @@ public final class RTSPClient: @unchecked Sendable {
         if let audio = info.audio {
             let audioSetup = try await request("SETUP", url: resolveControl(audio.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=2-3"])
             if audioSetup.statusCode == 200 {
-                if let header = audioSetup.headers["session"], sessionID == nil {
-                    sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+                if let header = audioSetup.headers["session"], currentSessionID() == nil {
+                    setSessionID(header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) })
                 }
             } else {
                 info.audio = nil
@@ -155,7 +195,7 @@ public final class RTSPClient: @unchecked Sendable {
     // MARK: - Connection plumbing
 
     private func connect() async throws {
-        if isConnected { return }
+        if keepAliveSnapshot().connected { return }
         let once = OnceContinuation()
         connection.stateUpdateHandler = { state in
             switch state {
@@ -173,7 +213,7 @@ public final class RTSPClient: @unchecked Sendable {
         }
         connection.start(queue: queue)
         try await once.wait()
-        isConnected = true
+        setConnected(true)
         // Keep the handler so a later failure is visible through receive errors; no continuation left.
     }
 
@@ -193,15 +233,16 @@ public final class RTSPClient: @unchecked Sendable {
     /// streaming past its session timeout. Safe to call while `nextPacket()` is running: it only
     /// writes to the connection; the server's reply is consumed by `nextPacket()`.
     public func sendKeepAlive() async throws {
-        guard isConnected, let sessionID else { return }
-        cseq += 1
+        let state = keepAliveSnapshot()
+        guard state.connected, let activeSessionID = state.sessionID else { return }
+        let seq = nextCSeq()
         let target = url.baseURL
         let authorization = authorizationHeader(method: "GET_PARAMETER", uri: target)
         let message = RTSPMessage.request(
             method: "GET_PARAMETER",
             url: target,
-            cseq: cseq,
-            headers: ["Session": sessionID],
+            cseq: seq,
+            headers: ["Session": activeSessionID],
             authorization: authorization
         )
         try await send(message)
@@ -288,15 +329,15 @@ public final class RTSPClient: @unchecked Sendable {
     }
 
     private func sendRequest(_ method: String, url target: String, headers: [String: String]) async throws -> RTSPResponse {
-        cseq += 1
+        let seq = nextCSeq()
         var merged = headers
-        if let sessionID {
-            merged["Session"] = sessionID
+        if let activeSessionID = currentSessionID() {
+            merged["Session"] = activeSessionID
         }
         let message = RTSPMessage.request(
             method: method,
             url: target,
-            cseq: cseq,
+            cseq: seq,
             headers: merged,
             authorization: authorizationHeader(method: method, uri: target)
         )
@@ -394,30 +435,47 @@ public final class RTSPClient: @unchecked Sendable {
     }
 }
 
-/// Resumes a continuation at most once, ignoring later connection state changes.
+/// Resumes a continuation at most once, storing an early result if the state callback fires
+/// before `wait()` installs the continuation.
 private final class OnceContinuation: @unchecked Sendable {
     private var continuation: CheckedContinuation<Void, Error>?
+    private var pendingResult: Result<Void, Error>?
+    private var completed = false
     private let lock = NSLock()
 
     func resume() {
-        lock.lock()
-        let current = continuation
-        continuation = nil
-        lock.unlock()
-        current?.resume()
+        resolve(.success(()))
     }
 
     func resume(throwing error: Error) {
+        resolve(.failure(error))
+    }
+
+    private func resolve(_ result: Result<Void, Error>) {
         lock.lock()
+        guard !completed else {
+            lock.unlock()
+            return
+        }
+        completed = true
         let current = continuation
         continuation = nil
+        if current == nil {
+            pendingResult = result
+        }
         lock.unlock()
-        current?.resume(throwing: error)
+        current?.resume(with: result)
     }
 
     func wait() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             lock.lock()
+            if let result = pendingResult {
+                pendingResult = nil
+                lock.unlock()
+                continuation.resume(with: result)
+                return
+            }
             self.continuation = continuation
             lock.unlock()
         }
