@@ -115,7 +115,7 @@ extension HKSVRecordingTests {
         #expect(configuration.videoWidth == 1920)
         #expect(configuration.videoHeight == 1080)
         #expect(configuration.framesPerSecond == 30)
-        #expect(configuration.videoBitRate == 4_354_560)
+        #expect(configuration.videoBitRate == 2_000_000)
         #expect(configuration.videoProfile == .high)
         #expect(configuration.fragmentDuration == 4)
         #expect(configuration.prebufferDuration == 4)
@@ -128,7 +128,7 @@ extension HKSVRecordingTests {
         #expect(configuration.validationError == nil)
         #expect(configuration.h264Configuration.prioritizeEncodingSpeedOverQuality == false)
 
-        // A hub-selected 16 kbps AAC-LC rate is raised to a clearer 64 kbps mono floor.
+        // A hub-selected 16 kbps AAC-LC rate stays at the negotiated bitrate.
         let lowAudio = hksvSelectedConfiguration(
             width: 1920,
             height: 1080,
@@ -137,7 +137,7 @@ extension HKSVRecordingTests {
             prebufferMs: 4000,
             audioBitrateKbps: 16
         )
-        #expect(try hksvPipelineConfiguration(selected: lowAudio).audioBitRate == 64_000)
+        #expect(try hksvPipelineConfiguration(selected: lowAudio).audioBitRate == 16_000)
 
         // Video-only configuration is allowed.
         let videoOnly = try hksvPipelineConfiguration(selected: selected, audioEnabled: false)
@@ -442,3 +442,143 @@ extension HKSVRecordingTests {
         await pipeline.stop()
     }
 }
+
+// MARK: - Recording stream timeline rebasing
+
+private func hksvParseMoofMetadata(_ data: Data) -> (sequence: UInt32?, tfdt: [UInt32: UInt64]) {
+    let bytes = [UInt8](data)
+    func u32(_ at: Int) -> UInt32 {
+        (UInt32(bytes[at]) << 24) | (UInt32(bytes[at + 1]) << 16) | (UInt32(bytes[at + 2]) << 8) | UInt32(bytes[at + 3])
+    }
+    func u64(_ at: Int) -> UInt64 {
+        (0..<8).reduce(UInt64(0)) { ($0 << 8) | UInt64(bytes[at + $1]) }
+    }
+    var sequence: UInt32?
+    var tfdt: [UInt32: UInt64] = [:]
+    var cursor = 0
+    while cursor + 8 <= bytes.count {
+        let size = Int(u32(cursor))
+        guard size >= 8, cursor + size <= bytes.count else { break }
+        let type = String(bytes: bytes[(cursor + 4)..<(cursor + 8)], encoding: .ascii)
+        if type == "moof" {
+            var child = cursor + 8
+            while child + 8 <= cursor + size {
+                let childSize = Int(u32(child))
+                guard childSize >= 8, child + childSize <= cursor + size else { break }
+                let childType = String(bytes: bytes[(child + 4)..<(child + 8)], encoding: .ascii)
+                if childType == "mfhd" {
+                    sequence = u32(child + 12)
+                } else if childType == "traf" {
+                    var trackID: UInt32?
+                    var tfdtValue: UInt64?
+                    var grandchild = child + 8
+                    while grandchild + 8 <= child + childSize {
+                        let grandchildSize = Int(u32(grandchild))
+                        guard grandchildSize >= 8, grandchild + grandchildSize <= child + childSize else { break }
+                        let grandchildType = String(bytes: bytes[(grandchild + 4)..<(grandchild + 8)], encoding: .ascii)
+                        if grandchildType == "tfhd" {
+                            trackID = u32(grandchild + 12)
+                        } else if grandchildType == "tfdt" {
+                            tfdtValue = bytes[grandchild + 8] == 1 ? u64(grandchild + 12) : UInt64(u32(grandchild + 12))
+                        }
+                        grandchild += grandchildSize
+                    }
+                    if let trackID, let tfdtValue { tfdt[trackID] = tfdtValue }
+                }
+                child += childSize
+            }
+            break
+        }
+        cursor += size
+    }
+    return (sequence, tfdt)
+}
+
+extension HKSVRecordingTests {
+    @Test func recordingStreamSegmentsRebaseToZeroTimeline() async throws {
+        let selected = hksvSelectedConfiguration(
+            width: 640,
+            height: 360,
+            bitrateKbps: 600,
+            iframeIntervalMs: 1000,
+            prebufferMs: 1000
+        )
+        let configuration = try hksvPipelineConfiguration(selected: selected)
+        let pipeline = try HKSVRecordingPipeline(configuration: configuration)
+        defer { Task { await pipeline.stop() } }
+        try await feedSynthetic(pipeline, seconds: 4.2, sourceWidth: 640, sourceHeight: 360)
+        let segments = await pipeline.segments
+        #expect(segments.count >= 3)
+        let first = segments[segments.count - 2]
+        let second = segments[segments.count - 1]
+        let origin = try #require(HKSVMediaSegment.earliestPresentationTime(in: first))
+        #expect(CMTimeCompare(origin, .zero) > 0)
+
+        let rebasedFirst = first.rebased(sequenceNumber: 9, presentationOrigin: origin)
+        let rebasedSecond = second.rebased(sequenceNumber: 10, presentationOrigin: origin)
+        #expect(rebasedFirst.count == first.data.count)
+        #expect(rebasedSecond.count == second.data.count)
+
+        let firstMeta = hksvParseMoofMetadata(rebasedFirst)
+        let secondMeta = hksvParseMoofMetadata(rebasedSecond)
+        #expect(firstMeta.sequence == 9)
+        #expect(secondMeta.sequence == 10)
+        #expect(firstMeta.tfdt.count == first.trackFragments.count)
+        #expect(secondMeta.tfdt.count == second.trackFragments.count)
+        #expect(firstMeta.tfdt.values.min() == 0)
+
+        let videoTrackID = try #require(first.trackFragments.first(where: \.isVideo)?.trackID)
+        let firstVideo = try #require(firstMeta.tfdt[videoTrackID])
+        let secondVideo = try #require(secondMeta.tfdt[videoTrackID])
+        let firstDuration = try #require(first.trackFragments.first(where: \.isVideo)?.duration)
+        let durationTicks = UInt64(CMTimeConvertScale(firstDuration, timescale: 90_000, method: .roundTowardZero).value)
+        #expect(firstVideo <= 3_600)
+        #expect(secondVideo >= firstVideo)
+        #expect(secondVideo - firstVideo == durationTicks)
+
+        let firstAudio = try #require(first.trackFragments.first(where: { !$0.isVideo }))
+        let firstAudioTicks = try #require(firstMeta.tfdt[firstAudio.trackID])
+        let expectedAudioTicks = UInt64(max(0, CMTimeConvertScale(
+            CMTimeSubtract(firstAudio.firstPresentationTimeStamp, origin),
+            timescale: firstAudio.firstPresentationTimeStamp.timescale,
+            method: .roundTowardZero
+        ).value))
+        #expect(firstAudioTicks == expectedAudioTicks)
+
+        // Un-rebased segments still carry the pipeline's continuous decode timeline.
+        let originalMeta = hksvParseMoofMetadata(first.data)
+        #expect(originalMeta.sequence == first.sequenceNumber)
+        #expect((originalMeta.tfdt[videoTrackID] ?? 0) > 0)
+    }
+
+    @Test func pipelineCapsHighSourceFrameRateToSelectedProfile() async throws {
+        let selected = hksvSelectedConfiguration(
+            width: 640,
+            height: 360,
+            bitrateKbps: 600,
+            iframeIntervalMs: 1000,
+            prebufferMs: 1000
+        )
+        let configuration = try hksvPipelineConfiguration(selected: selected)
+        let pipeline = try HKSVRecordingPipeline(configuration: configuration)
+        defer { Task { await pipeline.stop() } }
+        try await feedSynthetic(
+            pipeline,
+            seconds: 2.2,
+            sourceWidth: 640,
+            sourceHeight: 360,
+            framesPerSecond: 50
+        )
+        await pipeline.stop()
+        let encoded = await pipeline.encodedVideoFrameCount
+        // 2.2 seconds of a 50 fps source capped to the selected 30 fps recording profile.
+        #expect(encoded >= 60 && encoded <= 70)
+        let segments = await pipeline.segments
+        #expect(!segments.isEmpty)
+        for segment in segments {
+            let video = try #require(segment.trackFragments.first(where: { $0.isVideo }))
+            #expect(video.duration.isValid)
+        }
+    }
+}
+

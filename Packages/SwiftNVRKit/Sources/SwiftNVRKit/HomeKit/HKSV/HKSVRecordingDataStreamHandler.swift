@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import os
 
@@ -107,6 +108,7 @@ public actor HKSVRecordingDataStreamHandler {
     /// Handles a controller `dataSend.close` event.
     public func handleCloseEvent(connection: HAPDataStreamConnection, message: HDSMessage) async {
         guard let parsed = HDSDataSend.parseCloseEvent(message) else { return }
+        hdsHandlerLog.notice("HDS hub close event stream=\(parsed.streamID, privacy: .public) reason=\(parsed.reason?.rawValue ?? 255, privacy: .public)")
         await handleHubEnd(connection: connection, streamID: parsed.streamID)
     }
 
@@ -114,12 +116,16 @@ public actor HKSVRecordingDataStreamHandler {
     /// `endOfStream`; like HAP-NodeJS and HAP-python, it ends the stream.
     public func handleAckEvent(connection: HAPDataStreamConnection, message: HDSMessage) async {
         guard let parsed = HDSDataSend.parseAckEvent(message) else { return }
+        hdsHandlerLog.notice("HDS hub ack stream=\(parsed.streamID, privacy: .public)")
         await handleHubEnd(connection: connection, streamID: parsed.streamID)
     }
 
     /// Ends any stream running on a closed HDS connection.
     public func connectionClosed(connectionID: UUID) async {
         let cameraIDs = activeByCamera.filter { $0.value.connection.id == connectionID }.map(\.key)
+        if !cameraIDs.isEmpty {
+            hdsHandlerLog.notice("HDS connection closed active=\(cameraIDs.joined(separator: ","), privacy: .public)")
+        }
         for cameraID in cameraIDs {
             await stopStream(cameraID: cameraID, reason: .normal, notifyHub: false)
         }
@@ -164,7 +170,17 @@ public actor HKSVRecordingDataStreamHandler {
     ) async {
         var sequenceNumber: UInt64 = 1
         var sentInitialization = false
+        var sentFragments = 0
+        var sentBytes = 0
         var closeReasonToSend: HDSCloseReason? = .cancelled
+        // Each recording stream starts its own presentation timeline at zero. The pipeline's
+        // muxer runs continuously for the prebuffer, so its fragments carry decode times
+        // relative to pipeline start; the hub expects the media timeline of a new recording
+        // to begin at zero (as fresh ffmpeg/HAP recording pipelines produce).
+        var timelineOrigin = attachment.bufferedSegments.first.flatMap {
+            HKSVMediaSegment.earliestPresentationTime(in: $0)
+        }
+        var mfhdSequence: UInt32 = 1
         do {
             if let initSegment = attachment.initializationSegment {
                 try await sendFragment(
@@ -176,19 +192,28 @@ public actor HKSVRecordingDataStreamHandler {
                 )
                 sentInitialization = true
                 sequenceNumber += 1
+                sentBytes += initSegment.count
             }
             for segment in attachment.bufferedSegments {
                 if Task.isCancelled { break }
                 guard sentInitialization else { break }
+                let payload = rebasedSegment(
+                    segment,
+                    timelineOrigin: &timelineOrigin,
+                    mfhdSequence: &mfhdSequence
+                )
                 try await sendFragment(
                     connection: connection,
                     streamID: streamID,
-                    data: segment.data,
+                    data: payload,
                     dataType: .mediaFragment,
                     sequenceNumber: sequenceNumber
                 )
+                sentFragments += 1
+                sentBytes += payload.count
                 sequenceNumber += 1
             }
+            hdsHandlerLog.notice("HDS sent prebuffer camera=\(cameraID, privacy: .public) fragments=\(sentFragments, privacy: .public) bytes=\(sentBytes, privacy: .public)")
             if !Task.isCancelled {
                 streamLoop: for await event in attachment.events {
                     if Task.isCancelled { break }
@@ -204,25 +229,36 @@ public actor HKSVRecordingDataStreamHandler {
                         )
                         sentInitialization = true
                         sequenceNumber += 1
+                        sentBytes += data.count
                     case .segment(let segment):
                         guard sentInitialization else { continue }
+                        let payload = rebasedSegment(
+                            segment,
+                            timelineOrigin: &timelineOrigin,
+                            mfhdSequence: &mfhdSequence
+                        )
                         try await sendFragment(
                             connection: connection,
                             streamID: streamID,
-                            data: segment.data,
+                            data: payload,
                             dataType: .mediaFragment,
                             sequenceNumber: sequenceNumber
                         )
+                        sentFragments += 1
+                        sentBytes += payload.count
                         sequenceNumber += 1
                     case .failed:
+                        hdsHandlerLog.error("HDS pipeline failed camera=\(cameraID, privacy: .public)")
                         closeReasonToSend = .unexpectedFailure
                         break streamLoop
                     }
                 }
             }
         } catch {
+            hdsHandlerLog.error("HDS stream error camera=\(cameraID, privacy: .public) error=\(String(describing: error), privacy: .public)")
             closeReasonToSend = nil
         }
+        hdsHandlerLog.notice("HDS stream finished camera=\(cameraID, privacy: .public) fragments=\(sentFragments, privacy: .public) bytes=\(sentBytes, privacy: .public) closeReason=\(closeReasonToSend?.rawValue ?? 255, privacy: .public)")
         await finishActiveStream(
             cameraID: cameraID,
             attachmentID: attachment.id,
@@ -231,6 +267,23 @@ public actor HKSVRecordingDataStreamHandler {
             connection: connection,
             streamID: streamID
         )
+    }
+
+    private func rebasedSegment(
+        _ segment: HKSVMediaSegment,
+        timelineOrigin: inout CMTime?,
+        mfhdSequence: inout UInt32
+    ) -> Data {
+        let origin: CMTime
+        if let timelineOrigin {
+            origin = timelineOrigin
+        } else {
+            origin = HKSVMediaSegment.earliestPresentationTime(in: segment) ?? .zero
+            timelineOrigin = origin
+        }
+        let payload = segment.rebased(sequenceNumber: mfhdSequence, presentationOrigin: origin)
+        mfhdSequence &+= 1
+        return payload
     }
 
     private func sendFragment(

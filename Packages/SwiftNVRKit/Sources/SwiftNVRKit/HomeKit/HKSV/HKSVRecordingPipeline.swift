@@ -58,19 +58,15 @@ public struct HKSVRecordingPipelineConfiguration: Sendable, Equatable {
               width % 2 == 0, height % 2 == 0 else { return nil }
         let fps = Double(selected.videoFrameRate)
         guard fps.isFinite, fps >= 1, fps <= 120 else { return nil }
-        // HomeKit typically selects a 2 Mbps H.264 baseline profile for 1080p recordings. That
-        // is only ~0.03 bits/pixel and looks soft on detailed camera footage, so use a
-        // resolution/frame-rate-based quality target at least as high as the controller's
-        // selected bitrate (the hub accepts fragments at this rate; HDS chunks them normally).
-        let qualityBitrate = Int((Double(width * height) * fps * 0.07).rounded())
-        let bitrate = min(max(max(selected.videoBitrateBps, qualityBitrate), 1_000_000), 12_000_000)
+        // Encode at the bitrate the hub selected for this recording configuration. Staying within
+        // the negotiated rate keeps fragments within the hub's recording session budget.
+        let bitrate = min(max(selected.videoBitrateBps, 100_000), 12_000_000)
         let fragment = min(max(Double(selected.keyFrameIntervalMs) / 1000.0, 1.0), 10.0)
         let prebuffer = min(max(Double(selected.prebufferLengthMs) / 1000.0, 0.0), 15.0)
         let sampleRate = selected.audioSampleRateHz
         let channels = min(max(selected.audioChannels, 1), 2)
-        // Hub-selected AAC-LC max bitrate is often 16 kbps at 16 kHz, which sounds thin; encode
-        // at a higher mono/stereo AAC-LC rate while keeping the negotiated sample rate.
-        let audioBitRate = min(max(max(selected.audioMaxBitrateBps, 64_000), 32_000), 192_000)
+        // Stay within the hub-selected AAC-LC bitrate as well as its sample rate/channel layout.
+        let audioBitRate = min(max(selected.audioMaxBitrateBps, 8_000), 192_000)
         if audioEnabled, selected.audio.codecType == .aacELD, sampleRate != 16_000, sampleRate != 24_000 {
             return nil
         }
@@ -307,6 +303,9 @@ public actor HKSVRecordingPipeline {
     private var cadenceEstimator = FrameCadenceEstimator()
     private var appliedExpectedFrameRate: Double
     private var framesSinceCadenceCheck = 0
+    /// Next presentation time at which a source frame should be encoded, enforcing the
+    /// hub-selected recording frame rate as an upper bound (e.g. a 50 fps camera recording at 30).
+    private var nextVideoOutputTarget: CMTime?
     private var listeners: [UUID: AsyncStream<HKSVRecordingEvent>.Continuation] = [:]
     private let maxBufferedSegments: Int
     private let maxBufferedBytes: Int
@@ -528,6 +527,26 @@ public actor HKSVRecordingPipeline {
             }
         }
 
+        // Cap the recording frame rate at the hub-selected profile. Cameras that run faster
+        // than the selected rate (for example 50 fps into a 30 fps recording) must have frames
+        // dropped consistently rather than encoding every source frame.
+        let targetInterval = configuration.h264Configuration.frameDuration
+        if let target = nextVideoOutputTarget {
+            if CMTimeCompare(timestamp, target) < 0 { return }
+            var next = target
+            var steps = 0
+            while CMTimeCompare(next, timestamp) <= 0, steps < 120 {
+                next = CMTimeAdd(next, targetInterval)
+                steps += 1
+            }
+            if steps >= 120 {
+                next = CMTimeAdd(timestamp, targetInterval)
+            }
+            nextVideoOutputTarget = next
+        } else {
+            nextVideoOutputTarget = CMTimeAdd(timestamp, targetInterval)
+        }
+
         // Align VideoToolbox's expected rate with the camera's real cadence (for example a
         // 25 fps camera feeding a 30 fps selected recording profile).
         cadenceEstimator.add(timestamp: timestamp)
@@ -554,13 +573,9 @@ public actor HKSVRecordingPipeline {
             }
         }
 
-        var forceKeyFrame = lastKeyFramePTS == nil
-        if let lastKey = lastKeyFramePTS {
-            let elapsed = CMTimeGetSeconds(CMTimeSubtract(timestamp, lastKey))
-            if elapsed.isFinite, elapsed >= configuration.fragmentDuration - 0.05 {
-                forceKeyFrame = true
-            }
-        }
+        // VideoToolbox emits the periodic IDR at the configured keyframe interval; force only
+        // the first frame so each fragment starts with a single keyframe.
+        let forceKeyFrame = lastKeyFramePTS == nil
         do {
             let frames = try videoEncoder.encode(
                 prepared,
@@ -809,6 +824,7 @@ public actor HKSVRecordingPipeline {
         cadenceEstimator.reset()
         appliedExpectedFrameRate = configuration.framesPerSecond
         framesSinceCadenceCheck = 0
+        nextVideoOutputTarget = nil
         lastAudioPTS = nil
         fragmentStartPTS = nil
         fragmentHasVideo = false

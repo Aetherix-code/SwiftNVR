@@ -533,6 +533,125 @@ public struct HKSVMediaSegment: Sendable, Equatable {
     public var sampleCount: Int { trackFragments.reduce(0) { $0 + $1.sampleCount } }
     public var containsVideo: Bool { trackFragments.contains { $0.isVideo } }
     public var containsAudio: Bool { trackFragments.contains { !$0.isVideo } }
+
+    /// Earliest sample presentation timestamp across all tracks in this segment.
+    public static func earliestPresentationTime(in segment: HKSVMediaSegment) -> CMTime? {
+        segment.trackFragments
+            .map(\.firstPresentationTimeStamp)
+            .min { CMTimeCompare($0, $1) < 0 }
+    }
+
+    /// Returns this segment's bytes with its `mfhd` sequence number and each track fragment's
+    /// `tfdt` decode time rebased so `presentationOrigin` maps to zero. The box sizes and sample
+    /// payloads are unchanged, so the result can be served on a new HDS recording stream that
+    /// starts from a prebuffer snapshot of a continuously running pipeline.
+    public func rebased(sequenceNumber: UInt32, presentationOrigin: CMTime) -> Data {
+        let bytes = [UInt8](data)
+        var output = Data(capacity: bytes.count)
+        var index = 0
+        var patched = false
+        while index + 8 <= bytes.count {
+            let size = Int(Self.readUInt32(bytes, at: index))
+            guard size >= 8, index + size <= bytes.count else { return data }
+            let type = String(bytes: bytes[(index + 4)..<(index + 8)], encoding: .ascii)
+            if type == "moof",
+               let moof = Self.rebasedMoof(
+                   bytes: Array(bytes[index..<(index + size)]),
+                   sequenceNumber: sequenceNumber,
+                   presentationOrigin: presentationOrigin,
+                   trackFragments: trackFragments
+               ) {
+                output.append(contentsOf: moof)
+                patched = true
+            } else {
+                output.append(contentsOf: bytes[index..<(index + size)])
+            }
+            index += size
+        }
+        return index == bytes.count && patched ? output : data
+    }
+
+    private static func readUInt32(_ bytes: [UInt8], at index: Int) -> UInt32 {
+        (UInt32(bytes[index]) << 24)
+            | (UInt32(bytes[index + 1]) << 16)
+            | (UInt32(bytes[index + 2]) << 8)
+            | UInt32(bytes[index + 3])
+    }
+
+    private static func writeUInt32(_ value: UInt32, into bytes: inout [UInt8], at index: Int) {
+        bytes[index] = UInt8((value >> 24) & 0xFF)
+        bytes[index + 1] = UInt8((value >> 16) & 0xFF)
+        bytes[index + 2] = UInt8((value >> 8) & 0xFF)
+        bytes[index + 3] = UInt8(value & 0xFF)
+    }
+
+    private static func writeUInt64(_ value: UInt64, into bytes: inout [UInt8], at index: Int) {
+        for offset in 0..<8 {
+            bytes[index + offset] = UInt8((value >> UInt64((7 - offset) * 8)) & 0xFF)
+        }
+    }
+
+    private static func rebasedMoof(
+        bytes: [UInt8],
+        sequenceNumber: UInt32,
+        presentationOrigin: CMTime,
+        trackFragments: [HKSVTrackFragmentInfo]
+    ) -> [UInt8]? {
+        guard bytes.count >= 8, bytes[4] == 0x6D, bytes[5] == 0x6F, bytes[6] == 0x6F, bytes[7] == 0x66 else {
+            return nil
+        }
+        var result = bytes
+        var cursor = 8
+        while cursor + 8 <= bytes.count {
+            let boxSize = Int(readUInt32(bytes, at: cursor))
+            guard boxSize >= 8, cursor + boxSize <= bytes.count else { return nil }
+            let type = String(bytes: bytes[(cursor + 4)..<(cursor + 8)], encoding: .ascii)
+            let payload = cursor + 8
+            if type == "mfhd", boxSize >= 16 {
+                writeUInt32(sequenceNumber, into: &result, at: payload + 4)
+            } else if type == "traf" {
+                var child = payload
+                var trackID: UInt32?
+                var tfdtIndex: Int?
+                var tfdtVersion: UInt8?
+                while child + 8 <= cursor + boxSize {
+                    let childSize = Int(readUInt32(bytes, at: child))
+                    guard childSize >= 8, child + childSize <= cursor + boxSize else { return nil }
+                    let childType = String(bytes: bytes[(child + 4)..<(child + 8)], encoding: .ascii)
+                    if childType == "tfhd", childSize >= 16 {
+                        trackID = readUInt32(bytes, at: child + 12)
+                    } else if childType == "tfdt", childSize >= 16 {
+                        tfdtIndex = child + 12
+                        tfdtVersion = bytes[child + 8]
+                    }
+                    child += childSize
+                }
+                if let trackID,
+                   let info = trackFragments.first(where: { $0.trackID == trackID }),
+                   let tfdtIndex,
+                   let tfdtVersion {
+                    let delta = CMTimeSubtract(info.firstPresentationTimeStamp, presentationOrigin)
+                    let converted = CMTimeConvertScale(
+                        delta,
+                        timescale: info.firstPresentationTimeStamp.timescale,
+                        method: .roundTowardZero
+                    )
+                    let ticks = max(0, converted.value)
+                    if tfdtVersion == 1 {
+                        guard tfdtIndex + 8 <= cursor + boxSize else { return nil }
+                        writeUInt64(UInt64(ticks), into: &result, at: tfdtIndex)
+                    } else if tfdtVersion == 0, ticks <= Int64(UInt32.max) {
+                        guard tfdtIndex + 4 <= cursor + boxSize else { return nil }
+                        writeUInt32(UInt32(ticks), into: &result, at: tfdtIndex)
+                    } else {
+                        return nil
+                    }
+                }
+            }
+            cursor += boxSize
+        }
+        return cursor == bytes.count ? result : nil
+    }
 }
 
 // MARK: - Muxer configuration and errors
