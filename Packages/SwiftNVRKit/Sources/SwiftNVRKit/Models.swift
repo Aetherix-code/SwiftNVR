@@ -225,6 +225,10 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var useONVIFMotionTrigger: Bool
     /// Whether this camera is exposed through SwiftNVR's HomeKit bridge.
     public var homeKitEnabled: Bool
+    /// Stable HAP accessory ID (aid) for this camera. Assigned once, never renumbered:
+    /// controllers key stored HomeKit Secure Video clips by aid, so positional
+    /// numbering would move recordings to the wrong camera when the set changes.
+    public var homeKitAID: Int?
 
     public init(
         id: String,
@@ -244,7 +248,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         recordingMode: RecordingMode = .off,
         sendToInbox: Bool = false,
         useONVIFMotionTrigger: Bool = false,
-        homeKitEnabled: Bool = false
+        homeKitEnabled: Bool = false,
+        homeKitAID: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -264,6 +269,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.sendToInbox = sendToInbox
         self.useONVIFMotionTrigger = useONVIFMotionTrigger
         self.homeKitEnabled = homeKitEnabled
+        self.homeKitAID = homeKitAID
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }

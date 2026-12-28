@@ -155,6 +155,10 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
     /// Serial number reported in Accessory Information (defaults to `id` when nil).
     public var serialNumber: String?
     public var streaming: HAPLegacyStreamingProfile
+    /// Stable HAP accessory ID. When nil, `bridgeDatabase` assigns the next free
+    /// sequential aid; a non-nil value is always honored so enabling or removing
+    /// other cameras never renumbers this one.
+    public var aid: Int?
     /// Number of simultaneously available `CameraRTPStreamManagement` service instances.
     /// HAP 11.7 requires at least two so different controllers can view the camera at once;
     /// matching Scrypted, eight stream slots are advertised so multiple Apple devices never
@@ -171,6 +175,7 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
         firmwareRevision: String = "1.0.0",
         serialNumber: String? = nil,
         streaming: HAPLegacyStreamingProfile = .default,
+        aid: Int? = nil,
         streamCount: Int = HAPCameraAccessorySpec.defaultStreamCount
     ) {
         self.id = id
@@ -180,6 +185,7 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
         self.firmwareRevision = firmwareRevision
         self.serialNumber = serialNumber
         self.streaming = streaming
+        self.aid = aid
         self.streamCount = streamCount
     }
 }
@@ -195,18 +201,25 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
 /// recording). `CameraRecordingManagement` is linked to the MotionSensor and
 /// DataStreamTransportManagement services, as required by HomeKit Secure Video validation.
 public enum HAPCameraAccessoryBuilder {
-    /// Builds the bridge accessory (aid 1) plus one bridged camera accessory per camera, numbered
-    /// from aid 2 in array order.
+    /// Builds the bridge accessory (aid 1) plus one bridged camera accessory per camera.
+    /// Aids come from `spec.aid` when set (persisted per camera, so adding or removing
+    /// another camera never renumbers this one); specs without an aid get the next
+    /// unused sequential aid starting at 2.
     public static func bridgeDatabase(
         identity: HAPBridgeIdentity,
         cameras: [HAPCameraAccessorySpec],
         firmwareRevision: String = "1.0.0"
     ) -> HAPAccessoryDatabase {
         var accessories: [HAPAccessory] = [bridgeAccessory(identity: identity, firmwareRevision: firmwareRevision)]
-        var nextAID = 2
+        var usedAIDs: Set<Int> = [1]
         for spec in cameras {
-            accessories.append(cameraAccessory(aid: nextAID, spec: spec))
-            nextAID += 1
+            var aid = spec.aid ?? 0
+            if aid < 2 || usedAIDs.contains(aid) {
+                aid = 2
+                while usedAIDs.contains(aid) { aid += 1 }
+            }
+            usedAIDs.insert(aid)
+            accessories.append(cameraAccessory(aid: aid, spec: spec))
         }
         return HAPAccessoryDatabase(accessories: accessories)
     }

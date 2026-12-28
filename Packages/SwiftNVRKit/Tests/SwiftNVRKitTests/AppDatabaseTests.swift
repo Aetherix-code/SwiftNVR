@@ -123,6 +123,7 @@ struct AppDatabaseTests {
         camera.sendToInbox = true
         camera.useONVIFMotionTrigger = true
         camera.homeKitEnabled = true
+        camera.homeKitAID = 7
         try db.saveCamera(camera)
 
         let reloaded = try #require(try db.fetchCameras().first)
@@ -140,6 +141,7 @@ struct AppDatabaseTests {
         #expect(reloaded.sendToInbox)
         #expect(reloaded.useONVIFMotionTrigger)
         #expect(reloaded.homeKitEnabled)
+        #expect(reloaded.homeKitAID == 7)
         #expect(reloaded.isLive)
 
         var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())

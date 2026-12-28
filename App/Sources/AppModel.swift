@@ -990,10 +990,28 @@ final class AppModel {
         }
     }
 
+    /// Smallest unused HAP accessory ID (≥ 2; aid 1 is the bridge). AIDs of
+    /// disabled cameras stay reserved so re-enabling never renumbers anyone.
+    private func allocateHomeKitAID() -> Int {
+        var aid = 2
+        let used = Set(cameras.compactMap(\.homeKitAID))
+        while used.contains(aid) { aid += 1 }
+        return aid
+    }
+
     private func makeHomeKitAccessoryDatabase(identity: HAPBridgeIdentity) -> HAPAccessoryDatabase {
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
         let specs: [HAPCameraAccessorySpec] = cameras.compactMap { camera in
             guard camera.homeKitEnabled else { return nil }
+            // Persist a stable aid on first exposure; never renumber afterwards.
+            var camera = camera
+            if camera.homeKitAID == nil {
+                camera.homeKitAID = allocateHomeKitAID()
+                if let index = cameras.firstIndex(where: { $0.id == camera.id }) {
+                    cameras[index].homeKitAID = camera.homeKitAID
+                }
+                try? database.saveCamera(camera)
+            }
             let model = camera.model.trimmingCharacters(in: .whitespacesAndNewlines)
             return HAPCameraAccessorySpec(
                 id: camera.id,
@@ -1002,7 +1020,8 @@ final class AppModel {
                 model: model.isEmpty ? "RTSP Camera" : model,
                 firmwareRevision: version,
                 serialNumber: camera.id,
-                streaming: .live(resolution: camera.resolution)
+                streaming: .live(resolution: camera.resolution),
+                aid: camera.homeKitAID
             )
         }
         return HAPCameraAccessoryBuilder.bridgeDatabase(

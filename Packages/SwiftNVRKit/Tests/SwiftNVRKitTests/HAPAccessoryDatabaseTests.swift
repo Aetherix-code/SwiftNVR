@@ -182,6 +182,24 @@ struct HAPCameraProfileTests {
         accessory.services.first(where: { $0.type == serviceType })?.characteristics.map(\.type) ?? []
     }
 
+    @Test("explicit aids are stable when another camera is exposed ahead of them")
+    func explicitAIDsAreStable() throws {
+        let identity = makeTestIdentity(name: "SwiftNVR Bridge")
+        let existing = HAPCameraAccessorySpec(id: "cam-2", name: "Driveway", aid: 7)
+        let before = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: [existing])
+        #expect(before.accessories.map(\.aid) == [1, 7])
+
+        // Enabling a camera that sorts first must not renumber the existing one.
+        let newcomer = HAPCameraAccessorySpec(id: "cam-1", name: "Front Door", aid: 2)
+        let after = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: [newcomer, existing])
+        #expect(after.accessories.map(\.aid) == [1, 2, 7])
+
+        // Specs without an aid still get the next unused sequential aid.
+        let unnumbered = HAPCameraAccessorySpec(id: "cam-3", name: "Garden")
+        let mixed = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: [unnumbered, existing])
+        #expect(mixed.accessories.map(\.aid) == [1, 2, 7])
+    }
+
     @Test("bridge database assigns aids and publishes classic HKSV camera services")
     func bridgeDatabaseShape() throws {
         let identity = makeTestIdentity(name: "SwiftNVR Bridge")
