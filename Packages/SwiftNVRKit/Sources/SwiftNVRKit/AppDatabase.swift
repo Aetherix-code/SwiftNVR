@@ -5,6 +5,8 @@ import SQLite3
 /// database accessed through the system libsqlite3 (no third-party dependencies).
 public final class AppDatabase: @unchecked Sendable {
     private let connection: SQLiteConnection
+    /// On-disk path, or nil for in-memory databases (which cannot be backed up or restored).
+    private let filePath: String?
     private let lock = NSLock()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -16,6 +18,7 @@ public final class AppDatabase: @unchecked Sendable {
         let connection = try SQLiteConnection(path: path)
         try connection.execute("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
         self.connection = connection
+        self.filePath = path
         try migrate()
     }
 
@@ -23,6 +26,7 @@ public final class AppDatabase: @unchecked Sendable {
     public init(inMemory: Bool = true) throws {
         let connection = try SQLiteConnection(path: ":memory:")
         self.connection = connection
+        self.filePath = nil
         try migrate()
     }
 
@@ -52,7 +56,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -467,6 +471,32 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v20") {
+                try connection.transaction {
+                    // Automatic backup preferences. Older test fixtures may not have
+                    // app_settings yet; later migrations create it with these columns.
+                    let settingsTables = try connection.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+                    ) { $0.string(0) }
+                    if !settingsTables.isEmpty {
+                        let settingsColumns = try connection.query("PRAGMA table_info(app_settings)") { $0.string(1) }
+                        if !settingsColumns.contains("backupEnabled") {
+                            try connection.execute("ALTER TABLE app_settings ADD COLUMN backupEnabled INTEGER NOT NULL DEFAULT 0")
+                        }
+                        if !settingsColumns.contains("backupInterval") {
+                            try connection.execute("ALTER TABLE app_settings ADD COLUMN backupInterval TEXT NOT NULL DEFAULT 'daily'")
+                        }
+                        if !settingsColumns.contains("backupRetentionCount") {
+                            try connection.execute("ALTER TABLE app_settings ADD COLUMN backupRetentionCount INTEGER NOT NULL DEFAULT 7")
+                        }
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v20"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -801,7 +831,7 @@ public final class AppDatabase: @unchecked Sendable {
     public func settings() throws -> AppSettings {
         let stored: AppSettings? = try withLock {
             try connection.query("""
-                SELECT confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity
+                SELECT confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount
                 FROM app_settings WHERE id = 1
                 """) { row in
                 var settings = AppSettings()
@@ -814,6 +844,9 @@ public final class AppDatabase: @unchecked Sendable {
                 settings.appearance = AppAppearance(rawValue: row.string(6)) ?? .system
                 settings.recordingSegmentMinutes = row.int(7)
                 settings.motionSensitivity = MotionSensitivity(rawValue: row.string(8)) ?? .low
+                settings.backupEnabled = row.bool(9)
+                settings.backupInterval = BackupInterval(rawValue: row.string(10)) ?? .daily
+                settings.backupRetentionCount = row.int(11)
                 return settings
             }.first
         }
@@ -997,8 +1030,8 @@ public final class AppDatabase: @unchecked Sendable {
     public func saveSettings(_ settings: AppSettings) throws {
         try withLock {
             try connection.run("""
-                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO app_settings (id, confidence, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     confidence = excluded.confidence, minObjectSize = excluded.minObjectSize,
                     detectionFPS = excluded.detectionFPS, enabledObjects = excluded.enabledObjects,
@@ -1006,7 +1039,10 @@ public final class AppDatabase: @unchecked Sendable {
                     storageLimitGB = excluded.storageLimitGB,
                     appearance = excluded.appearance,
                     recordingSegmentMinutes = excluded.recordingSegmentMinutes,
-                    motionSensitivity = excluded.motionSensitivity
+                    motionSensitivity = excluded.motionSensitivity,
+                    backupEnabled = excluded.backupEnabled,
+                    backupInterval = excluded.backupInterval,
+                    backupRetentionCount = excluded.backupRetentionCount
                 """, [
                     .double(settings.confidence),
                     .double(settings.minObjectSize),
@@ -1017,7 +1053,63 @@ public final class AppDatabase: @unchecked Sendable {
                     .text(settings.appearance.rawValue),
                     .int(settings.recordingSegmentMinutes),
                     .text(settings.motionSensitivity.rawValue),
+                    .int(settings.backupEnabled ? 1 : 0),
+                    .text(settings.backupInterval.rawValue),
+                    .int(max(1, settings.backupRetentionCount)),
                 ])
         }
+    }
+
+    // MARK: - Backup
+
+    /// Writes a consistent copy of the database to `destination` (a `*.swiftnvrbackup` file)
+    /// and stamps it with a manifest table so restores can be validated. Covers cameras
+    /// (including RTSP credentials), events, regions, settings and HomeKit identity/pairings;
+    /// recordings and snapshots on disk are not included. Throws for in-memory databases.
+    public func backup(to destination: URL, appVersion: String) throws {
+        guard let sourcePath = filePath else {
+            throw BackupError.unsupportedDatabase
+        }
+        guard URL(fileURLWithPath: sourcePath).standardizedFileURL.path != destination.standardizedFileURL.path else {
+            throw BackupError.destinationIsSource
+        }
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: destination.path + suffix)
+        }
+        let createdAt = Date()
+        let manifest: BackupManifest = try withLock {
+            let cameraCount = try connection.query("SELECT COUNT(*) FROM camera") { $0.int(0) }.first ?? 0
+            let eventCount = try connection.query("SELECT COUNT(*) FROM event") { $0.int(0) }.first ?? 0
+            try connection.backup(toPath: destination.path)
+            return BackupManifest(
+                createdAt: createdAt,
+                appVersion: appVersion,
+                cameraCount: cameraCount,
+                eventCount: eventCount
+            )
+        }
+        // Stamp the copy (not the live database) with the manifest.
+        let stamp = try SQLiteConnection(path: destination.path)
+        try stamp.execute("""
+            CREATE TABLE IF NOT EXISTS swiftnvr_backup_manifest (
+                id INTEGER PRIMARY KEY,
+                formatVersion INTEGER NOT NULL,
+                createdAt REAL NOT NULL,
+                appVersion TEXT NOT NULL,
+                cameraCount INTEGER NOT NULL,
+                eventCount INTEGER NOT NULL
+            )
+            """)
+        try stamp.run(
+            "INSERT OR REPLACE INTO swiftnvr_backup_manifest (id, formatVersion, createdAt, appVersion, cameraCount, eventCount) VALUES (1, ?, ?, ?, ?, ?)",
+            [
+                .int(BackupManifest.currentFormatVersion),
+                .double(manifest.createdAt.timeIntervalSince1970),
+                .text(manifest.appVersion),
+                .int(manifest.cameraCount),
+                .int(manifest.eventCount),
+            ]
+        )
     }
 }

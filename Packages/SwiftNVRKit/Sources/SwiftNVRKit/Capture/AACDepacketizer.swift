@@ -29,7 +29,9 @@ public struct AACDepacketizer: Sendable {
         guard let rtp = RTPParser.parse(packet) else { return nil }
         if let payloadType, Int(rtp.payloadType) != payloadType { return nil }
 
-        let payload = [UInt8](rtp.payload)
+        // Rebase the payload view to a zero-based Data (copy-on-write) for the
+        // relative indexing below.
+        let payload = Data(rtp.payload)
         guard payload.count >= 2 else { return nil }
         let auHeadersLength = Int(payload[0]) << 8 | Int(payload[1])
         guard auHeadersLength > 0 else { return nil }
@@ -55,7 +57,7 @@ public struct AACDepacketizer: Sendable {
             }
 
             guard size > 0, dataOffset + size <= payload.count else { break }
-            frames.append(Data(payload[dataOffset..<(dataOffset + size)]))
+            frames.append(payload[dataOffset..<(dataOffset + size)])
             dataOffset += size
         }
 
@@ -63,7 +65,7 @@ public struct AACDepacketizer: Sendable {
         return Result(frames: frames, timestamp: rtp.timestamp)
     }
 
-    private static func readBits(_ bytes: [UInt8], byteOffset: Int, bitOffset: Int, count: Int) -> Int? {
+    private static func readBits(_ bytes: Data, byteOffset: Int, bitOffset: Int, count: Int) -> Int? {
         var value = 0
         for index in 0..<count {
             let position = bitOffset + index

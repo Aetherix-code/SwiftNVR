@@ -90,6 +90,25 @@ public enum AppAppearance: String, Codable, Sendable, CaseIterable {
     }
 }
 
+public enum BackupInterval: String, Codable, Sendable, CaseIterable {
+    case daily, weekly
+
+    public var title: String {
+        switch self {
+        case .daily: "Daily"
+        case .weekly: "Weekly"
+        }
+    }
+
+    /// Minimum time between automatic backups for this interval.
+    public var timeInterval: TimeInterval {
+        switch self {
+        case .daily: 24 * 60 * 60
+        case .weekly: 7 * 24 * 60 * 60
+        }
+    }
+}
+
 public enum RecordingMode: String, Codable, Sendable, CaseIterable {
     case off, continuous, events
 
@@ -411,6 +430,12 @@ public struct AppSettings: Codable, Sendable, Hashable {
     public var recordingSegmentMinutes: Int = 5
     /// Generic motion detector sensitivity (low = fewer false triggers, high = more sensitive).
     public var motionSensitivity: MotionSensitivity = .low
+    /// Whether automatic backups of the database are created on an interval.
+    public var backupEnabled: Bool = false
+    /// How often automatic backups are created when enabled.
+    public var backupInterval: BackupInterval = .daily
+    /// How many automatic backups to keep; older ones are pruned.
+    public var backupRetentionCount: Int = 7
 
     public init() {}
 
@@ -473,5 +498,10 @@ public enum AppPaths {
     /// Recordings live in `recordings/<cameraID>/…`.
     public static func recordingsDirectory() -> URL {
         applicationSupportDirectory().appendingPathComponent("recordings", isDirectory: true)
+    }
+
+    /// Automatic database backups live in `Backups/` as `*.swiftnvrbackup` files.
+    public static func backupsDirectory() -> URL {
+        applicationSupportDirectory().appendingPathComponent("Backups", isDirectory: true)
     }
 }

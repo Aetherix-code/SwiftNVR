@@ -215,6 +215,8 @@ public struct VisionDetector: Sendable {
 
     private func personDetections(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
         let humans = try await DetectHumanRectanglesRequest().perform(on: image, orientation: orientation)
+        // Faces only matter as a tag on a person; skip the second pass on empty scenes.
+        guard !humans.isEmpty else { return [] }
         let faces = try await DetectFaceRectanglesRequest().perform(on: image, orientation: orientation)
         let faceBoxes = faces.map { Self.topLeftNormalizedRect(from: $0.boundingBox) }
         return humans.map { observation in
@@ -231,6 +233,8 @@ public struct VisionDetector: Sendable {
 
     private func personDetections(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
         let humans = try await DetectHumanRectanglesRequest().perform(on: pixelBuffer, orientation: orientation)
+        // Faces only matter as a tag on a person; skip the second pass on empty scenes.
+        guard !humans.isEmpty else { return [] }
         let faces = try await DetectFaceRectanglesRequest().perform(on: pixelBuffer, orientation: orientation)
         let faceBoxes = faces.map { Self.topLeftNormalizedRect(from: $0.boundingBox) }
         return humans.map { observation in

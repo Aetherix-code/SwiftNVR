@@ -29,8 +29,10 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 final class SQLiteConnection {
     private var handle: OpaquePointer?
 
-    init(path: String) throws {
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+    init(path: String, readOnly: Bool = false) throws {
+        let flags: Int32 = readOnly
+            ? (SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX)
+            : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX)
         if sqlite3_open_v2(path, &handle, flags, nil) != SQLITE_OK {
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
             sqlite3_close(handle)
@@ -82,6 +84,31 @@ final class SQLiteConnection {
             }
         }
         return results
+    }
+
+    /// Writes a consistent online copy of this database to `destinationPath` via the SQLite
+    /// backup API, safe to run while other connections hold the source open (including WAL).
+    func backup(toPath destinationPath: String) throws {
+        var destinationHandle: OpaquePointer?
+        let destFlags: Int32 = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(destinationPath, &destinationHandle, destFlags, nil) == SQLITE_OK,
+              let destinationHandle else {
+            let message = destinationHandle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
+            if destinationHandle != nil { sqlite3_close(destinationHandle) }
+            throw SQLiteError.open("Backup destination open failed: \(message)")
+        }
+        defer { sqlite3_close(destinationHandle) }
+        guard let backup = sqlite3_backup_init(destinationHandle, "main", handle, "main") else {
+            throw SQLiteError.step(String(cString: sqlite3_errmsg(handle)))
+        }
+        defer { sqlite3_backup_finish(backup) }
+        while true {
+            let result = sqlite3_backup_step(backup, 10_000)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_OK || result == SQLITE_BUSY || result == SQLITE_LOCKED else {
+                throw SQLiteError.step(String(cString: sqlite3_errmsg(handle)))
+            }
+        }
     }
 
     func transaction(_ body: () throws -> Void) throws {

@@ -16,9 +16,7 @@ struct HomeKitSettingsPanel: View {
     var body: some View {
         VStack(spacing: 12) {
             bridgeCard
-            if bridge.enabled {
-                pairingCard
-            }
+            pairingCard
             camerasCard
         }
         .onAppear {
@@ -148,97 +146,49 @@ struct HomeKitSettingsPanel: View {
         Card {
             VStack(alignment: .leading, spacing: 12) {
                 CardHeader(
-                    title: isPaired ? "Paired" : "Add to Apple Home",
-                    subtitle: isPaired
-                        ? "SwiftNVR is paired with Apple Home."
-                        : "In the Home app, tap + → Add Accessory, then scan this code or enter the setup code."
+                    title: "Add to Apple Home",
+                    subtitle: "In the Home app, tap + → Add Accessory, then scan this code or enter the setup code."
                 ) {
                     Tag(text: isPaired ? "Paired" : "Ready", kind: isPaired ? .green : .blue)
                 }
 
-                if isPaired {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(model.homeKitPairings, id: \.id) { pairing in
-                            HStack(spacing: 10) {
-                                Image(systemName: pairing.isAdmin ? "person.badge.key.fill" : "person.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(pairing.isAdmin ? Theme.green : Theme.text3)
-                                    .frame(width: 16)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(pairing.id)
-                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Text("\(pairing.isAdmin ? "Admin controller" : "Controller") · paired \(pairing.addedAt.formatted(.dateTime.day().month(.abbreviated).hour().minute()))")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(Theme.text3)
-                                }
-                                Spacer(minLength: 8)
-                                Button("Remove") {
-                                    model.removeHomeKitPairing(pairing.id)
-                                }
-                                .buttonStyle(ChromeButtonStyle(small: true))
-                            }
-                            .padding(.vertical, 5)
-                            if pairing.id != model.homeKitPairings.last?.id {
-                                Rectangle().fill(Theme.line).frame(height: 1)
-                            }
+                HStack(alignment: .top, spacing: 18) {
+                    HomeKitQRCodeView(payload: bridge.setupPayloadURI)
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Setup code")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.text2)
+                            Text(bridge.formattedSetupCode)
+                                .font(.system(size: 26, weight: .semibold, design: .monospaced))
+                                .tracking(1)
+                                .textSelection(.enabled)
                         }
-                        HStack(spacing: 12) {
-                            Text("Pairing code: \(bridge.formattedSetupCode) · Setup ID: \(bridge.setupID)")
-                                .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(Theme.text3)
-                            Spacer(minLength: 12)
-                            Button {
-                                confirmReset = true
-                            } label: {
-                                Label("Reset Pairing…", systemImage: "arrow.counterclockwise")
-                            }
-                            .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Setup ID")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.text2)
+                            Text(bridge.setupID)
+                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                .textSelection(.enabled)
                         }
-                        .padding(.top, 4)
+                        Text("Both the iPhone and this Mac must be on the same local network. If SwiftNVR was previously added to Home, remove it first or reset pairing below.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text3)
+                            .lineSpacing(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                } else {
-                    HStack(alignment: .top, spacing: 18) {
-                        HomeKitQRCodeView(payload: bridge.setupPayloadURI)
-                        VStack(alignment: .leading, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Setup code")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(Theme.text2)
-                                Text(bridge.formattedSetupCode)
-                                    .font(.system(size: 26, weight: .semibold, design: .monospaced))
-                                    .tracking(1)
-                                    .textSelection(.enabled)
-                            }
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Setup ID")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(Theme.text2)
-                                Text(bridge.setupID)
-                                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                    .textSelection(.enabled)
-                            }
-                            Text("Both the iPhone and this Mac must be on the same local network. If SwiftNVR was previously added to Home, remove it first or reset pairing above.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.text3)
-                                .lineSpacing(1)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 0)
-                    }
+                    Spacer(minLength: 0)
                 }
 
                 HStack {
                     Spacer(minLength: 0)
-                    if !isPaired {
-                        Button {
-                            confirmReset = true
-                        } label: {
-                            Label("Reset Setup Code…", systemImage: "arrow.counterclockwise")
-                        }
-                        .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
+                    Button {
+                        confirmReset = true
+                    } label: {
+                        Label(isPaired ? "Reset Pairing…" : "Reset Setup Code…", systemImage: "arrow.counterclockwise")
                     }
+                    .buttonStyle(ChromeButtonStyle(kind: .danger, small: true))
                 }
             }
         }

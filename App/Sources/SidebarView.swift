@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SwiftNVRKit
 
@@ -84,7 +85,7 @@ struct SidebarView: View {
                 .padding(.bottom, 8)
 
             SidebarNavButton(title: "Settings", systemImage: "slider.horizontal.3", isActive: model.route == .settings) {
-                model.route = .settings
+                model.openSettings(.general)
             }
         }
         .padding(.horizontal, 12)
@@ -102,13 +103,10 @@ struct SidebarView: View {
 
     private var brand: some View {
         HStack(spacing: 8) {
-            RoundedRectangle(cornerRadius: 6.5)
-                .fill(LinearGradient(colors: [Color(hex: 0x4DA3FF), Color(hex: 0x2F55FF)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 24, height: 24)
-                .overlay {
-                    Circle().strokeBorder(.white, lineWidth: 1.8).frame(width: 11, height: 11)
-                        .overlay(Circle().fill(.white).frame(width: 3.5, height: 3.5))
-                }
+            // The actual app icon from the bundle (includes the red record dot).
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .frame(width: 28, height: 28)
             Text("SwiftNVR").font(.system(size: 14, weight: .semibold)).tracking(0.1)
             Spacer(minLength: 4)
         }

@@ -60,6 +60,11 @@ struct MenuBarMenuView: View {
             NSApp.activate(ignoringOtherApps: true)
         }
         Divider()
+        Toggle("Launch at login", isOn: Binding(
+            get: { model.launchAtLogin },
+            set: { model.setLaunchAtLogin($0) }
+        ))
+        Divider()
         Button("Quit SwiftNVR") {
             NSApplication.shared.terminate(nil)
         }

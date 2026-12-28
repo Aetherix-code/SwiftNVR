@@ -18,29 +18,31 @@ enum Route: Hashable {
 }
 
 enum SettingsPanel: String, CaseIterable, Identifiable {
-    case detection, cameras, zones, recording, homeKit, appearance
+    case general, detection, cameras, zones, recording, backup, homeKit
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .general: "General"
         case .detection: "Detection"
         case .cameras: "Cameras"
         case .zones: "Zones & Masks"
         case .recording: "Recording"
+        case .backup: "Backup & Restore"
         case .homeKit: "HomeKit"
-        case .appearance: "Appearance"
         }
     }
 
     var icon: String {
         switch self {
+        case .general: "gearshape"
         case .detection: "sparkles"
         case .cameras: "video"
         case .zones: "pentagon"
         case .recording: "record.circle"
+        case .backup: "externaldrive.badge.checkmark"
         case .homeKit: "homekit"
-        case .appearance: "circle.lefthalf.filled"
         }
     }
 }
@@ -230,7 +232,9 @@ final class LiveFrameStore {
 @MainActor
 @Observable
 final class AppModel {
-    private let database: AppDatabase
+    private var database: AppDatabase
+    /// On-disk path of `database`, or nil when running against an in-memory database.
+    private var databasePath: String?
 
     var cameras: [Camera] = []
     var events: [DetectionEvent] = []
@@ -246,7 +250,7 @@ final class AppModel {
             }
         }
     }
-    var settingsPanel: SettingsPanel = .detection
+    var settingsPanel: SettingsPanel = .general
     var inboxFilter: String = "All"
     var selectedEventID: String?
     /// Event that the camera timeline should scroll to and highlight on its next appearance
@@ -286,6 +290,9 @@ final class AppModel {
     var homeKitAddresses: [String] = []
     /// Mirrors SMAppService.mainApp registration for launch at login.
     var launchAtLogin: Bool = false
+    /// Why the last launch-at-login change failed (e.g. the app is not in /Applications,
+    /// or macOS needs approval in System Settings → General → Login Items).
+    var launchAtLoginError: String?
     /// Updated by the sidebar's resource monitor for the menu bar.
     var menuBarCPU: String?
     var menuBarMemory: String?
@@ -330,24 +337,35 @@ final class AppModel {
     @ObservationIgnored private var homeKitDataStreamHandler: HKSVRecordingDataStreamHandler?
     @ObservationIgnored private var homeKitRecordingPipelines: [String: HomeKitRecordingHandle] = [:]
     @ObservationIgnored private var homeKitHKSVStates: [String: HKSVCameraRecordingState] = [:]
+    @ObservationIgnored private var backupTask: Task<Void, Never>?
+    /// Valid automatic backups in `AppPaths.backupsDirectory()`, newest first.
+    var automaticBackups: [BackupInfo] = []
+    /// Result of the most recent manual backup / restore attempt.
+    var backupStatus: String?
+    var backupError: String?
+    var backupBusy: Bool = false
 
     init() {
         var loaded: AppDatabase
         var loadError: String?
+        var loadedPath: String?
         do {
             let environment = ProcessInfo.processInfo.environment
             if let dbPath = environment["SWIFTNVR_DB_PATH"], !dbPath.isEmpty {
                 loaded = try AppDatabase(path: dbPath)
+                loadedPath = dbPath
             } else if environment["SWIFTNVR_IN_MEMORY"] == "1" {
                 loaded = try AppDatabase(inMemory: true)
             } else {
                 loaded = try AppDatabase(path: AppPaths.databaseURL().path)
+                loadedPath = AppPaths.databaseURL().path
             }
         } catch {
             loadError = "Couldn't open the local database: \(error.localizedDescription)"
             loaded = try! AppDatabase(inMemory: true)
         }
         self.database = loaded
+        self.databasePath = loadedPath
         self.errorMessage = loadError
         reload()
         loadHomeKit()
@@ -391,6 +409,8 @@ final class AppModel {
         refreshRecordings()
         startLivePipelines()
         startRecordingsLoop()
+        refreshBackupList()
+        startBackupLoop()
         if homeKitBridge.enabled {
             applyHomeKitBridge()
         }
@@ -403,6 +423,7 @@ final class AppModel {
         recordingsScanTask?.cancel()
         storageLimitTask?.cancel()
         snapshotRepairTask?.cancel()
+        backupTask?.cancel()
         for player in audioPlayers.values { player.reset() }
         audioPlayers.removeAll()
         let handles = pipelines
@@ -467,6 +488,139 @@ final class AppModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    // MARK: - Backup & restore
+
+    private var appVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+    }
+
+    func refreshBackupList() {
+        automaticBackups = BackupStore.list(in: AppPaths.backupsDirectory())
+    }
+
+    /// Writes a manual backup to the user-chosen `url`. Backups contain the whole database
+    /// (cameras, events, zones, settings, HomeKit identity/pairings) but not recordings.
+    func createManualBackup(to url: URL) {
+        backupBusy = true
+        backupError = nil
+        defer { backupBusy = false }
+        do {
+            try database.backup(to: url, appVersion: appVersion)
+            backupStatus = "Backup saved to \(url.lastPathComponent) · \(formatBytesFileSize(url))"
+            refreshBackupList()
+        } catch {
+            backupError = error.localizedDescription
+        }
+    }
+
+    /// Creates an automatic backup when the configured interval has elapsed since the
+    /// newest automatic backup, then prunes to the retention count. No-op when disabled.
+    func createAutomaticBackupIfDue() {
+        guard settings.backupEnabled, databasePath != nil else { return }
+        let directory = AppPaths.backupsDirectory()
+        let existing = BackupStore.list(in: directory)
+        if let newest = existing.first,
+           Date().timeIntervalSince(newest.modifiedAt) < settings.backupInterval.timeInterval {
+            return
+        }
+        let destination = directory.appendingPathComponent(BackupStore.automaticFilename())
+        do {
+            try database.backup(to: destination, appVersion: appVersion)
+            BackupStore.prune(in: directory, keep: max(1, settings.backupRetentionCount))
+            refreshBackupList()
+        } catch {
+            backupError = "Automatic backup failed: \(error.localizedDescription)"
+        }
+    }
+
+    private func startBackupLoop() {
+        backupTask?.cancel()
+        backupTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard let self, !Task.isCancelled else { break }
+                self.createAutomaticBackupIfDue()
+            }
+        }
+    }
+
+    func deleteAutomaticBackup(_ info: BackupInfo) {
+        try? FileManager.default.removeItem(at: info.url)
+        refreshBackupList()
+    }
+
+    /// Replaces the live database with a validated backup. The current database is first
+    /// copied to a safety backup in the backups directory, pipelines and the HomeKit bridge
+    /// are stopped, and if the restored database fails to open the safety copy is put back.
+    func restoreBackup(from url: URL) {
+        guard let livePath = databasePath else {
+            backupError = "Restore is unavailable while SwiftNVR is using an in-memory database."
+            return
+        }
+        do {
+            _ = try BackupStore.inspect(url)
+        } catch {
+            backupError = error.localizedDescription
+            return
+        }
+        backupBusy = true
+        backupError = nil
+        defer { backupBusy = false }
+        let fm = FileManager.default
+        let backupsDir = AppPaths.backupsDirectory()
+        let safetyURL = backupsDir.appendingPathComponent(BackupStore.automaticFilename())
+        do {
+            try database.backup(to: safetyURL, appVersion: appVersion)
+        } catch {
+            backupError = "Couldn't back up the current database before restoring: \(error.localizedDescription)"
+            return
+        }
+        shutdown()
+        // Releasing the old connection checkpoints the WAL into the main file.
+        database = try! AppDatabase(inMemory: true)
+        let preRestoreURL = URL(fileURLWithPath: livePath + ".pre-restore-\(Int(Date().timeIntervalSince1970))")
+        do {
+            try fm.moveItem(atPath: livePath, toPath: preRestoreURL.path)
+            try fm.copyItem(at: url, to: URL(fileURLWithPath: livePath))
+            database = try AppDatabase(path: livePath)
+            try? fm.removeItem(at: preRestoreURL)
+        } catch {
+            // Roll back to the pre-restore file and report the failure.
+            try? fm.removeItem(atPath: livePath)
+            try? fm.moveItem(atPath: preRestoreURL.path, toPath: livePath)
+            do {
+                database = try AppDatabase(path: livePath)
+                backupError = "Restore failed and the previous database was restored: \(error.localizedDescription)"
+            } catch {
+                backupError = "Restore failed and the previous database could not be reopened: \(error.localizedDescription)"
+            }
+            return
+        }
+        // Reset runtime state that was derived from the old database.
+        liveTracks = [:]
+        cameraStatus = [:]
+        snapshotCache = [:]
+        snapshotCacheOrder = []
+        homeKitMotionState = [:]
+        reload()
+        loadHomeKit()
+        applyAppearance()
+        refreshRecordings()
+        startLivePipelines()
+        startRecordingsLoop()
+        refreshBackupList()
+        startBackupLoop()
+        if homeKitBridge.enabled {
+            applyHomeKitBridge()
+        }
+        backupStatus = "Restored backup from \(url.lastPathComponent). Previous data was saved to \(safetyURL.lastPathComponent)."
+    }
+
+    private func formatBytesFileSize(_ url: URL) -> String {
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 
     /// Removes snapshot files that no event references (e.g. left over from dropped events).
@@ -1241,8 +1395,11 @@ final class AppModel {
             } else {
                 try SMAppService.mainApp.unregister()
             }
+            launchAtLoginError = SMAppService.mainApp.status == .requiresApproval
+                ? "Registered, but approve SwiftNVR in System Settings → General → Login Items to finish enabling launch at login."
+                : nil
         } catch {
-            errorMessage = "Couldn't update Launch at Login: \(error.localizedDescription)"
+            launchAtLoginError = "Couldn't update Launch at Login: \(error.localizedDescription)"
         }
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }

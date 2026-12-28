@@ -136,7 +136,7 @@ cd Packages/SwiftNVRKit && swift test
   RAM (physical footprint via `task_info`) and Disk usage (total SwiftNVR storage), sampled
   every 1.5 s.
 - **Storage & appearance** — everything lives in `~/Library/Application Support/SwiftNVR/`
-  (`swiftnvr.sqlite`, `snapshots/`, `recordings/`). Settings → Appearance switches between
+  (`swiftnvr.sqlite`, `snapshots/`, `recordings/`). Settings → General switches between
   **System**, **Light** and **Dark** UI (stored in SQLite, applied to windows and sheets). All
   configuration is done in the app.
 
@@ -157,7 +157,7 @@ cd Packages/SwiftNVRKit && swift test
 - **Menu bar:** SwiftNVR adds a menu bar icon showing live camera/event counts and CPU/RAM,
   with **Open SwiftNVR** and **Quit**. Closing the window keeps detection and recording running
   in the background.
-- **Launch at login:** Settings → Appearance → Startup → **Launch SwiftNVR at login**
+- **Launch at login:** Settings → General → Startup → **Launch SwiftNVR at login**
   (`SMAppService.mainApp`, visible in System Settings → General → Login Items).
 - App icon asset catalog: `App/Resources/Assets.xcassets/AppIcon.appiconset`.
 
@@ -187,7 +187,7 @@ reports the video size.
 | `SWIFTNVR_IN_MEMORY=1` | Use an in-memory database |
 | `SWIFTNVR_DB_PATH=/path/db.sqlite` | Use a specific database file |
 | `SWIFTNVR_ROUTE` | Open `live`, `camera:<id>`, `inbox`, `history`, `settings` or `onboarding` |
-| `SWIFTNVR_SETTINGS_PANEL` | Open `detection`, `cameras` or `zones` in Settings |
+| `SWIFTNVR_SETTINGS_PANEL` | Open `general`, `detection`, `cameras`, `zones`, `recording` or `homeKit` in Settings |
 | `SWIFTNVR_EDIT_CAMERA=<id>` | Open the camera editor sheet for a camera |
 | `SWIFTNVR_ZONES_CAMERA=<id>` | Select a camera in the Zones & Masks editor |
 | `SWIFTNVR_FOCUS_EVENT=<event-id>` | Open the event's camera and jump its viewer timeline to the event |

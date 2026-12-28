@@ -170,22 +170,20 @@ public final class H264Decoder: @unchecked Sendable {
         formatDescription: CMVideoFormatDescription,
         timing: inout CMSampleTimingInfo
     ) throws -> CMSampleBuffer {
-        var avcc = Data()
-        for nal in nalUnits {
-            var length = UInt32(nal.count).bigEndian
-            withUnsafeBytes(of: &length) { avcc.append(contentsOf: $0) }
-            avcc.append(nal)
-        }
+        // Write the AVCC length-prefixed NAL units directly into the block buffer, so the
+        // access unit is copied once instead of first into an intermediate `Data` and then
+        // again into the block buffer.
+        let totalLength = nalUnits.reduce(0) { $0 + 4 + $1.count }
 
         var blockBuffer: CMBlockBuffer?
         let blockStatus = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
             memoryBlock: nil,
-            blockLength: avcc.count,
+            blockLength: totalLength,
             blockAllocator: kCFAllocatorDefault,
             customBlockSource: nil,
             offsetToData: 0,
-            dataLength: avcc.count,
+            dataLength: totalLength,
             flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &blockBuffer
         )
@@ -193,15 +191,29 @@ public final class H264Decoder: @unchecked Sendable {
             throw CaptureError.decoder("CMBlockBufferCreateWithMemoryBlock failed (\(blockStatus))")
         }
 
-        let copyStatus: OSStatus = avcc.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return -1 }
-            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: avcc.count)
-        }
-        guard copyStatus == kCMBlockBufferNoErr else {
-            throw CaptureError.decoder("CMBlockBufferReplaceDataBytes failed (\(copyStatus))")
+        var offset = 0
+        for nal in nalUnits {
+            var length = UInt32(nal.count).bigEndian
+            let lengthStatus: OSStatus = withUnsafeBytes(of: &length) { raw in
+                guard let base = raw.baseAddress else { return -1 }
+                return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blockBuffer, offsetIntoDestination: offset, dataLength: 4)
+            }
+            guard lengthStatus == kCMBlockBufferNoErr else {
+                throw CaptureError.decoder("CMBlockBufferReplaceDataBytes failed (\(lengthStatus))")
+            }
+            offset += 4
+
+            let nalStatus: OSStatus = nal.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return -1 }
+                return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blockBuffer, offsetIntoDestination: offset, dataLength: nal.count)
+            }
+            guard nalStatus == kCMBlockBufferNoErr else {
+                throw CaptureError.decoder("CMBlockBufferReplaceDataBytes failed (\(nalStatus))")
+            }
+            offset += nal.count
         }
 
-        var sampleSize = avcc.count
+        var sampleSize = totalLength
         var sampleBuffer: CMSampleBuffer?
         let sampleStatus = CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault,

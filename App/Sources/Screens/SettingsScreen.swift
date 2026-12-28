@@ -25,6 +25,8 @@ struct SettingsScreen: View {
                 ScrollView {
                     VStack(spacing: 12) {
                         switch model.settingsPanel {
+                        case .general:
+                            GeneralSettingsPanel()
                         case .detection:
                             DetectionSettingsPanel()
                         case .cameras:
@@ -33,10 +35,10 @@ struct SettingsScreen: View {
                             ZonesSettingsPanel()
                         case .recording:
                             SettingsRecordingPanel()
+                        case .backup:
+                            SettingsBackupPanel()
                         case .homeKit:
                             HomeKitSettingsPanel()
-                        case .appearance:
-                            AppearanceSettingsPanel()
                         }
                     }
                     .padding(.bottom, 18)
@@ -308,28 +310,15 @@ struct DetectionSettingsPanel: View {
     }
 }
 
-// MARK: - Appearance
+// MARK: - General
 
-struct AppearanceSettingsPanel: View {
+struct GeneralSettingsPanel: View {
     @Environment(AppModel.self) private var model
 
     private var current: AppAppearance { model.settings.appearance }
 
     var body: some View {
         VStack(spacing: 12) {
-            Card {
-                VStack(alignment: .leading, spacing: 12) {
-                    CardHeader(
-                        title: "Appearance",
-                        subtitle: "Choose how SwiftNVR looks. System follows your Mac's light/dark setting."
-                    )
-                    HStack(spacing: 10) {
-                        ForEach(AppAppearance.allCases, id: \.self) { option in
-                            appearanceOption(option)
-                        }
-                    }
-                }
-            }
             Card {
                 VStack(alignment: .leading, spacing: 8) {
                     CardHeader(
@@ -348,6 +337,25 @@ struct AppearanceSettingsPanel: View {
                     Text("Also accessible from the SwiftNVR icon in the menu bar.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(Theme.text3)
+                    if let launchAtLoginError = model.launchAtLoginError {
+                        Text(launchAtLoginError)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Theme.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Card {
+                VStack(alignment: .leading, spacing: 12) {
+                    CardHeader(
+                        title: "Appearance",
+                        subtitle: "Choose how SwiftNVR looks. System follows your Mac's light/dark setting."
+                    )
+                    HStack(spacing: 10) {
+                        ForEach(AppAppearance.allCases, id: \.self) { option in
+                            appearanceOption(option)
+                        }
+                    }
                 }
             }
         }
