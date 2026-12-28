@@ -253,6 +253,13 @@ final class AppModel {
     var settingsPanel: SettingsPanel = .general
     var inboxFilter: String = "All"
     var selectedEventID: String?
+    /// Event shown in the event-detail modal (set by History, cleared when dismissed).
+    var detailEventID: String?
+
+    var detailEvent: DetectionEvent? {
+        guard let detailEventID else { return nil }
+        return events.first { $0.id == detailEventID }
+    }
     /// Event that the camera timeline should scroll to and highlight on its next appearance
     /// (set when jumping to an event from Recent events on the Live screen).
     var pendingTimelineEventID: String?
@@ -624,7 +631,10 @@ final class AppModel {
     }
 
     /// Removes snapshot files that no event references (e.g. left over from dropped events).
+    /// Never runs against an in-memory fallback database: with no events loaded it would
+    /// delete every snapshot on disk.
     private func cleanupOrphanSnapshots() {
+        guard databasePath != nil else { return }
         let directory = AppPaths.snapshotsDirectory()
         guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
         let referenced = Set(events.compactMap(\.snapshotPath))
@@ -1377,6 +1387,9 @@ final class AppModel {
 
         if selectedEventID == eventID {
             selectedEventID = inboxEvents.first?.id
+        }
+        if detailEventID == eventID {
+            detailEventID = nil
         }
     }
 
@@ -2378,14 +2391,20 @@ final class AppModel {
         var metadataCandidates: [RecordingFileInfo] = []
 
         for file in scannedRecordingFiles {
-            var duration = max(0, file.modificationDate.timeIntervalSince(file.creationDate))
-            var startedAt = file.creationDate
+            // The file's birth time is when the writer opened it. Do not derive the start
+            // from modificationDate minus the container duration: some clips carry an
+            // inflated header duration (audio timestamps offset from the video clock),
+            // which would move the clip minutes earlier and break playback trimming.
+            let startedAt = file.creationDate
+            let wallDuration = max(0, file.modificationDate.timeIntervalSince(file.creationDate))
+            var duration = wallDuration
             if let metadata = recordingMetadata[file.url.path],
                metadata.sizeBytes == file.sizeBytes,
                abs(metadata.modifiedAt.timeIntervalSince(file.modificationDate)) < 0.5,
                metadata.duration > 0.05 {
-                duration = metadata.duration
-                startedAt = file.modificationDate.addingTimeInterval(-duration)
+                // Trust the probed duration only if it fits inside the file's wall-clock
+                // lifetime; an inflated one (audio clock offset) falls back to wall time.
+                duration = min(metadata.duration, wallDuration + 2)
             } else {
                 metadataCandidates.append(file)
             }
@@ -2545,6 +2564,11 @@ final class AppModel {
                 // Disk-usage enumeration walks every stored file; run it less often.
                 if tick % 8 == 0 {
                     self.enforceStorageLimit()
+                }
+                // Re-extract snapshots for events that never got one (e.g. no frame was
+                // available at detection time) once a covering recording exists.
+                if tick % 15 == 0 {
+                    self.repairMissingSnapshots()
                 }
             }
         }

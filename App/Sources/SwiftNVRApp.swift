@@ -22,6 +22,32 @@ struct SwiftNVRApp: App {
     @State private var model = AppModel()
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    /// The app icon rasterized at menu-bar size (18pt, 2x backing). A fresh
+    /// `NSImage` with an explicit size is required — the bundle icon's
+    /// intrinsic size is hundreds of points, and MenuBarExtra ignores
+    /// SwiftUI sizing modifiers on its label.
+    static let menuBarIcon: NSImage = {
+        guard let source = NSApplication.shared.applicationIconImage,
+              let cgImage = source.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+            return NSImage()
+        }
+        let pointSize: CGFloat = 18
+        let pixelSize = Int(pointSize * 2)
+        guard let context = CGContext(
+            data: nil,
+            width: pixelSize,
+            height: pixelSize,
+            bitsPerComponent: 8,
+            bytesPerRow: pixelSize * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return source }
+        context.interpolationQuality = .high
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
+        guard let scaled = context.makeImage() else { return source }
+        return NSImage(cgImage: scaled, size: NSSize(width: pointSize, height: pointSize))
+    }()
+
     var body: some Scene {
         Window("SwiftNVR", id: "main") {
             RootView()
@@ -39,7 +65,10 @@ struct SwiftNVRApp: App {
             MenuBarMenuView()
                 .environment(model)
         } label: {
-            Label("SwiftNVR", systemImage: "video.fill")
+            // Pre-scaled app icon: MenuBarExtra draws the label's image at its
+            // intrinsic size, so `.resizable()`/`.frame()` are ignored there.
+            Image(nsImage: Self.menuBarIcon)
+                .accessibilityLabel("SwiftNVR")
         }
         .menuBarExtraStyle(.menu)
     }

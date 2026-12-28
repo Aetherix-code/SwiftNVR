@@ -70,10 +70,31 @@ struct FeedView<Overlay: View>: View {
                     .frame(width: contentRect.width, height: contentRect.height)
                     .position(x: contentRect.midX, y: contentRect.midY)
                     .allowsHitTesting(false)
+                } else {
+                    // No snapshot on disk: show a placeholder instead of a black frame.
+                    // Detection boxes are only meaningful over the frame they were
+                    // measured on, so they are suppressed below when there is no image.
+                    LinearGradient(
+                        colors: [Color(hex: 0x1B2739), Color(hex: 0x0B0F15)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    VStack(spacing: 4) {
+                        Image(systemName: "video.slash")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.35))
+                        Text("No snapshot")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
+                    .position(x: contentRect.midX, y: contentRect.midY)
+                    .allowsHitTesting(false)
                 }
 
-                ForEach(Array(boxes.enumerated()), id: \.offset) { _, box in
-                    BBoxOverlay(box: box, showLabel: showBoxLabels, size: contentRect.size, origin: contentRect.origin)
+                if image != nil || liveCameraID != nil {
+                    ForEach(Array(boxes.enumerated()), id: \.offset) { _, box in
+                        BBoxOverlay(box: box, showLabel: showBoxLabels, size: contentRect.size, origin: contentRect.origin)
+                    }
                 }
 
                 overlay()

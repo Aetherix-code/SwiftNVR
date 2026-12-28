@@ -395,7 +395,7 @@ public final class StreamRecorder: @unchecked Sendable {
 
     private func appendAudioToWriter(_ chunk: AudioChunk, timestamp: CMTime, writer: SegmentWriter) {
         guard !disabled else { return }
-        guard let sampleBuffer = writer.makeAudioSampleBuffer(chunk, timestamp: timestamp) else { return }
+        guard let sampleBuffer = writer.makeAudioSampleBuffer(chunk, timestamp: writer.normalizedAudioTimestamp(timestamp)) else { return }
         if !writer.appendAudio(sampleBuffer) {
             disabled = true
             endWriter()
@@ -529,6 +529,10 @@ private final class SegmentWriter {
     private let input: AVAssetWriterInput
     private let audioInput: AVAssetWriterInput?
     private let audioFormatDescription: CMAudioFormatDescription?
+    /// Audio-clock offset from the session start, captured from the first audio sample.
+    /// Decoded audio timestamps can run far ahead of (or behind) the video clock; writing
+    /// them raw inflates the MP4 header duration and breaks playback trimming.
+    private var audioClockOffset: CMTime?
     private var isFinished = false
 
     init?(
@@ -623,6 +627,16 @@ private final class SegmentWriter {
         guard !isFinished, assetWriter.status == .writing, let audioInput else { return false }
         guard audioInput.isReadyForMoreMediaData else { return true }
         return audioInput.append(sampleBuffer)
+    }
+
+    /// Audio timestamps so the first sample lands at the session start, preserving the
+    /// audio clock's own spacing thereafter.
+    func normalizedAudioTimestamp(_ timestamp: CMTime) -> CMTime {
+        if audioClockOffset == nil {
+            audioClockOffset = CMTimeSubtract(timestamp, startTime)
+        }
+        guard let shift = audioClockOffset, CMTimeCompare(shift, .zero) != 0 else { return timestamp }
+        return CMTimeSubtract(timestamp, shift)
     }
 
     func makeAudioSampleBuffer(_ chunk: AudioChunk, timestamp: CMTime) -> CMSampleBuffer? {

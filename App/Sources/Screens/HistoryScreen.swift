@@ -340,8 +340,7 @@ struct HistoryScreen: View {
                             Section {
                                 ForEach(group.events) { event in
                                     HistoryEventRow(event: event) {
-                                        model.selectedEventID = event.id
-                                        model.route = .inbox
+                                        model.detailEventID = event.id
                                     }
                                 }
                             } header: {

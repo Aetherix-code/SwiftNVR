@@ -38,6 +38,17 @@ struct RootView: View {
                     .environment(model)
             }
         }
+        .sheet(
+            isPresented: Binding(
+                get: { model.detailEventID != nil },
+                set: { if !$0 { model.detailEventID = nil } }
+            )
+        ) {
+            if let event = model.detailEvent {
+                EventDetailSheet(event: event)
+                    .environment(model)
+            }
+        }
         .onAppear {
             DebugSnapshot.runIfRequested()
         }

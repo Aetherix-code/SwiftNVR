@@ -273,6 +273,42 @@ struct EventDetailPanel: View {
     }
 }
 
+/// Modal presentation of `EventDetailPanel` (e.g. from History), where there is no
+/// side panel to dock into.
+struct EventDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let event: DetectionEvent
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Event")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close")
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+
+            EventDetailPanel(event: event)
+                .frame(minWidth: 440, maxWidth: 440, maxHeight: .infinity, alignment: .top)
+                .padding(12)
+        }
+        .frame(width: 464)
+        .frame(maxHeight: 640, alignment: .top)
+    }
+}
+
 struct DetCell: View {
     let title: String
     let value: String

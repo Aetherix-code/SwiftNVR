@@ -82,10 +82,12 @@ enum RecordingWindowBuilder {
         for clip in candidates {
             if Task.isCancelled { return .empty }
             let asset = AVURLAsset(url: clip.url)
-            guard let assetDuration = try? await asset.load(.duration) else { continue }
-            let mediaDuration = assetDuration.seconds
+            // Use the video track's own duration, not the asset's: the container duration
+            // can be inflated by an audio track whose timestamps are offset from the video
+            // clock, which would let the plan insert ranges past the end of the picture.
+            guard let videoTrack = try? await asset.loadTracks(withMediaType: .video).first else { continue }
+            let mediaDuration = videoTrack.timeRange.duration.seconds
             guard mediaDuration.isFinite, mediaDuration > minimumDuration else { continue }
-            guard (try? await asset.loadTracks(withMediaType: .video).first) != nil else { continue }
 
             let clipStart = clip.startedAt
             let clipEnd = clipStart.addingTimeInterval(mediaDuration)
