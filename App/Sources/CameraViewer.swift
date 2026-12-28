@@ -35,7 +35,7 @@ final class CameraViewerModel {
     var mode: CameraViewerMode = .live
     var selectedDay: Date
     var playheadDate: Date
-    var zoomHours: Double = 6
+    var zoomHours: Double = 1
     var isPlaying = false
     var isLoadingPlayback = false
     var playbackError: String?
@@ -802,6 +802,9 @@ struct CameraTimelinePanel: View {
                     panDetailWindow(by: delta, dayStart: dayStart, daySpan: daySpan, detailSpan: detailSpan)
                 }
             )
+            Text("Click an event block in the Events lane to view its snapshot and details.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.text3)
             footer(playheadDate: playheadDate, playheadOffset: playheadOffset, recordingSpans: recordingSpans, blocks: blocks, latestEvent: latestEvent)
         }
         .padding(13)
@@ -1321,14 +1324,43 @@ private struct ViewerTimelineDetail: View {
         return dayStart.addingTimeInterval(windowStart + ratio * span)
     }
 
+    /// Small intervals (a few seconds in a multi-minute window) would otherwise be a
+    /// few pixels wide and nearly impossible to hit. Every lane — Events, Recording
+    /// and Motion — renders through `laneRect`, so the same interval occupies the
+    /// same pixels in all three. Hit-testing uses the Events rect, so taps land
+    /// where the block is drawn.
+    private let minimumLaneBlockWidth: CGFloat = 40
+
+    private func laneRect(start: TimeInterval, end: TimeInterval, y: CGFloat, height: CGFloat, width: CGFloat) -> CGRect {
+        let a = max(start, windowStart)
+        let b = min(end, windowEnd)
+        var startX = CGFloat((a - windowStart) / span) * width
+        var endX = CGFloat((b - windowStart) / span) * width
+        if endX - startX < minimumLaneBlockWidth {
+            let center = (startX + endX) / 2
+            startX = center - minimumLaneBlockWidth / 2
+            endX = startX + minimumLaneBlockWidth
+            if startX < 0 {
+                startX = 0
+                endX = minimumLaneBlockWidth
+            }
+            if endX > width {
+                endX = width
+                startX = max(0, width - minimumLaneBlockWidth)
+            }
+        }
+        return CGRect(x: startX, y: y, width: max(4, endX - startX), height: height)
+    }
+
+    private func eventBlockRect(for block: TimelineEventBlock, width: CGFloat) -> CGRect {
+        laneRect(start: block.start, end: block.end, y: eventsTop, height: 20, width: width)
+    }
+
     private func event(at point: CGPoint, width: CGFloat) -> DetectionEvent? {
         guard point.y >= eventsTop, point.y <= eventsTop + eventsHeight else { return nil }
-        let ratio = min(max(point.x / max(width, 1), 0), 1)
-        let offset = windowStart + ratio * span
-        let tolerance = max(span / max(Double(width), 1) * 2, 0.25)
         return blocks.first { block in
             block.end >= windowStart && block.start <= windowEnd &&
-                offset >= block.start - tolerance && offset <= block.end + tolerance
+            eventBlockRect(for: block, width: width).insetBy(dx: -2, dy: 0).contains(point)
         }?.event
     }
 
@@ -1360,25 +1392,14 @@ private struct ViewerTimelineDetail: View {
             layer.clip(to: roundedTrack)
             // Events
             for block in blocks where block.end >= windowStart && block.start <= windowEnd {
-                let a = max(block.start, windowStart)
-                let b = min(block.end, windowEnd)
-                guard b > a else { continue }
-                let startX = CGFloat((a - windowStart) / span) * width
-                let endX = CGFloat((b - windowStart) / span) * width
-                let blockWidth = max(4, endX - startX)
-                let rect = CGRect(x: startX, y: eventsTop, width: blockWidth, height: 20)
+                guard min(block.end, windowEnd) > max(block.start, windowStart) else { continue }
+                let rect = eventBlockRect(for: block, width: width)
                 fillSegmentedBlock(
                     &layer,
                     rect: rect,
                     colors: block.event.objectClasses.map { classColor($0) },
                     cornerRadius: 4
                 )
-                if blockWidth > (block.event.hasMultipleClasses ? 84 : 30) {
-                    let label = Text(block.event.classesLabel)
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundStyle(Color(hex: 0x0B111A))
-                    layer.draw(label, at: CGPoint(x: rect.minX + 5, y: rect.midY), anchor: .leading)
-                }
             }
             // Recording lane
             layer.fill(
@@ -1386,12 +1407,8 @@ private struct ViewerTimelineDetail: View {
                 with: .color(Color.white.opacity(0.028))
             )
             for recording in recordings where recording.end >= windowStart && recording.start <= windowEnd {
-                let a = max(recording.start, windowStart)
-                let b = min(recording.end, windowEnd)
-                guard b > a else { continue }
-                let startX = CGFloat((a - windowStart) / span) * width
-                let endX = CGFloat((b - windowStart) / span) * width
-                let rect = CGRect(x: startX, y: recordingTop + 2, width: max(2, endX - startX), height: recordingHeight - 4)
+                guard min(recording.end, windowEnd) > max(recording.start, windowStart) else { continue }
+                let rect = laneRect(start: recording.start, end: recording.end, y: recordingTop + 2, height: recordingHeight - 4, width: width)
                 layer.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(viewerRecordingColor.opacity(0.92)))
             }
             // Motion lane: compact activity ticks for all events
@@ -1400,12 +1417,8 @@ private struct ViewerTimelineDetail: View {
                 with: .color(Color.white.opacity(0.018))
             )
             for block in blocks where block.end >= windowStart && block.start <= windowEnd {
-                let a = max(block.start, windowStart)
-                let b = min(block.end, windowEnd)
-                guard b > a else { continue }
-                let startX = CGFloat((a - windowStart) / span) * width
-                let endX = CGFloat((b - windowStart) / span) * width
-                let rect = CGRect(x: startX, y: motionTop + 2, width: max(2, endX - startX), height: motionHeight - 4)
+                guard min(block.end, windowEnd) > max(block.start, windowStart) else { continue }
+                let rect = laneRect(start: block.start, end: block.end, y: motionTop + 2, height: motionHeight - 4, width: width)
                 layer.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(eventColor(block.event).opacity(0.9)))
             }
         }
