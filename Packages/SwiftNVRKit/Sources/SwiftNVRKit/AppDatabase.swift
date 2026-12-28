@@ -56,7 +56,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -585,6 +585,25 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+            if !applied.contains("v24") {
+                try connection.transaction {
+                    // Configurable recordings location (e.g. an external drive).
+                    // NULL keeps the default Application Support location.
+                    let settingsTables = try connection.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_settings'"
+                    ) { $0.string(0) }
+                    if !settingsTables.isEmpty {
+                        let settingsColumns = try connection.query("PRAGMA table_info(app_settings)") { $0.string(1) }
+                        if !settingsColumns.contains("recordingsDirectoryPath") {
+                            try connection.execute("ALTER TABLE app_settings ADD COLUMN recordingsDirectoryPath TEXT")
+                        }
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v24"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -930,7 +949,7 @@ public final class AppDatabase: @unchecked Sendable {
     public func settings() throws -> AppSettings {
         let stored: AppSettings? = try withLock {
             try connection.query("""
-                SELECT confidence, classConfidences, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount
+                SELECT confidence, classConfidences, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount, recordingsDirectoryPath
                 FROM app_settings WHERE id = 1
                 """) { row in
                 var settings = AppSettings()
@@ -951,6 +970,8 @@ public final class AppDatabase: @unchecked Sendable {
                 settings.backupEnabled = row.bool(10)
                 settings.backupInterval = BackupInterval(rawValue: row.string(11)) ?? .daily
                 settings.backupRetentionCount = row.int(12)
+                let recordingsPath = row.string(13)
+                settings.recordingsDirectoryPath = recordingsPath.isEmpty ? nil : recordingsPath
                 return settings
             }.first
         }
@@ -1134,8 +1155,8 @@ public final class AppDatabase: @unchecked Sendable {
     public func saveSettings(_ settings: AppSettings) throws {
         try withLock {
             try connection.run("""
-                INSERT INTO app_settings (id, confidence, classConfidences, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount)
-                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO app_settings (id, confidence, classConfidences, minObjectSize, detectionFPS, enabledObjects, recordingRetentionDays, storageLimitGB, appearance, recordingSegmentMinutes, motionSensitivity, backupEnabled, backupInterval, backupRetentionCount, recordingsDirectoryPath)
+                VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     confidence = excluded.confidence, classConfidences = excluded.classConfidences,
                     minObjectSize = excluded.minObjectSize,
@@ -1147,7 +1168,8 @@ public final class AppDatabase: @unchecked Sendable {
                     motionSensitivity = excluded.motionSensitivity,
                     backupEnabled = excluded.backupEnabled,
                     backupInterval = excluded.backupInterval,
-                    backupRetentionCount = excluded.backupRetentionCount
+                    backupRetentionCount = excluded.backupRetentionCount,
+                    recordingsDirectoryPath = excluded.recordingsDirectoryPath
                 """, [
                     .double(settings.confidence),
                     .text(try encode(settings.classConfidences)),
@@ -1162,6 +1184,7 @@ public final class AppDatabase: @unchecked Sendable {
                     .int(settings.backupEnabled ? 1 : 0),
                     .text(settings.backupInterval.rawValue),
                     .int(max(1, settings.backupRetentionCount)),
+                    settings.recordingsDirectoryPath.map { .text($0) } ?? .null,
                 ])
         }
     }

@@ -252,6 +252,29 @@ struct AppDatabaseTests {
         #expect(reloaded.motionSensitivity == .medium)
     }
 
+    @Test("recordings directory path round-trips and defaults to nil")
+    func recordingsDirectoryPathRoundTrip() throws {
+        let db = try AppDatabase(inMemory: true)
+        #expect(try db.settings().recordingsDirectoryPath == nil)
+
+        var settings = try db.settings()
+        settings.recordingsDirectoryPath = "/Volumes/Backup/SwiftNVR"
+        try db.saveSettings(settings)
+        #expect(try db.settings().recordingsDirectoryPath == "/Volumes/Backup/SwiftNVR")
+
+        settings.recordingsDirectoryPath = nil
+        try db.saveSettings(settings)
+        #expect(try db.settings().recordingsDirectoryPath == nil)
+    }
+
+    @Test("AppPaths resolves custom and default recordings directories")
+    func recordingsDirectoryResolution() {
+        #expect(AppPaths.recordingsDirectory().lastPathComponent == "recordings")
+        #expect(AppPaths.recordingsDirectory(customPath: nil).lastPathComponent == "recordings")
+        #expect(AppPaths.recordingsDirectory(customPath: "  ").lastPathComponent == "recordings")
+        #expect(AppPaths.recordingsDirectory(customPath: "/Volumes/Backup/SwiftNVR").path == "/Volumes/Backup/SwiftNVR")
+    }
+
     @Test("regions persist per camera and polygons test containment")
     func regionsRoundTrip() throws {
         let db = try AppDatabase(inMemory: true)

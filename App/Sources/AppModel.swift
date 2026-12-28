@@ -1580,6 +1580,7 @@ final class AppModel {
             : StreamRecorder(
                 cameraID: camera.id,
                 mode: camera.recordingMode,
+                directory: recordingsDirectory,
                 segmentDuration: TimeInterval(max(1, settings.recordingSegmentMinutes)) * 60
             )
         let separateDetection = hasSeparateDetection(for: camera)
@@ -2345,7 +2346,7 @@ final class AppModel {
         try? database.deleteCamera(id: id)
         try? database.deleteEvents(cameraID: id)
         try? database.deleteRegions(cameraID: id)
-        try? FileManager.default.removeItem(at: AppPaths.recordingsDirectory().appendingPathComponent(id))
+        try? FileManager.default.removeItem(at: recordingsDirectory.appendingPathComponent(id))
         refreshRecordings()
 
         if editingCameraID == id { editingCameraID = nil }
@@ -2410,6 +2411,67 @@ final class AppModel {
 
     // MARK: - Recordings
 
+    /// Current recordings root: the user-chosen folder, or the default
+    /// Application Support location when no custom path is set.
+    var recordingsDirectory: URL {
+        AppPaths.recordingsDirectory(customPath: settings.recordingsDirectoryPath)
+    }
+
+    var isChangingRecordingsDirectory = false
+
+    /// Moves the recordings root to `newDirectory` (or back to the default when
+    /// `nil`), moving existing clips along. Pipelines are stopped first so no
+    /// recorder holds an open file in the old location.
+    func changeRecordingsDirectory(to newDirectory: URL?) async {
+        let newPath = newDirectory?.standardizedFileURL.path
+        guard newPath != settings.recordingsDirectoryPath else { return }
+        let oldDirectory = recordingsDirectory
+        let target = AppPaths.recordingsDirectory(customPath: newPath)
+        guard target.standardizedFileURL.path != oldDirectory.standardizedFileURL.path else { return }
+        isChangingRecordingsDirectory = true
+        defer { isChangingRecordingsDirectory = false }
+        for camera in cameras { stopPipeline(for: camera.id) }
+        let moved = await Task.detached(priority: .utility) {
+            Self.moveRecordings(from: oldDirectory, to: target)
+        }.value
+        guard moved else {
+            errorMessage = "Could not move recordings to \(target.path). The storage location was left unchanged."
+            startLivePipelines()
+            return
+        }
+        settings.recordingsDirectoryPath = newPath
+        saveSettings()
+        startLivePipelines()
+        refreshRecordings()
+    }
+
+    /// Moves every `*.mp4` from `from/<cameraID>/` into `to/<cameraID>/`, skipping
+    /// files already present at the destination. Returns false if any file fails.
+    nonisolated private static func moveRecordings(from source: URL, to destination: URL) -> Bool {
+        let fm = FileManager.default
+        var allSucceeded = true
+        guard let cameraDirectories = try? fm.contentsOfDirectory(
+            at: source, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
+        ) else { return true }
+        for cameraDirectory in cameraDirectories {
+            guard (try? cameraDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            guard let files = try? fm.contentsOfDirectory(at: cameraDirectory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
+            for file in files where file.pathExtension.lowercased() == "mp4" {
+                let target = destination
+                    .appendingPathComponent(cameraDirectory.lastPathComponent, isDirectory: true)
+                    .appendingPathComponent(file.lastPathComponent)
+                if fm.fileExists(atPath: target.path) { continue }
+                do {
+                    try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: file, to: target)
+                } catch {
+                    allSucceeded = false
+                }
+            }
+        }
+        return allSucceeded
+    }
+
     func recordings(forCamera cameraID: String) -> [CameraRecording] {
         recordings.filter { $0.cameraID == cameraID }
     }
@@ -2425,7 +2487,7 @@ final class AppModel {
     /// blocking rendering or live previews.
     func refreshRecordings() {
         guard recordingsScanTask == nil else { return }
-        let base = AppPaths.recordingsDirectory()
+        let base = recordingsDirectory
         recordingsScanTask = Task { [weak self] in
             let files = await Task.detached(priority: .utility) {
                 Self.scanRecordingFiles(base: base)
@@ -2597,7 +2659,7 @@ final class AppModel {
     }
 
     func deleteAllRecordings() {
-        try? FileManager.default.removeItem(at: AppPaths.recordingsDirectory())
+        try? FileManager.default.removeItem(at: recordingsDirectory)
         refreshRecordings()
     }
 
@@ -2620,10 +2682,11 @@ final class AppModel {
     func enforceStorageLimit() {
         guard storageLimitTask == nil else { return }
         storageLimitTask = Task { [weak self] in
-            let total = await Task.detached(priority: .utility) {
-                AppPaths.storageUsageBytes()
-            }.value
             guard let self else { return }
+            let directory = self.recordingsDirectory
+            let total = await Task.detached(priority: .utility) {
+                AppPaths.storageUsageBytes(recordingsDirectory: directory)
+            }.value
             self.storageLimitTask = nil
             self.applyStorageLimit(total: total)
         }

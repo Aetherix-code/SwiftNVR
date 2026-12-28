@@ -229,7 +229,8 @@ struct SidebarStatusCard: View {
         var lastDate = Date()
         memoryBytes = first.memoryBytes
         helperNames = first.helperNames
-        diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
+        let recordingsDirectory = model.recordingsDirectory
+        diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes(recordingsDirectory: recordingsDirectory) }.value
         var tick = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(1.5))
@@ -246,7 +247,8 @@ struct SidebarStatusCard: View {
             lastDate = now
             tick += 1
             if tick % 6 == 0 {
-                diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes() }.value
+                let recordingsDirectory = model.recordingsDirectory
+                diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes(recordingsDirectory: recordingsDirectory) }.value
             }
         }
     }

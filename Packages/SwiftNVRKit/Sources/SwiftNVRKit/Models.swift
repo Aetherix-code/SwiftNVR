@@ -488,6 +488,9 @@ public struct AppSettings: Codable, Sendable, Hashable {
     public var backupInterval: BackupInterval = .daily
     /// How many automatic backups to keep; older ones are pruned.
     public var backupRetentionCount: Int = 7
+    /// Custom recordings root (e.g. on an external drive). `nil` uses the default
+    /// `Application Support/SwiftNVR/recordings` location.
+    public var recordingsDirectoryPath: String? = nil
 
     public init() {}
 
@@ -519,19 +522,31 @@ public enum AppPaths {
     public static let bytesPerGigabyte: Int64 = 1_000_000_000
 
     /// Total size on disk of everything SwiftNVR stores (recordings, snapshots, database).
-    public static func storageUsageBytes() -> Int64 {
-        let base = applicationSupportDirectory()
+    /// A custom recordings root outside Application Support is counted separately.
+    public static func storageUsageBytes(recordingsDirectory customRecordings: URL? = nil) -> Int64 {
         let fm = FileManager.default
-        guard let enumerator = fm.enumerator(
-            at: base,
-            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-            options: []
-        ) else { return 0 }
-        var total: Int64 = 0
-        for case let file as URL in enumerator {
-            let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            guard values?.isRegularFile == true else { continue }
-            total += Int64(values?.fileSize ?? 0)
+        func bytes(in directory: URL) -> Int64 {
+            guard let enumerator = fm.enumerator(
+                at: directory,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                options: []
+            ) else { return 0 }
+            var total: Int64 = 0
+            for case let file as URL in enumerator {
+                let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values?.isRegularFile == true else { continue }
+                total += Int64(values?.fileSize ?? 0)
+            }
+            return total
+        }
+        let base = applicationSupportDirectory()
+        var total = bytes(in: base)
+        if let customRecordings {
+            let custom = customRecordings.standardizedFileURL.path
+            let insideBase = custom.hasPrefix(base.standardizedFileURL.path + "/")
+            if !insideBase {
+                total += bytes(in: customRecordings)
+            }
         }
         return total
     }
@@ -552,9 +567,13 @@ public enum AppPaths {
         applicationSupportDirectory().appendingPathComponent("snapshots", isDirectory: true)
     }
 
-    /// Recordings live in `recordings/<cameraID>/…`.
-    public static func recordingsDirectory() -> URL {
-        applicationSupportDirectory().appendingPathComponent("recordings", isDirectory: true)
+    /// Recordings live in `recordings/<cameraID>/…`. When `customPath` is set (a user-chosen
+    /// folder, e.g. on an external drive), that folder itself is the recordings root.
+    public static func recordingsDirectory(customPath: String? = nil) -> URL {
+        if let customPath, !customPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return URL(fileURLWithPath: customPath, isDirectory: true)
+        }
+        return applicationSupportDirectory().appendingPathComponent("recordings", isDirectory: true)
     }
 
     /// Automatic database backups live in `Backups/` as `*.swiftnvrbackup` files.

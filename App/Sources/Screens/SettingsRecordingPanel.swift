@@ -11,7 +11,8 @@ struct SettingsRecordingPanel: View {
     @State private var diskTotalBytes: Int64?
     @State private var appUsageBytes: Int64 = 0
 
-    private var directory: URL { AppPaths.recordingsDirectory() }
+    private var directory: URL { model.recordingsDirectory }
+    private var isCustomLocation: Bool { model.settings.recordingsDirectoryPath != nil }
     private var totalRecordedBytes: Int64 {
         model.recordings.reduce(Int64(0)) { $0 + $1.sizeBytes }
     }
@@ -48,6 +49,23 @@ struct SettingsRecordingPanel: View {
                         Label("Show in Finder", systemImage: "folder")
                     }
                     .buttonStyle(ChromeButtonStyle(small: true))
+                    .disabled(model.isChangingRecordingsDirectory)
+                    Button {
+                        chooseRecordingsFolder()
+                    } label: {
+                        Label("Change…", systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(ChromeButtonStyle(small: true))
+                    .disabled(model.isChangingRecordingsDirectory)
+                    if isCustomLocation {
+                        Button {
+                            Task { await model.changeRecordingsDirectory(to: nil) }
+                        } label: {
+                            Text("Use Default")
+                        }
+                        .buttonStyle(ChromeButtonStyle(small: true))
+                        .disabled(model.isChangingRecordingsDirectory)
+                    }
                 }
 
                 InfoRow(
@@ -56,6 +74,18 @@ struct SettingsRecordingPanel: View {
                     monospaced: true,
                     truncation: .middle
                 )
+
+                if isCustomLocation && !FileManager.default.fileExists(atPath: directory.path) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                        Text("Folder not available — the drive may be unplugged. Recording resumes when it reappears.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.text2)
+                    }
+                    .padding(.top, 2)
+                }
 
                 InfoRow(
                     label: "Recordings",
@@ -131,7 +161,7 @@ struct SettingsRecordingPanel: View {
         if let total = values.volumeTotalCapacity {
             diskTotalBytes = Int64(total)
         }
-        appUsageBytes = AppPaths.storageUsageBytes()
+        appUsageBytes = AppPaths.storageUsageBytes(recordingsDirectory: directory)
     }
 
     // MARK: - File length
@@ -254,6 +284,19 @@ struct SettingsRecordingPanel: View {
     }
 
     // MARK: - Finder
+
+    private func chooseRecordingsFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose where SwiftNVR saves recordings"
+        panel.prompt = "Select"
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await model.changeRecordingsDirectory(to: url) }
+        }
+    }
 
     private func revealInFinder() {
         let dir = directory
