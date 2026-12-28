@@ -159,6 +159,55 @@ struct PipelineTests {
         #expect(output.active.map(\.objectClass) == [.person])
     }
 
+    @Test("tracker never confirms a parked vehicle")
+    func trackerIgnoresParkedVehicle() {
+        var tracker = ObjectTracker(iouThreshold: 0.3, maxMissedFrames: 2, minFramesToConfirm: 2, staticVehicleFrames: 5)
+        let box = CGRect(x: 0.3, y: 0.4, width: 0.3, height: 0.2)
+        let vehicle = Detection(objectClass: .vehicle, confidence: 0.9, boundingBox: box)
+
+        // Many frames of the exact same box: no start, no active track.
+        for _ in 0..<20 {
+            let output = tracker.update(detections: [vehicle])
+            #expect(output.events.isEmpty)
+            #expect(output.active.isEmpty)
+        }
+    }
+
+    @Test("tracker confirms a moving vehicle and ends it when it stops")
+    func trackerVehicleMoveThenStop() {
+        var tracker = ObjectTracker(iouThreshold: 0.3, maxMissedFrames: 2, minFramesToConfirm: 2, staticVehicleFrames: 3)
+        func vehicle(at x: Double) -> Detection {
+            Detection(objectClass: .vehicle, confidence: 0.9, boundingBox: CGRect(x: x, y: 0.4, width: 0.3, height: 0.2))
+        }
+
+        // First sighting is unconfirmed; moving into the second frame confirms it.
+        var output = tracker.update(detections: [vehicle(at: 0.1)])
+        #expect(output.events.isEmpty)
+        output = tracker.update(detections: [vehicle(at: 0.2)])
+        #expect(output.events.map(\.kind) == [.started])
+        #expect(output.active.count == 1)
+
+        // Keeps updating while it moves.
+        output = tracker.update(detections: [vehicle(at: 0.3)])
+        #expect(output.events.map(\.kind) == [.updated])
+
+        // Parked: ends after staticVehicleFrames still frames, then stays suppressed
+        // instead of starting a new track every frame.
+        var kinds: [TrackerEventKind] = []
+        for _ in 0..<10 {
+            kinds += tracker.update(detections: [vehicle(at: 0.3)]).events.map(\.kind)
+        }
+        #expect(kinds.filter { $0 == .ended }.count == 1)
+        #expect(kinds.last == .ended)
+        #expect(tracker.activeTracks.isEmpty)
+
+        // Driving off again clears the suppression and confirms a fresh track.
+        _ = tracker.update(detections: [vehicle(at: 0.45)])
+        output = tracker.update(detections: [vehicle(at: 0.55)])
+        #expect(output.events.map(\.kind) == [.started])
+        #expect(output.active.count == 1)
+    }
+
     @Test("pipeline: RTSP camera → VideoToolbox → Vision detection → tracked events")
     func pipelineEndToEnd() async throws {
         let stream = try H264TestEncoder.makeStream(frameCount: 14, drawText: true)

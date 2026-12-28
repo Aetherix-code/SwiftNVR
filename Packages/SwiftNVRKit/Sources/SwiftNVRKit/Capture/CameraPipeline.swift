@@ -204,10 +204,19 @@ public struct AudioTapChunk: Sendable {
 
 /// Lightweight IoU tracker. Confirms a track after `minFramesToConfirm` matching frames and ends it
 /// after `maxMissedFrames` consecutive frames without a match.
+///
+/// Vehicles are special: a parked car is still a salient, classifiable object in every
+/// frame, so without a movement check it would hold a vehicle event open forever. A vehicle
+/// track therefore only confirms once its box has moved significantly, and ends after
+/// `staticVehicleFrames` consecutive frames without significant movement. Once a vehicle
+/// has gone static, its anchor box is suppressed so the same parked vehicle does not
+/// immediately start (and end) a new track on the next frame.
 public struct ObjectTracker: Sendable {
     public var iouThreshold: Double
     public var maxMissedFrames: Int
     public var minFramesToConfirm: Int
+    /// Consecutive frames without significant movement before a vehicle track ends.
+    public var staticVehicleFrames: Int
 
     private struct Track {
         var id: Int
@@ -219,15 +228,30 @@ public struct ObjectTracker: Sendable {
         var framesSeen: Int
         var missed: Int
         var confirmed: Bool
+        /// Last box at which a vehicle was considered to have moved (vehicle tracks only).
+        var anchorBox: CGRect
+        /// Frames since the anchor moved (vehicle tracks only).
+        var stillFrames: Int
+        /// Whether a vehicle track has moved significantly at least once (vehicle tracks only).
+        var hasMoved: Bool
     }
 
     private var tracks: [Track] = []
+    /// Anchor boxes of vehicles that have gone static; detections near one are dropped
+    /// until they move significantly away from it.
+    private var suppressedVehicleAnchors: [CGRect] = []
     private var nextID = 1
 
-    public init(iouThreshold: Double = 0.3, maxMissedFrames: Int = 5, minFramesToConfirm: Int = 2) {
+    public init(
+        iouThreshold: Double = 0.3,
+        maxMissedFrames: Int = 5,
+        minFramesToConfirm: Int = 2,
+        staticVehicleFrames: Int = 15
+    ) {
         self.iouThreshold = iouThreshold
         self.maxMissedFrames = maxMissedFrames
         self.minFramesToConfirm = minFramesToConfirm
+        self.staticVehicleFrames = staticVehicleFrames
     }
 
     /// Tracks that are currently confirmed.
@@ -258,6 +282,7 @@ public struct ObjectTracker: Sendable {
 
         var matchedTracks = Set<Int>()
         var matchedDetections = Set<Int>()
+        var endedStaticTracks = Set<Int>()
         var updated = tracks
 
         for pair in pairs {
@@ -273,17 +298,46 @@ public struct ObjectTracker: Sendable {
             updated[pair.track].framesSeen += 1
             updated[pair.track].missed = 0
 
-            if !updated[pair.track].confirmed && updated[pair.track].framesSeen >= minFramesToConfirm {
+            // Vehicles must actually move: a parked car keeps matching the same
+            // box forever, so count still frames against the movement anchor.
+            if updated[pair.track].objectClass == .vehicle {
+                if Self.vehicleMoved(from: updated[pair.track].anchorBox, to: detection.boundingBox) {
+                    updated[pair.track].anchorBox = detection.boundingBox
+                    updated[pair.track].stillFrames = 0
+                    updated[pair.track].hasMoved = true
+                } else {
+                    updated[pair.track].stillFrames += 1
+                }
+            }
+
+            // A vehicle confirms only after it has moved; other classes confirm
+            // on frame count alone.
+            let confirmable = updated[pair.track].objectClass != .vehicle || updated[pair.track].hasMoved
+            if !updated[pair.track].confirmed && confirmable && updated[pair.track].framesSeen >= minFramesToConfirm {
                 updated[pair.track].confirmed = true
                 events.append(TrackerEvent(kind: .started, track: Self.snapshot(updated[pair.track]), timestamp: timestamp))
-            } else if updated[pair.track].confirmed {
+            } else if updated[pair.track].confirmed && !(updated[pair.track].objectClass == .vehicle
+                && updated[pair.track].stillFrames > staticVehicleFrames) {
                 events.append(TrackerEvent(kind: .updated, track: Self.snapshot(updated[pair.track]), timestamp: timestamp))
+            }
+
+            // A confirmed vehicle that has sat still long enough ends here, and
+            // its anchor is suppressed so the parked car does not restart a
+            // track on the next frame.
+            if updated[pair.track].objectClass == .vehicle && updated[pair.track].stillFrames > staticVehicleFrames {
+                endedStaticTracks.insert(pair.track)
+                if updated[pair.track].confirmed {
+                    events.append(TrackerEvent(kind: .ended, track: Self.snapshot(updated[pair.track]), timestamp: timestamp))
+                }
+                suppressedVehicleAnchors.append(updated[pair.track].anchorBox)
             }
         }
 
         var survivors: [Track] = []
         for (trackIndex, var track) in tracks.enumerated() {
-            if matchedTracks.contains(trackIndex) {
+            if endedStaticTracks.contains(trackIndex) {
+                continue
+            } else if matchedTracks.contains(trackIndex) {
                 survivors.append(updated[trackIndex])
             } else {
                 track.missed += 1
@@ -297,8 +351,21 @@ public struct ObjectTracker: Sendable {
             }
         }
 
-        // Unmatched detections start new tracks.
+        // Unmatched detections start new tracks. A vehicle detection still
+        // sitting on a suppressed (parked) anchor is dropped; one that has
+        // moved away from every anchor clears the suppression and starts fresh.
         for (detectionIndex, detection) in detections.enumerated() where !matchedDetections.contains(detectionIndex) {
+            if detection.objectClass == .vehicle {
+                var suppressed = false
+                suppressedVehicleAnchors.removeAll { anchor in
+                    if Self.vehicleMoved(from: anchor, to: detection.boundingBox) {
+                        return true // Moved away: clear this suppression.
+                    }
+                    suppressed = true
+                    return false
+                }
+                if suppressed { continue }
+            }
             var track = Track(
                 id: nextID,
                 objectClass: detection.objectClass,
@@ -308,7 +375,10 @@ public struct ObjectTracker: Sendable {
                 tags: detection.tags,
                 framesSeen: 1,
                 missed: 0,
-                confirmed: false
+                confirmed: false,
+                anchorBox: detection.boundingBox,
+                stillFrames: 0,
+                hasMoved: false
             )
             nextID += 1
             if minFramesToConfirm <= 1 {
@@ -328,6 +398,7 @@ public struct ObjectTracker: Sendable {
             TrackerEvent(kind: .ended, track: Self.snapshot($0), timestamp: timestamp)
         }
         tracks = []
+        suppressedVehicleAnchors = []
         return events
     }
 
@@ -341,6 +412,14 @@ public struct ObjectTracker: Sendable {
             framesSeen: track.framesSeen,
             tags: track.tags
         )
+    }
+
+    /// Significant movement for a vehicle: the box center shifts by more than
+    /// 2% of the frame or 12% of the box size, whichever is larger. Saliency
+    /// boxes jitter by a few pixels frame to frame; a driving car moves far more.
+    private static func vehicleMoved(from anchor: CGRect, to box: CGRect) -> Bool {
+        abs(box.midX - anchor.midX) > max(0.02, anchor.width * 0.12)
+            || abs(box.midY - anchor.midY) > max(0.02, anchor.height * 0.12)
     }
 
     private static func iou(_ a: CGRect, _ b: CGRect) -> Double {
