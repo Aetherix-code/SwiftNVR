@@ -55,6 +55,35 @@ struct BackupTests {
         #expect(restoredSettings.backupRetentionCount == 3)
     }
 
+    @Test("backup is a single self-contained file that validates on its own")
+    func backupIsSingleSelfContainedFile() throws {
+        let directory = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try AppDatabase(path: directory.appendingPathComponent("live.sqlite").path)
+        try source.saveCamera(Camera(
+            id: "cam-1", name: "Front Porch", model: "Reolink", host: "192.168.1.50",
+            codec: "H.264", resolution: "", isDetecting: true, sortOrder: 0,
+            rtspURL: "rtsp://user:pass@192.168.1.50/Preview_01_main"
+        ))
+
+        let backupURL = directory.appendingPathComponent("single.swiftnvrbackup")
+        try source.backup(to: backupURL, appVersion: "1.0.0-beta.1")
+
+        // No -wal/-shm sidecars may remain next to the backup.
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(names.filter { $0.hasPrefix("single.swiftnvrbackup") } == ["single.swiftnvrbackup"])
+
+        // Copying only the main file elsewhere (as a user moving it to
+        // another machine would) must still validate and restore.
+        let isolated = directory.appendingPathComponent("isolated", isDirectory: true)
+        try FileManager.default.createDirectory(at: isolated, withIntermediateDirectories: true)
+        let moved = isolated.appendingPathComponent("single.swiftnvrbackup")
+        try FileManager.default.copyItem(at: backupURL, to: moved)
+        let manifest = try BackupStore.inspect(moved)
+        #expect(manifest.cameraCount == 1)
+        #expect(manifest.appVersion == "1.0.0-beta.1")
+    }
+
     @Test("inspect rejects non-backup files and plain databases")
     func inspectRejectsNonBackups() throws {
         let directory = try makeTempDirectory()

@@ -1217,5 +1217,16 @@ public final class AppDatabase: @unchecked Sendable {
                 .int(manifest.eventCount),
             ]
         )
+        // The copy inherited WAL mode from the live database, so the stamp
+        // above would otherwise sit in a -wal sidecar: the backup would be
+        // three files, and copying only the .swiftnvrbackup file elsewhere
+        // would fail validation. Fold the WAL into the main file and switch
+        // the copy to rollback-journal mode so the backup is one
+        // self-contained file.
+        try stamp.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        try stamp.execute("PRAGMA journal_mode = DELETE")
+        for suffix in ["-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: destination.path + suffix)
+        }
     }
 }
