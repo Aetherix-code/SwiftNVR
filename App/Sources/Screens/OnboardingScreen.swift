@@ -173,7 +173,7 @@ struct OnboardingScreen: View {
             labeledField("Host / IP", text: $host, placeholder: "192.168.1.50", monospaced: true)
             VStack(alignment: .leading, spacing: 5) {
                 Text("Port").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text2)
-                TextField("\(preset.defaultPort)", text: $port)
+                TextField(String(preset.defaultPort), text: $port)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5, design: .monospaced))
                     .padding(.horizontal, 10)
