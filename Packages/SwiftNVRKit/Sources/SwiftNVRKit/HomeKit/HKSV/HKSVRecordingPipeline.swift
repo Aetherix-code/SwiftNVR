@@ -108,7 +108,10 @@ public struct HKSVRecordingPipelineConfiguration: Sendable, Equatable {
             preferHardwareAcceleration: true,
             requireHardwareAcceleration: false,
             prependParameterSetsToKeyFrames: true,
-            prioritizeEncodingSpeedOverQuality: false
+            // Speed over quality: recording quality is governed by the bitrate floor, and
+            // faster per-frame encodes shorten the queue behind the shared hardware encoder
+            // when 12 cameras (plus live sessions) contend for it.
+            prioritizeEncodingSpeedOverQuality: true
         )
     }
 

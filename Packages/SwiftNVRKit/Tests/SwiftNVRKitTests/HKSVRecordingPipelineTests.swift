@@ -128,7 +128,7 @@ extension HKSVRecordingTests {
         #expect(configuration.audioChannels == 1)
         #expect(configuration.audioBitRate == 64_000)
         #expect(configuration.validationError == nil)
-        #expect(configuration.h264Configuration.prioritizeEncodingSpeedOverQuality == false)
+        #expect(configuration.h264Configuration.prioritizeEncodingSpeedOverQuality == true)
 
         // A hub-selected 16 kbps AAC-LC rate stays at the negotiated bitrate.
         let lowAudio = hksvSelectedConfiguration(

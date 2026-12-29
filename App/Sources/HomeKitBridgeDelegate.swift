@@ -48,6 +48,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private let snapshotProvider: @MainActor (String, Int, Int) async -> Data?
     private let notifyCallback: @MainActor (Int, Int, HAPCharacteristicValue) -> Void
     private let onHKSVStateChange: @MainActor (String, HKSVCameraRecordingState) -> Void
+    private let keyFrameRequest: @MainActor (String) -> Void
     private var overrides: [String: HAPCharacteristicValue] = [:]
     private var pendingSetups: [String: PendingSetup] = [:]
     private var pendingSetupTimeouts: [String: Task<Void, Never>] = [:]
@@ -63,7 +64,8 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         hksvStates: [String: HKSVCameraRecordingState],
         snapshotProvider: @escaping @MainActor (String, Int, Int) async -> Data?,
         notifyCallback: @escaping @MainActor (Int, Int, HAPCharacteristicValue) -> Void,
-        onHKSVStateChange: @escaping @MainActor (String, HKSVCameraRecordingState) -> Void
+        onHKSVStateChange: @escaping @MainActor (String, HKSVCameraRecordingState) -> Void,
+        keyFrameRequest: @escaping @MainActor (String) -> Void
     ) {
         self.database = database
         self.cameraIDByAID = cameraIDByAID
@@ -96,6 +98,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         self.snapshotProvider = snapshotProvider
         self.notifyCallback = notifyCallback
         self.onHKSVStateChange = onHKSVStateChange
+        self.keyFrameRequest = keyFrameRequest
     }
 
     func accessoryDatabase() async -> HAPAccessoryDatabase {
@@ -383,6 +386,9 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         let videoTranscoder: HAPLegacyVideoTranscoder?
         if passThroughNative {
             videoTranscoder = nil
+            // Pass-through forwards the camera's own H.264, so the first picture waits for the
+            // camera's next key frame (2–8 s GOPs are common). Ask for an IDR immediately.
+            keyFrameRequest(cameraID)
         } else if let transcodeConfiguration = HAPLegacyVideoTranscodeConfiguration(selected: video) {
             videoTranscoder = try? HAPLegacyVideoTranscoder(configuration: transcodeConfiguration)
         } else {
@@ -397,10 +403,17 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         // The pending-setup session owns the bound UDP sockets so a restarted RTP stream can
         // reuse the same local ports; they are closed when the HAP session ends.
         configuration.closeTransportOnStop = false
-        let feedbackHandler: @Sendable (HAPRTCPFeedback) -> Void = { [weak videoTranscoder] feedback in
+        let feedbackHandler: @Sendable (HAPRTCPFeedback) -> Void = { [weak self, weak videoTranscoder] feedback in
             switch feedback {
             case .keyFrameRequested(let channel) where channel == .video:
-                videoTranscoder?.requestKeyFrame()
+                if let videoTranscoder {
+                    videoTranscoder.requestKeyFrame()
+                } else {
+                    // Pass-through mode: forward the controller's request to the camera.
+                    Task { @MainActor [weak self] in
+                        self?.keyFrameRequest(cameraID)
+                    }
+                }
             case .packetLoss(let channel, let fractionLost) where channel == .video:
                 if fractionLost > 0.01 {
                     videoTranscoder?.noteCongestion()

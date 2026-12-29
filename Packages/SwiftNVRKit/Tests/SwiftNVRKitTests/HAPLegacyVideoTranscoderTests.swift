@@ -229,8 +229,16 @@ struct HAPLegacyVideoTranscoderTests {
         await feed { transcoder.currentStatistics().currentBitRate == 2_000_000 }
         #expect(transcoder.currentStatistics().currentBitRate == 2_000_000)
 
+        // A controller cap below the quality floor (Apple Home requests ~2 Mbps for 1080p)
+        // must not drive the encoder below the floor: smearing results otherwise.
+        transcoder.setExternalBitrateCap(300_000)
+        await feed { transcoder.currentStatistics().currentBitRate == 500_000 }
+        #expect(transcoder.currentStatistics().currentBitRate == 500_000)
+
         // HAP reconfigure: raising the negotiated quality updates the running encoder without
-        // replacing the transcoder/session.
+        // replacing the transcoder/session. Clear the stale 300 kbps cap first, so the target
+        // lands on the new average directly (a fresh TMMBR arrives from the controller anyway).
+        transcoder.setExternalBitrateCap(12_000_000)
         let selected = selectedVideo(width: 1280, height: 720, bitrateKbps: 800, profileID: 1)
         let reconfigured = try #require(HAPLegacyVideoTranscodeConfiguration(selected: selected))
         transcoder.reconfigure(selected: selected)

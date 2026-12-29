@@ -591,6 +591,25 @@ private final class ActivityClock: @unchecked Sendable {
     }
 }
 
+/// Thread-safe holder for the active `RTSPClient`, so external callers (e.g. the HomeKit
+/// bridge) can send RTCP feedback such as key-frame requests to the camera.
+private final class ClientBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var client: RTSPClient?
+
+    func set(_ newClient: RTSPClient?) {
+        lock.lock()
+        client = newClient
+        lock.unlock()
+    }
+
+    func current() -> RTSPClient? {
+        lock.lock()
+        defer { lock.unlock() }
+        return client
+    }
+}
+
 /// Latest decoded frame handed from the reader loop to the detection task.
 private final class DetectionMailbox: @unchecked Sendable {
     struct Item {
@@ -753,6 +772,7 @@ public final class CameraPipeline: @unchecked Sendable {
     private let videoTapBox = TapBox<EncodedVideoFrame>()
     private let audioTapBox = TapBox<AudioTapChunk>()
     private let decodedFrameTapBox = TapBox<DecodedVideoFrame>()
+    private let clientBox = ClientBox()
     /// When false the stream is decoded for live preview/recording but no Vision detection runs
     /// (used for the main stream when a separate low-resolution detection stream is configured).
     public let enableDetection: Bool
@@ -888,6 +908,16 @@ public final class CameraPipeline: @unchecked Sendable {
         externalObjectsActive.set(active)
     }
 
+    /// Asks the camera for an immediate IDR key frame via RTCP PLI. Used when a HomeKit live
+    /// view starts (or the controller requests a key frame) so the live view does not wait for
+    /// the camera's next natural key frame. Best-effort; cameras without RTCP feedback support
+    /// simply ignore it.
+    public func requestCameraKeyFrame() {
+        Task {
+            await clientBox.current()?.requestVideoKeyFrame()
+        }
+    }
+
     private func emit(
         _ continuation: AsyncStream<PipelineUpdate>.Continuation,
         status: PipelineStatus,
@@ -912,6 +942,8 @@ public final class CameraPipeline: @unchecked Sendable {
     private func run(continuation: AsyncStream<PipelineUpdate>.Continuation) async {
         emit(continuation, status: .connecting)
         let client = RTSPClient(url: url)
+        clientBox.set(client)
+        defer { clientBox.set(nil) }
         do {
             try await withTaskCancellationHandler {
                 try await runLoop(client: client, continuation: continuation)
@@ -946,8 +978,10 @@ public final class CameraPipeline: @unchecked Sendable {
         emit(continuation, status: statusBox.current)
 
         // RTSP keep-alive (cameras commonly stop streaming after ~30 s without one) and a
-        // watchdog that ends the pipeline if no RTP packets arrive for a while, so the UI
-        // never shows a stale "LIVE" state on a dead stream.
+        // watchdog that ends the pipeline if no video RTP packets arrive for a while, so the UI
+        // never shows a stale "LIVE" state on a dead stream. The liveness clock is touched by a
+        // lightweight receiver task on packet *arrival* (see below), not by the heavy decode
+        // loop, so CPU starvation can no longer make a healthy stream look dead.
         let activity = ActivityClock()
         let keepAliveTask = Task { [weak client] in
             while !Task.isCancelled {
@@ -958,13 +992,31 @@ public final class CameraPipeline: @unchecked Sendable {
         }
         let watchdogTask = Task { [weak client] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
+                try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled else { break }
-                if activity.secondsSinceTouch() > 12 {
+                if activity.secondsSinceTouch() > 30 {
                     client?.stop()
                     break
                 }
             }
+        }
+
+        // The receiver task only parses packets off the socket and hands them to the decode
+        // loop through a bounded drop-oldest stream. It touches the liveness clock the moment a
+        // video packet arrives, decoupled from decoding/preview/detection, and its buffer keeps
+        // memory bounded if the decode loop ever falls behind.
+        let (packetStream, packetContinuation) = AsyncStream<RTSPMediaPacket>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let receiverTask = Task { [weak client] in
+            while !Task.isCancelled, let client {
+                do {
+                    guard let packet = try await client.nextMediaPacket() else { break }
+                    if packet.channel == 0 { activity.touch() }
+                    packetContinuation.yield(packet)
+                } catch {
+                    break
+                }
+            }
+            packetContinuation.finish()
         }
 
         let decoder = H264Decoder()
@@ -1043,6 +1095,7 @@ public final class CameraPipeline: @unchecked Sendable {
         defer {
             keepAliveTask.cancel()
             watchdogTask.cancel()
+            receiverTask.cancel()
             wakeContinuation.finish()
             detectionTask?.cancel()
         }
@@ -1082,8 +1135,12 @@ public final class CameraPipeline: @unchecked Sendable {
         var lastAudioDeltaTicks: Int64 = Int64(max(1, audioClockRate / 25))
         var audioElapsedTicks: Int64 = 0
         var seededParameterSets = false
+        // Freshest SPS/PPS seen on the stream itself, used to re-seed the decoder after a
+        // transient VideoToolbox failure instead of tearing the whole stream down.
+        var latestParameterSets: [Data] = []
+        var consecutiveDecodeFailures = 0
 
-        while let media = try await client.nextMediaPacket() {
+        for await media in packetStream {
             if Task.isCancelled { break }
 
             if media.channel == 2 {
@@ -1154,7 +1211,6 @@ public final class CameraPipeline: @unchecked Sendable {
             }
 
             guard media.channel == 0 else { continue }
-            activity.touch()
             guard let result = depacketizer.push(media.payload) else { continue }
             accessUnit.append(contentsOf: result.nalUnits)
             guard result.endOfAccessUnit else { continue }
@@ -1174,6 +1230,13 @@ public final class CameraPipeline: @unchecked Sendable {
                 guard let first = nal.first else { return false }
                 let type = first & 0x1F
                 return type == 7 || type == 8
+            }
+            if hasParameterSets {
+                latestParameterSets = accessUnit.filter { nal in
+                    guard let first = nal.first else { return false }
+                    let type = first & 0x1F
+                    return type == 7 || type == 8
+                }
             }
             if !hasPicture && !hasParameterSets {
                 accessUnit.removeAll(keepingCapacity: true)
@@ -1204,7 +1267,26 @@ public final class CameraPipeline: @unchecked Sendable {
                 videoTap(EncodedVideoFrame(nalUnits: streamUnit, timestamp: presentationTime, isKeyframe: isKeyframe))
             }
 
-            let decoded = try decoder.decode(accessUnit: accessUnit)
+            // Transient VideoToolbox failures (common under memory/CPU pressure with many
+            // cameras) must not kill the connection: re-seed the decoder with the freshest
+            // parameter sets and drop the offending access unit. Only sustained failures —
+            // 5 consecutive — take the stream down and trigger a reconnect.
+            let decoded: [CVPixelBuffer]
+            do {
+                decoded = try decoder.decode(accessUnit: accessUnit)
+                consecutiveDecodeFailures = 0
+            } catch {
+                consecutiveDecodeFailures += 1
+                let seed = latestParameterSets.isEmpty ? (info.sps + info.pps) : latestParameterSets
+                if !seed.isEmpty {
+                    _ = try? decoder.decode(accessUnit: seed)
+                }
+                accessUnit.removeAll(keepingCapacity: true)
+                if consecutiveDecodeFailures >= 5 {
+                    throw error
+                }
+                continue
+            }
             accessUnit.removeAll(keepingCapacity: true)
             guard let pixelBuffer = decoded.last else { continue }
 

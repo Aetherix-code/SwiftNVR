@@ -30,6 +30,11 @@ public final class RTSPClient: @unchecked Sendable {
     private var cseq = 0
     private var sessionID: String?
     private var isConnected = false
+    /// SSRC of the camera's video RTP stream, learned from arriving packets. Used as the
+    /// media source in RTCP feedback (PLI key-frame requests).
+    private var videoSSRC: UInt32?
+    /// SSRC this client reports in its RTCP feedback packets.
+    private let localSSRC: UInt32 = UInt32.random(in: 1...UInt32.max)
 
     private enum AuthState {
         case none
@@ -57,8 +62,12 @@ public final class RTSPClient: @unchecked Sendable {
     // MARK: - Handshake
 
     /// Connects and performs OPTIONS → DESCRIBE → SETUP → PLAY. Returns the video track details.
+    /// Every request carries a timeout so a camera that accepts TCP but stops answering RTSP
+    /// fails the pipeline (and schedules a reconnect) instead of hanging in `.connecting` forever.
     public func start() async throws -> RTSPStreamInfo {
-        try await connect()
+        try await withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: "connect")) {
+            try await self.connect()
+        }
 
         let options = try await request("OPTIONS")
         guard options.statusCode == 200 else { throw CaptureError.rtspError(method: "OPTIONS", status: options.statusCode) }
@@ -91,6 +100,20 @@ public final class RTSPClient: @unchecked Sendable {
         let play = try await request("PLAY", headers: ["Range": "npt=0.000-"])
         guard play.statusCode == 200 else { throw CaptureError.rtspError(method: "PLAY", status: play.statusCode) }
         return info
+    }
+
+    /// Races an operation against a timeout so a silent camera cannot block a pipeline forever.
+    private func withTimeout<T: Sendable>(seconds: TimeInterval, error: any Error & Sendable, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw error
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw error }
+            return first
+        }
     }
 
     private func resolveControl(_ control: String?) -> String {
@@ -172,7 +195,12 @@ public final class RTSPClient: @unchecked Sendable {
             }
         }
         connection.start(queue: queue)
-        try await once.wait()
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler {
+            try await once.wait()
+        } onCancel: {
+            once.resume(throwing: CancellationError())
+        }
         isConnected = true
         // Keep the handler so a later failure is visible through receive errors; no continuation left.
     }
@@ -207,6 +235,27 @@ public final class RTSPClient: @unchecked Sendable {
         try await send(message)
     }
 
+    /// Asks the camera for an immediate IDR key frame via an RTCP PLI (Picture Loss Indication)
+    /// on the video RTCP interleaved channel. Used when a HomeKit live view starts or the
+    /// controller requests a key frame, so live view does not wait for the camera's next
+    /// natural key frame (GOP intervals of 2–8 s are common). Cameras that do not honor RTCP
+    /// feedback simply ignore the packet. Best-effort: failures are silently dropped.
+    public func requestVideoKeyFrame() async {
+        guard isConnected, let videoSSRC else { return }
+        // RTCP PSFB-PLI: V=2, P=0, FMT=1, PT=206, length=1 (2 words incl. header), then the
+        // sender SSRC and the media source SSRC (RFC 4585 §6.3.1).
+        var packet = Data()
+        packet.append(contentsOf: [0x81, 0xCE, 0x00, 0x01])
+        var local = localSSRC.bigEndian
+        var media = videoSSRC.bigEndian
+        withUnsafeBytes(of: &local) { packet.append(contentsOf: $0) }
+        withUnsafeBytes(of: &media) { packet.append(contentsOf: $0) }
+        // TCP-interleaved frame on channel 1 (video RTCP per the SETUP negotiation).
+        var frame = Data([0x24, 0x01, UInt8(packet.count >> 8), UInt8(packet.count & 0xFF)])
+        frame.append(packet)
+        try? await send(frame)
+    }
+
     /// Network.framework can report a peer's graceful half-close as a POSIX error (e.g. ENODATA)
     /// instead of a clean EOF. Treat those as the end of the stream.
     private static let closedStreamCodes: Set<Int32> = [
@@ -225,22 +274,35 @@ public final class RTSPClient: @unchecked Sendable {
     }
 
     private func receiveOnce() async throws -> Data? {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
-                if let error {
-                    if Self.isClosedStreamError(error) {
-                        continuation.resume(returning: nil)
+        let box = ContinuationBox<Data?>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, Error>) in
+                box.set(continuation)
+                if Task.isCancelled {
+                    box.resume(throwing: CancellationError())
+                    return
+                }
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, isComplete, error in
+                    if let error {
+                        if Self.isClosedStreamError(error) {
+                            box.resume(returning: nil)
+                        } else {
+                            box.resume(throwing: error)
+                        }
+                    } else if let data, !data.isEmpty {
+                        box.resume(returning: data)
+                    } else if isComplete {
+                        box.resume(returning: nil)
                     } else {
-                        continuation.resume(throwing: error)
+                        box.resume(returning: Data())
                     }
-                } else if let data, !data.isEmpty {
-                    continuation.resume(returning: data)
-                } else if isComplete {
-                    continuation.resume(returning: nil)
-                } else {
-                    continuation.resume(returning: Data())
                 }
             }
+        } onCancel: {
+            // The NWConnection completion does not fire on task cancellation; resume the
+            // continuation ourselves so a cancelled request task can actually finish
+            // (otherwise a timeout racing a receive would deadlock the task group).
+            box.resume(throwing: CancellationError())
         }
     }
 
@@ -248,7 +310,9 @@ public final class RTSPClient: @unchecked Sendable {
     /// Basic is used when that is all the camera supports. A stale nonce gets one extra retry.
     private func request(_ method: String, url requestURL: String? = nil, headers: [String: String] = [:]) async throws -> RTSPResponse {
         let target = requestURL ?? url.baseURL
-        var response = try await sendRequest(method, url: target, headers: headers)
+        var response = try await withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: method)) {
+            try await self.sendRequest(method, url: target, headers: headers)
+        }
         guard response.statusCode == 401 else { return response }
 
         for _ in 0..<2 {
@@ -263,7 +327,9 @@ public final class RTSPClient: @unchecked Sendable {
                     authState = .basic
                 }
             }
-            response = try await sendRequest(method, url: target, headers: headers)
+            response = try await withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: method)) {
+                try await self.sendRequest(method, url: target, headers: headers)
+            }
             if response.statusCode != 401 { break }
         }
         return response
@@ -390,13 +456,45 @@ public final class RTSPClient: @unchecked Sendable {
         guard buffer.count >= 4 + length else { return nil }
         let payload = Data(buffer[(start + 4)..<(start + 4 + length)])
         Self.consume(4 + length, from: &buffer)
+        if channel == 0, payload.count >= 12, videoSSRC == nil {
+            // RTP header: SSRC is the 32-bit word at offset 8.
+            videoSSRC = payload[8..<12].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        }
         return (channel, payload)
     }
 }
 
+/// Resumes a continuation at most once, from any thread, with a value or an error.
+/// Used for NWConnection callbacks whose completion never fires on task cancellation.
+private final class ContinuationBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+
+    func set(_ continuation: CheckedContinuation<T, Error>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func resume(returning value: T) {
+        lock.lock()
+        let current = continuation
+        continuation = nil
+        lock.unlock()
+        current?.resume(returning: value)
+    }
+
+    func resume(throwing error: Error) {
+        lock.lock()
+        let current = continuation
+        continuation = nil
+        lock.unlock()
+        current?.resume(throwing: error)
+    }
+}
+
 /// Resumes a continuation at most once, ignoring later connection state changes.
-private final class OnceContinuation: @unchecked Sendable {
-    private var continuation: CheckedContinuation<Void, Error>?
+private final class OnceContinuation: @unchecked Sendable {    private var continuation: CheckedContinuation<Void, Error>?
     private let lock = NSLock()
 
     func resume() {
@@ -420,6 +518,10 @@ private final class OnceContinuation: @unchecked Sendable {
             lock.lock()
             self.continuation = continuation
             lock.unlock()
+            if Task.isCancelled {
+                // Cancellation raced ahead of the handler installation; resume immediately.
+                self.resume(throwing: CancellationError())
+            }
         }
     }
 }

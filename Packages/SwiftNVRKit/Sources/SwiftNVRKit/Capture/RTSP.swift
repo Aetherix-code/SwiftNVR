@@ -4,6 +4,7 @@ public enum CaptureError: Error, LocalizedError, Sendable {
     case invalidURL(String)
     case connectionClosed
     case rtspError(method: String, status: Int)
+    case rtspTimeout(method: String)
     case unsupportedStream(String)
     case decoder(String)
 
@@ -22,6 +23,8 @@ public enum CaptureError: Error, LocalizedError, Sendable {
             default:
                 "RTSP \(method) failed with status \(status)."
             }
+        case .rtspTimeout(let method):
+            "RTSP \(method) timed out — the camera did not respond."
         case .unsupportedStream(let message):
             message
         case .decoder(let message):

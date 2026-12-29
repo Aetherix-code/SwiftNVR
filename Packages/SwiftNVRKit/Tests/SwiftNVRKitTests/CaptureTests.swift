@@ -254,17 +254,41 @@ final class MockRTSPCamera: @unchecked Sendable {
     private let rtpPackets: [Data]
     private let auth: Auth
     private let audio: Audio?
+    /// When false the camera accepts TCP and answers OPTIONS but never answers DESCRIBE
+    /// (simulates a camera that stops responding to RTSP).
+    private let respondToDescribe: Bool
+    /// When false the TCP connection stays open after the RTP packets are sent, so the
+    /// test can exercise RTCP feedback afterwards.
+    private let closeAfterSend: Bool
     private let nonce = "3f8a1c2b9d4e5f60718293a4b5c6d7e8"
     private let lock = NSLock()
     private var connections: [NWConnection] = []
+    private var receivedFrames: [(channel: Int, payload: Data)] = []
 
-    init(sps: Data, pps: Data, rtpPackets: [Data], auth: Auth = .none, audio: Audio? = nil) throws {
+    init(
+        sps: Data,
+        pps: Data,
+        rtpPackets: [Data],
+        auth: Auth = .none,
+        audio: Audio? = nil,
+        respondToDescribe: Bool = true,
+        closeAfterSend: Bool = true
+    ) throws {
         self.sps = sps
         self.pps = pps
         self.rtpPackets = rtpPackets
         self.auth = auth
         self.audio = audio
+        self.respondToDescribe = respondToDescribe
+        self.closeAfterSend = closeAfterSend
         self.listener = try NWListener(using: .tcp, on: .any)
+    }
+
+    /// Inbound TCP-interleaved frames (e.g. RTCP feedback) the client sent, oldest first.
+    var receivedInterleavedFrames: [(channel: Int, payload: Data)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return receivedFrames
     }
 
     func start() async throws -> Int {
@@ -315,6 +339,17 @@ final class MockRTSPCamera: @unchecked Sendable {
 
     private func process(_ connection: NWConnection, buffer: Data) {
         var rest = buffer
+        // Record inbound TCP-interleaved frames (RTCP feedback from the client).
+        while rest.count >= 4, rest[rest.startIndex] == 0x24 {
+            let length = Int(rest[rest.startIndex + 2]) << 8 | Int(rest[rest.startIndex + 3])
+            guard rest.count >= 4 + length else { break }
+            let channel = Int(rest[rest.startIndex + 1])
+            let payload = Data(rest[(rest.startIndex + 4)..<(rest.startIndex + 4 + length)])
+            lock.lock()
+            receivedFrames.append((channel, payload))
+            lock.unlock()
+            rest = Data(rest[(rest.startIndex + 4 + length)...])
+        }
         while let range = rest.range(of: Data("\r\n\r\n".utf8)) {
             let head = String(decoding: rest[rest.startIndex..<range.lowerBound], as: UTF8.self)
             rest = Data(rest[range.upperBound...])
@@ -422,6 +457,7 @@ final class MockRTSPCamera: @unchecked Sendable {
         case "OPTIONS":
             respond(connection, cseq: cseq, headers: ["Public": "OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN"])
         case "DESCRIBE":
+            guard respondToDescribe else { return } // stay silent: never respond
             var lines = [
                 "v=0",
                 "o=- 0 0 IN IP4 127.0.0.1",
@@ -463,7 +499,7 @@ final class MockRTSPCamera: @unchecked Sendable {
             frame.append(entry.packet)
             let isLast = index == frames.count - 1
             connection.send(content: frame, completion: .contentProcessed { _ in
-                if isLast {
+                if isLast && self.closeAfterSend {
                     DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
                         connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in })
                     }
@@ -666,6 +702,65 @@ struct CaptureTests {
             #expect(status == 401)
             #expect(!method.isEmpty)
             #expect(error.localizedDescription.contains("username and password"))
+        }
+    }
+
+    @Test("key-frame request sends an RTCP PLI on the video RTCP interleaved channel")
+    func rtspKeyFrameRequestSendsPLI() async throws {
+        // 12-byte RTP header (V=2, PT=96) with a known media SSRC 0x0A0B0C0D.
+        var rtp = Data([0x80, 0x60, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01])
+        rtp.append(contentsOf: [0x0A, 0x0B, 0x0C, 0x0D])
+        rtp.append(contentsOf: [0x00, 0x01, 0x02])
+        let camera = try MockRTSPCamera(sps: Data([0x67]), pps: Data([0x68]), rtpPackets: [rtp], closeAfterSend: false)
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let client = RTSPClient(url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"))
+        defer { client.stop() }
+        _ = try await client.start()
+        _ = try await client.nextPacket() // learn the media SSRC from the video packet
+        await client.requestVideoKeyFrame()
+
+        var frames: [(channel: Int, payload: Data)] = []
+        for _ in 0..<50 {
+            frames = camera.receivedInterleavedFrames
+            if !frames.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard let pli = frames.first else {
+            Issue.record("Mock camera never received an interleaved RTCP frame")
+            return
+        }
+        #expect(pli.channel == 1)
+        #expect(pli.payload.count == 12)
+        // RTCP PSFB-PLI header: V=2, P=0, FMT=1, PT=206, length=1.
+        #expect(Array(pli.payload.prefix(4)) == [0x81, 0xCE, 0x00, 0x01])
+        // The FCI carries the video stream's media SSRC.
+        #expect(Array(pli.payload.suffix(4)) == [0x0A, 0x0B, 0x0C, 0x0D])
+    }
+
+    @Test("a camera that stops answering RTSP fails the handshake with a timeout")
+    func rtspHandshakeTimeout() async throws {
+        let camera = try MockRTSPCamera(
+            sps: Data([0x67]), pps: Data([0x68]), rtpPackets: [],
+            respondToDescribe: false
+        )
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let client = RTSPClient(url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"))
+        defer { client.stop() }
+        let began = Date()
+        do {
+            _ = try await client.start()
+            Issue.record("Expected RTSPClient.start() to throw for a silent camera")
+        } catch let error as CaptureError {
+            guard case .rtspTimeout(let method) = error else {
+                Issue.record("Unexpected error: \(error)")
+                return
+            }
+            #expect(method == "DESCRIBE")
+            #expect(Date().timeIntervalSince(began) < 15)
         }
     }
 

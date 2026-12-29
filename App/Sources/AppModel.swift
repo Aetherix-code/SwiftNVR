@@ -935,6 +935,9 @@ final class AppModel {
                 },
                 onHKSVStateChange: { [weak self] cameraID, state in
                     self?.handleHKSVStateChange(cameraID, state)
+                },
+                keyFrameRequest: { [weak self] cameraID in
+                    self?.requestCameraKeyFrame(cameraID: cameraID)
                 }
             )
             let port = UInt16(clamping: homeKitBridge.port)
@@ -2664,22 +2667,28 @@ final class AppModel {
         refreshRecordings()
     }
 
-    /// Deletes recordings older than the retention setting.
+    /// Deletes recordings older than the retention setting. File deletion runs off the main actor.
     func enforceRetention() {
         let cutoff = Date().addingTimeInterval(-TimeInterval(max(1, settings.recordingRetentionDays)) * 86_400)
-        var removed = false
-        for recording in recordings where recording.startedAt < cutoff {
-            try? FileManager.default.removeItem(at: recording.url)
-            removed = true
-        }
-        if removed {
-            refreshRecordings()
+        let stale = recordings.filter { $0.startedAt < cutoff }.map(\.url)
+        guard !stale.isEmpty else { return }
+        Task.detached(priority: .utility) { [weak self] in
+            var removed = false
+            for url in stale {
+                do {
+                    try FileManager.default.removeItem(at: url)
+                    removed = true
+                } catch {}
+            }
+            guard removed else { return }
+            Task { @MainActor in self?.refreshRecordings() }
         }
     }
 
     /// Disk guard: when total SwiftNVR storage exceeds `storageLimitGB`, delete the oldest
-    /// recordings (skipping clips currently being written) until usage is back under the limit.
-    /// Disk-usage enumeration runs off the main actor.
+    /// recordings (skipping clips currently being written), then the oldest snapshots, until
+    /// usage is back under the limit. Disk-usage enumeration and file deletion run off the
+    /// main actor so HomeKit request handling is never delayed by file I/O.
     func enforceStorageLimit() {
         guard storageLimitTask == nil else { return }
         storageLimitTask = Task { [weak self] in
@@ -2697,23 +2706,72 @@ final class AppModel {
         let limitBytes = Int64(max(5, settings.storageLimitGB)) * AppPaths.bytesPerGigabyte
         guard limitBytes > 0, initialTotal > limitBytes else { return }
 
-        let oldestFirst = recordings.sorted { $0.startedAt < $1.startedAt }
+        // Candidate recordings come from the in-memory index (no file I/O on the main actor).
+        let recordingCandidates: [(url: URL, size: Int64)] = recordings
+            .sorted { $0.startedAt < $1.startedAt }
+            .map { ($0.url, max(0, $0.sizeBytes)) }
+
+        Task.detached(priority: .utility) { [weak self] in
+            let removed = Self.deleteOldestStorage(
+                toFit: limitBytes,
+                fromTotal: initialTotal,
+                recordings: recordingCandidates,
+                snapshotsDirectory: AppPaths.snapshotsDirectory()
+            )
+            guard removed else { return }
+            Task { @MainActor in self?.refreshRecordings() }
+        }
+    }
+
+    /// Deletes the oldest recordings, then the oldest snapshots, until `total` is under `limit`.
+    /// Files modified in the last 3 seconds (still being written) are never touched. Snapshots
+    /// count toward the measured total but were previously never pruned, so with the limit
+    /// reached they would push recordings down to near-zero; now they age out the same way.
+    private nonisolated static func deleteOldestStorage(
+        toFit limitBytes: Int64,
+        fromTotal initialTotal: Int64,
+        recordings: [(url: URL, size: Int64)],
+        snapshotsDirectory: URL
+    ) -> Bool {
         var total = initialTotal
         var removed = false
-        for recording in oldestFirst {
+        let fm = FileManager.default
+        for entry in recordings {
             guard total > limitBytes else { break }
             // Do not delete a clip that is still being finalized by AVAssetWriter.
-            if let modified = try? recording.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+            if let modified = try? entry.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                Date().timeIntervalSince(modified) < 3 {
                 continue
             }
-            try? FileManager.default.removeItem(at: recording.url)
-            total -= max(0, recording.sizeBytes)
-            removed = true
+            do {
+                try fm.removeItem(at: entry.url)
+                total -= entry.size
+                removed = true
+            } catch {}
         }
-        if removed {
-            refreshRecordings()
+        if total > limitBytes,
+           let enumerator = fm.enumerator(
+               at: snapshotsDirectory,
+               includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+               options: []
+           ) {
+            var files: [(url: URL, date: Date, size: Int64)] = []
+            for case let url as URL in enumerator {
+                let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                files.append((url, values?.contentModificationDate ?? .distantPast, Int64(values?.fileSize ?? 0)))
+            }
+            files.sort { $0.date < $1.date }
+            for file in files {
+                guard total > limitBytes else { break }
+                guard Date().timeIntervalSince(file.date) >= 3 else { continue }
+                do {
+                    try fm.removeItem(at: file.url)
+                    total -= file.size
+                    removed = true
+                } catch {}
+            }
         }
+        return removed
     }
 
     private func startRecordingsLoop() {
@@ -2726,8 +2784,9 @@ final class AppModel {
                 self.refreshRecordings()
                 self.enforceRetention()
                 tick += 1
-                // Disk-usage enumeration walks every stored file; run it less often.
-                if tick % 8 == 0 {
+                // Disk-usage enumeration walks every stored file; run it rarely (every 5
+                // minutes) so it does not compete with recording writes on a busy box.
+                if tick % 75 == 0 {
                     self.enforceStorageLimit()
                 }
                 // Re-extract snapshots for events that never got one (e.g. no frame was
@@ -2944,6 +3003,12 @@ final class AppModel {
     /// Live audio preview only plays for the camera page / fullscreen view.
     private func isAudioPreviewCamera(_ cameraID: String) -> Bool {
         fullscreenCameraID == cameraID || route == .camera(cameraID)
+    }
+
+    /// Asks a camera for an immediate IDR key frame via RTCP PLI (HomeKit live view start /
+    /// controller key-frame request). Best-effort.
+    func requestCameraKeyFrame(cameraID: String) {
+        pipelines[cameraID]?.pipeline.requestCameraKeyFrame()
     }
 
     // MARK: - Live display helpers

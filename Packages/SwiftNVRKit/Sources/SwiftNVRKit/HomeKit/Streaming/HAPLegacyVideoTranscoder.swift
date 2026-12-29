@@ -87,7 +87,11 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
             preferHardwareAcceleration: true,
             requireHardwareAcceleration: false,
             prependParameterSetsToKeyFrames: true,
-            prioritizeEncodingSpeedOverQuality: false
+            // Live view values low encode latency; quality is governed by the bitrate
+            // (whose floor is enforced against controller requests). Faster encodes also
+            // queue less behind the always-on HKSV prebuffer sessions on a busy box, which
+            // keeps the adaptive controller from downshifting on spurious congestion.
+            prioritizeEncodingSpeedOverQuality: true
         )
     }
 
@@ -203,9 +207,6 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
     private var lastVideoPTS: CMTime?
     private var lastKeyFramePTS: CMTime?
     private var hasRequestedInitialKeyFrame = false
-    /// Next presentation time at which a source frame should be encoded, enforcing
-    /// the controller-selected live frame rate as an upper bound.
-    private var nextOutputTarget: CMTime?
     private var cadenceEstimator = FrameCadenceEstimator()
     private var appliedExpectedFrameRate: Double
     private var framesSinceCadenceCheck = 0
@@ -298,7 +299,8 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
             guard let self else { return }
             self.lock.lock()
             let wasStopped = self.stopped
-            let cap = self.externalBitrateCap
+            // The controller's cap cannot force below the new configuration's quality floor.
+            let cap = self.externalBitrateCap.map { max($0, newConfiguration.minimumBitRate) }
             let maxBitrate = newConfiguration.averageBitRate
             let target = min(maxBitrate, cap ?? maxBitrate)
             let minimum = min(newConfiguration.minimumBitRate, maxBitrate)
@@ -420,7 +422,6 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
                     cadenceEstimator.reset()
                     appliedExpectedFrameRate = configuration.framesPerSecond
                     framesSinceCadenceCheck = 0
-                    nextOutputTarget = nil
                 } else {
                     lock.unlock()
                     return
@@ -433,27 +434,12 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         let currentEncoder = encoder
         lock.unlock()
 
-        // Drop frames above the controller-selected live rate (e.g. a 30 fps camera
-        // into a 15 fps session) instead of encoding every source frame.
-        let targetInterval = CMTime(seconds: 1.0 / max(configuration.framesPerSecond, 1), preferredTimescale: 90_000)
-        if let target = nextOutputTarget {
-            if CMTimeCompare(timestamp, target) < 0 { return }
-            var next = target
-            var steps = 0
-            while CMTimeCompare(next, timestamp) <= 0, steps < 120 {
-                next = CMTimeAdd(next, targetInterval)
-                steps += 1
-            }
-            if steps >= 120 { next = CMTimeAdd(timestamp, targetInterval) }
-            nextOutputTarget = next
-        } else {
-            nextOutputTarget = CMTimeAdd(timestamp, targetInterval)
-        }
-
         // Apply an RTCP TMMBR ceiling before encoding this frame so a compounded PLI/FIR
-        // refresh keyframe is produced at the newly requested bitrate (HAP 11.4.1).
+        // refresh keyframe is produced at the newly requested bitrate (HAP 11.4.1). The
+        // controller's cap is never allowed below the quality floor: Apple Home requests
+        // ~2 Mbps for 1080p sessions, and encoding at that rate smears motion.
         lock.lock()
-        let capBeforeEncode = externalBitrateCap
+        let capBeforeEncode = externalBitrateCap.map { max($0, adaptiveBitrate.minimumBitRate) }
         let bitRateBeforeEncode = statistics.currentBitRate
         lock.unlock()
         if let capBeforeEncode {
@@ -546,7 +532,7 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
             _ = adaptiveBitrate.recordHealthy(at: now)
         }
         lock.lock()
-        let cap = externalBitrateCap
+        let cap = externalBitrateCap.map { max($0, adaptiveBitrate.minimumBitRate) }
         let currentBitRate = statistics.currentBitRate
         lock.unlock()
         let desiredBitRate = min(adaptiveBitrate.currentBitRate, cap ?? adaptiveBitrate.currentBitRate)
