@@ -233,34 +233,62 @@ public struct VisionDetector: Sendable {
             .map { (Double($0.confidence), $0.identifier.lowercased()) }
     }
 
+    /// Saliency can propose many regions; classifying all of them serially
+    /// dominated detection latency (122 ms alone on a 640x360 frame with
+    /// objects). Keep the strongest few and classify them concurrently.
+    private static let maxVehicleRegions = 6
+
+    private func classifyVehicleRegion(
+        _ boundingBox: NormalizedRect, confidence: Float, in image: CGImage, orientation: CGImagePropertyOrientation
+    ) async throws -> Detection? {
+        var classify = ClassifyImageRequest()
+        classify.regionOfInterest = boundingBox
+        guard let match = vehicleLabel(for: try await classify.perform(on: image, orientation: orientation)) else { return nil }
+        return makeDetection(.vehicle, confidence: max(match.confidence, Double(confidence)),
+                             from: boundingBox, tags: [match.label])
+    }
+
+    private func classifyVehicleRegion(
+        _ boundingBox: NormalizedRect, confidence: Float, in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation
+    ) async throws -> Detection? {
+        var classify = ClassifyImageRequest()
+        classify.regionOfInterest = boundingBox
+        guard let match = vehicleLabel(for: try await classify.perform(on: pixelBuffer, orientation: orientation)) else { return nil }
+        return makeDetection(.vehicle, confidence: max(match.confidence, Double(confidence)),
+                             from: boundingBox, tags: [match.label])
+    }
+
     private func vehicleDetections(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
         let saliency = try await GenerateObjectnessBasedSaliencyImageRequest().perform(on: image, orientation: orientation)
-        var detections: [Detection] = []
-        for object in saliency.salientObjects {
-            guard object.boundingBox.width > 0.02, object.boundingBox.height > 0.02 else { continue }
-            var classify = ClassifyImageRequest()
-            classify.regionOfInterest = object.boundingBox
-            let results = try await classify.perform(on: image, orientation: orientation)
-            guard let match = vehicleLabel(for: results) else { continue }
-            let confidence = max(match.confidence, Double(object.confidence))
-            detections.append(makeDetection(.vehicle, confidence: confidence, from: object.boundingBox, tags: [match.label]))
+        let candidates = saliency.salientObjects
+            .filter { $0.boundingBox.width > 0.02 && $0.boundingBox.height > 0.02 }
+            .sorted { $0.confidence > $1.confidence }
+            .prefix(Self.maxVehicleRegions)
+        return try await withThrowingTaskGroup(of: Detection?.self) { group in
+            for object in candidates {
+                group.addTask { try await self.classifyVehicleRegion(object.boundingBox, confidence: object.confidence, in: image, orientation: orientation) }
+            }
+            var detections: [Detection] = []
+            for try await detection in group { if let detection { detections.append(detection) } }
+            return detections
         }
-        return detections
     }
 
     private func vehicleDetections(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
         let saliency = try await GenerateObjectnessBasedSaliencyImageRequest().perform(on: pixelBuffer, orientation: orientation)
-        var detections: [Detection] = []
-        for object in saliency.salientObjects {
-            guard object.boundingBox.width > 0.02, object.boundingBox.height > 0.02 else { continue }
-            var classify = ClassifyImageRequest()
-            classify.regionOfInterest = object.boundingBox
-            let results = try await classify.perform(on: pixelBuffer, orientation: orientation)
-            guard let match = vehicleLabel(for: results) else { continue }
-            let confidence = max(match.confidence, Double(object.confidence))
-            detections.append(makeDetection(.vehicle, confidence: confidence, from: object.boundingBox, tags: [match.label]))
+        let candidates = saliency.salientObjects
+            .filter { $0.boundingBox.width > 0.02 && $0.boundingBox.height > 0.02 }
+            .sorted { $0.confidence > $1.confidence }
+            .prefix(Self.maxVehicleRegions)
+        let box = PixelBufferBox(buffer: pixelBuffer)
+        return try await withThrowingTaskGroup(of: Detection?.self) { group in
+            for object in candidates {
+                group.addTask { try await self.classifyVehicleRegion(object.boundingBox, confidence: object.confidence, in: box.buffer, orientation: orientation) }
+            }
+            var detections: [Detection] = []
+            for try await detection in group { if let detection { detections.append(detection) } }
+            return detections
         }
-        return detections
     }
 
     // MARK: - Geometry & filtering
