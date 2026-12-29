@@ -265,6 +265,7 @@ public final class H264Encoder: @unchecked Sendable {
     private var invalidated = false
     private var needsForcedKeyFrame = true
     private var activeParameterSets: H264ParameterSets?
+    private var parameterSetsFormatDescription: CMVideoFormatDescription?
     private var framesSubmitted = 0
     private var framesEmitted = 0
     private var currentExpectedFrameRate: Double
@@ -641,10 +642,14 @@ public final class H264Encoder: @unchecked Sendable {
 
     private func makeFrameLocked(from sampleBuffer: CMSampleBuffer) throws -> EncodedH264Frame {
         // Parameter sets: prefer the sample buffer's format description; fall back to cached
-        // sets from a previous frame when the output carries none.
+        // sets from a previous frame when the output carries none. The format description
+        // normally stays identical for the whole session, so only re-extract SPS/PPS when it
+        // actually changes instead of copying them out of CoreMedia on every frame.
         if let sourceFormat = CMSampleBufferGetFormatDescription(sampleBuffer),
+           parameterSetsFormatDescription.map({ !CFEqual($0, sourceFormat) }) ?? true,
            let extracted = try? Self.parameterSets(from: sourceFormat) {
             activeParameterSets = extracted
+            parameterSetsFormatDescription = sourceFormat
         }
 
         guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
@@ -663,7 +668,8 @@ public final class H264Encoder: @unchecked Sendable {
             throw H264EncoderError.encodeFailed(copyStatus)
         }
 
-        var nalUnits = try Self.parseNALUnits(from: data)
+        let parsed = try Self.parseNALUnitsWithFormat(from: data)
+        var nalUnits = parsed.nalUnits
         guard !nalUnits.isEmpty else {
             throw H264EncoderError.malformedEncodedData
         }
@@ -671,6 +677,10 @@ public final class H264Encoder: @unchecked Sendable {
         let isSyncSample = Self.isSyncSample(sampleBuffer, nalUnits: nalUnits)
         let presentTypes = Set(nalUnits.compactMap { $0.first.map(EncodedH264Frame.nalUnitType) })
         var containsParameterSets = presentTypes.contains(7) && presentTypes.contains(8)
+        // VideoToolbox normally emits AVCC length-prefixed output already. Keep that buffer as
+        // the sample data (the NAL units are views into it) instead of re-framing every frame;
+        // only rebuild when parameter sets are prepended or the input was Annex-B.
+        var avccData = parsed.isLengthPrefixed ? data : MP4NALUnits.lengthPrefixedData(from: nalUnits)
 
         if isSyncSample, configuration.prependParameterSetsToKeyFrames {
             guard let sets = activeParameterSets else {
@@ -686,12 +696,9 @@ public final class H264Encoder: @unchecked Sendable {
                     return type != 7 && type != 8
                 }
                 containsParameterSets = true
+                avccData = MP4NALUnits.lengthPrefixedData(from: nalUnits)
             }
         }
-
-        // Always emit AVCC length-prefixed data: re-framing keeps the layout identical for
-        // AVCC encoder output and normalizes Annex-B output (accepted defensively).
-        let avccData = MP4NALUnits.lengthPrefixedData(from: nalUnits)
 
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         guard timestamp.isValid, timestamp.isNumeric else {
@@ -790,13 +797,33 @@ public final class H264Encoder: @unchecked Sendable {
     /// Annex-B start code. The AVCC layout is accepted only when it consumes the buffer exactly
     /// and every unit has a plausible H.264 NAL header; otherwise the data is parsed as Annex-B.
     static func parseNALUnits(from data: Data) throws -> [Data] {
-        let bytes = [UInt8](data)
-        guard !bytes.isEmpty else { return [] }
+        try parseNALUnitsWithFormat(from: data).nalUnits
+    }
 
-        if let units = try? parseLengthPrefixedNALUnits(bytes), !units.isEmpty,
-           units.allSatisfy(looksLikeH264NALUnit) {
-            return units
+    /// Parses encoder output and reports whether the source bytes were already in AVCC
+    /// length-prefixed layout (so the caller can keep them without a re-framing copy).
+    static func parseNALUnitsWithFormat(from data: Data) throws -> (nalUnits: [Data], isLengthPrefixed: Bool) {
+        guard !data.isEmpty else { return ([], true) }
+
+        if let units = parseLengthPrefixedNALUnits(data), !units.isEmpty {
+            if units.allSatisfy(looksLikeH264NALUnit) {
+                return (units, true)
+            }
+            let bytes = [UInt8](data)
+            if let annexB = annexBNALUnits(bytes) {
+                return (annexB, false)
+            }
+            return (units, true)
         }
+
+        let bytes = [UInt8](data)
+        if let annexB = annexBNALUnits(bytes) {
+            return (annexB, false)
+        }
+        throw H264EncoderError.malformedEncodedData
+    }
+
+    private static func annexBNALUnits(_ bytes: [UInt8]) -> [Data]? {
         if bytes.count >= 3, bytes[0] == 0, bytes[1] == 0, bytes[2] == 1 {
             let units = MP4NALUnits.splitAnnexB(bytes)
             if !units.isEmpty { return units }
@@ -805,31 +832,26 @@ public final class H264Encoder: @unchecked Sendable {
             let units = MP4NALUnits.splitAnnexB(bytes)
             if !units.isEmpty { return units }
         }
-        if let units = try? parseLengthPrefixedNALUnits(bytes), !units.isEmpty {
-            return units
-        }
-        throw H264EncoderError.malformedEncodedData
+        return nil
     }
 
-    /// Splits 4-byte big-endian length-prefixed (AVCC) sample data into NAL units.
-    private static func parseLengthPrefixedNALUnits(_ bytes: [UInt8]) throws -> [Data] {
+    /// Splits 4-byte big-endian length-prefixed (AVCC) sample data into NAL unit slices that
+    /// share the sample's storage (no per-NAL copy). Returns nil when the data is malformed.
+    private static func parseLengthPrefixedNALUnits(_ data: Data) -> [Data]? {
         var units: [Data] = []
-        var offset = 0
-        while offset + 4 <= bytes.count {
-            let length = Int(bytes[offset]) << 24
-                | Int(bytes[offset + 1]) << 16
-                | Int(bytes[offset + 2]) << 8
-                | Int(bytes[offset + 3])
-            offset += 4
-            guard length > 0, length <= bytes.count - offset else {
-                throw H264EncoderError.malformedEncodedData
-            }
-            units.append(Data(bytes[offset..<(offset + length)]))
-            offset += length
+        var offset = data.startIndex
+        let end = data.endIndex
+        while offset + 4 <= end {
+            let length = Int(data[offset]) << 24
+                | Int(data[offset + 1]) << 16
+                | Int(data[offset + 2]) << 8
+                | Int(data[offset + 3])
+            let start = offset + 4
+            guard length > 0, length <= end - start else { return nil }
+            units.append(data[start..<(start + length)])
+            offset = start + length
         }
-        guard offset == bytes.count else {
-            throw H264EncoderError.malformedEncodedData
-        }
+        guard offset == end else { return nil }
         return units
     }
 

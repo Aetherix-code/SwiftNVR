@@ -1,6 +1,9 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
+
+private let hksvPipelineLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HKSVRecording")
 
 // MARK: - Events and attachments
 
@@ -209,7 +212,7 @@ private final class HKSVRecordingIngress: @unchecked Sendable {
     private var scheduled = false
     private var accepting = true
 
-    init(maximumVideoItems: Int = 120, maximumAudioItems: Int = 300) {
+    init(maximumVideoItems: Int = 30, maximumAudioItems: Int = 150) {
         self.maximumVideoItems = max(1, maximumVideoItems)
         self.maximumAudioItems = max(1, maximumAudioItems)
     }
@@ -284,6 +287,9 @@ private final class HKSVRecordingIngress: @unchecked Sendable {
 /// `dataSend` recording streams together with the initialization segment.
 public actor HKSVRecordingPipeline {
     public nonisolated let configuration: HKSVRecordingPipelineConfiguration
+    /// True when VideoToolbox created a hardware H.264 encoder for this pipeline. A false value
+    /// means it silently fell back to software encoding (much more CPU under 12-camera load).
+    public nonisolated let isHardwareAccelerated: Bool
     public private(set) var state: HKSVRecordingPipelineState = .running
     public private(set) var lastErrorDescription: String?
     public private(set) var encodedVideoFrameCount = 0
@@ -309,9 +315,9 @@ public actor HKSVRecordingPipeline {
     private var cadenceEstimator = FrameCadenceEstimator()
     private var appliedExpectedFrameRate: Double
     private var framesSinceCadenceCheck = 0
-    /// Next presentation time at which a source frame should be encoded, enforcing the
-    /// hub-selected recording frame rate as an upper bound (e.g. a 50 fps camera recording at 30).
-    private var nextVideoOutputTarget: CMTime?
+    /// Enforces the hub-selected recording frame rate as an upper bound (e.g. a 50 fps camera
+    /// recording at 30 fps).
+    private var frameRateGate = FrameRateGate()
     private var listeners: [UUID: AsyncStream<HKSVRecordingEvent>.Continuation] = [:]
     private let maxBufferedSegments: Int
     private let maxBufferedBytes: Int
@@ -348,10 +354,14 @@ public actor HKSVRecordingPipeline {
         self.configuration = configuration
         self.scaler = scaler
         self.videoEncoder = videoEncoder
+        self.isHardwareAccelerated = videoEncoder.isHardwareAccelerated
         self.audioEncoder = audioEncoder
         self.appliedExpectedFrameRate = configuration.framesPerSecond
         self.maxBufferedSegments = max(2, Int((configuration.retainedDuration / max(configuration.fragmentDuration, 0.1)).rounded(.up)) + 1)
         self.maxBufferedBytes = 64 * 1024 * 1024
+        if !videoEncoder.isHardwareAccelerated {
+            hksvPipelineLog.error("HKSV encoder is SOFTWARE (no hardware H.264 session) \(configuration.videoWidth, privacy: .public)x\(configuration.videoHeight, privacy: .public)@\(configuration.framesPerSecond, privacy: .public)")
+        }
     }
 
     // MARK: Camera tap integration
@@ -488,6 +498,20 @@ public actor HKSVRecordingPipeline {
     }
 
     private func processBatchLocked(_ batch: HKSVRecordingIngress.Batch) {
+        // Fast paths: batches frequently contain only one media type, where timestamp order is
+        // already preserved and the allocation + sort can be skipped.
+        if batch.audio.isEmpty {
+            for item in batch.video {
+                processVideoLocked(item.pixelBuffer, timestamp: item.timestamp)
+            }
+            return
+        }
+        if batch.video.isEmpty {
+            for item in batch.audio {
+                processAudioLocked(item.chunk, timestamp: item.timestamp)
+            }
+            return
+        }
         var items: [OrderedItem] = []
         items.reserveCapacity(batch.video.count + batch.audio.count)
         var index = 0
@@ -536,21 +560,8 @@ public actor HKSVRecordingPipeline {
         // Cap the recording frame rate at the hub-selected profile. Cameras that run faster
         // than the selected rate (for example 50 fps into a 30 fps recording) must have frames
         // dropped consistently rather than encoding every source frame.
-        let targetInterval = configuration.h264Configuration.frameDuration
-        if let target = nextVideoOutputTarget {
-            if CMTimeCompare(timestamp, target) < 0 { return }
-            var next = target
-            var steps = 0
-            while CMTimeCompare(next, timestamp) <= 0, steps < 120 {
-                next = CMTimeAdd(next, targetInterval)
-                steps += 1
-            }
-            if steps >= 120 {
-                next = CMTimeAdd(timestamp, targetInterval)
-            }
-            nextVideoOutputTarget = next
-        } else {
-            nextVideoOutputTarget = CMTimeAdd(timestamp, targetInterval)
+        guard frameRateGate.shouldAccept(timestamp, framesPerSecond: configuration.h264Configuration.framesPerSecond) else {
+            return
         }
 
         // Align VideoToolbox's expected rate with the camera's real cadence (for example a
@@ -830,7 +841,7 @@ public actor HKSVRecordingPipeline {
         cadenceEstimator.reset()
         appliedExpectedFrameRate = configuration.framesPerSecond
         framesSinceCadenceCheck = 0
-        nextVideoOutputTarget = nil
+        frameRateGate.reset()
         lastAudioPTS = nil
         fragmentStartPTS = nil
         fragmentHasVideo = false

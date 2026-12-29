@@ -224,7 +224,9 @@ struct SidebarStatusCard: View {
     }
 
     private func sampleResources() async {
-        let first = ResourceSampler.snapshot()
+        // Process enumeration walks every PID on the system; keep it off the main actor so the
+        // sidebar refresh never competes with SwiftUI/live preview work.
+        let first = await Task.detached(priority: .utility) { ResourceSampler.snapshot() }.value
         var lastCPU = first.cpuSeconds
         var lastDate = Date()
         memoryBytes = first.memoryBytes
@@ -233,20 +235,23 @@ struct SidebarStatusCard: View {
         diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes(recordingsDirectory: recordingsDirectory) }.value
         var tick = 0
         while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(1.5))
+            try? await Task.sleep(for: .seconds(2.0))
             guard !Task.isCancelled else { break }
-            let snapshot = ResourceSampler.snapshot()
+            let snapshot = await Task.detached(priority: .utility) { ResourceSampler.snapshot() }.value
             let now = Date()
             let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
             cpuPercent = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
             memoryBytes = snapshot.memoryBytes
             helperNames = snapshot.helperNames
-            model.menuBarCPU = cpuText
-            model.menuBarMemory = memoryText
+            let cpu = cpuText
+            let memory = memoryText
+            if model.menuBarCPU != cpu { model.menuBarCPU = cpu }
+            if model.menuBarMemory != memory { model.menuBarMemory = memory }
             lastCPU = snapshot.cpuSeconds
             lastDate = now
             tick += 1
-            if tick % 6 == 0 {
+            // Full storage walk over every recording/snapshot file; once a minute is enough.
+            if tick % 30 == 0 {
                 let recordingsDirectory = model.recordingsDirectory
                 diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes(recordingsDirectory: recordingsDirectory) }.value
             }
@@ -310,6 +315,7 @@ struct SidebarCameraRow: View {
             HStack(spacing: 9) {
                 FeedView(
                     image: model.sidebarFrame(for: camera.id)?.image,
+                    surface: model.sidebarFrame(for: camera.id)?.surface,
                     boxes: [],
                     showBoxLabels: false
                 )

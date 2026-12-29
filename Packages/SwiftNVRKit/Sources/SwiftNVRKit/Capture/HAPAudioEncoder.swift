@@ -369,6 +369,8 @@ public final class HAPAudioEncoder: @unchecked Sendable {
     /// Reusable per-channel scratch buffers handed to the input callback.
     private var scratch: [UnsafeMutablePointer<Float>] = []
     private var scratchCapacity = 0
+    /// Reused packet output buffer for AudioConverterFillComplexBuffer (guarded by `lock`).
+    private var outputBuffer = [UInt8](repeating: 0, count: 4_096)
     private var timelineStart: CMTime?
     private var framesEmitted = 0
     private var hasSuppliedInput = false
@@ -773,11 +775,10 @@ public final class HAPAudioEncoder: @unchecked Sendable {
         // 4 KiB is comfortably above the largest 60 ms Opus / 480-sample AAC-ELD packet at the
         // bitrates used for HomeKit audio (tens of kbps).
         let outputCapacity = 4_096
-        var output = [UInt8](repeating: 0, count: outputCapacity)
 
         while true {
             var ioPackets: UInt32 = 1
-            let (status, packets, byteCount) = output.withUnsafeMutableBytes { raw -> (OSStatus, UInt32, Int) in
+            let (status, packets, byteCount) = outputBuffer.withUnsafeMutableBytes { raw -> (OSStatus, UInt32, Int) in
                 var bufferList = AudioBufferList(
                     mNumberBuffers: 1,
                     mBuffers: AudioBuffer(
@@ -811,7 +812,7 @@ public final class HAPAudioEncoder: @unchecked Sendable {
             guard byteCount <= outputCapacity else {
                 throw HAPAudioEncoderError.encodingFailed(-1)
             }
-            let data = output.withUnsafeBytes { raw -> Data in
+            let data = outputBuffer.withUnsafeBytes { raw -> Data in
                 guard let base = raw.baseAddress else { return Data() }
                 return Data(bytes: base, count: byteCount)
             }

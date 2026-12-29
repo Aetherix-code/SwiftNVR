@@ -87,32 +87,33 @@ public enum MP4NALUnits {
     /// 4-byte length-prefixed sample data. Returns nil if `data` is malformed or only contains
     /// parameter sets; returns `data` unchanged when no parameter sets are present.
     static func stripParameterSets(fromLengthPrefixed data: Data, isHEVC: Bool) -> Data? {
-        let bytes = [UInt8](data)
-        guard !bytes.isEmpty else { return nil }
-        var ranges: [(start: Int, count: Int)] = []
+        guard !data.isEmpty else { return nil }
+        let base = data.startIndex
+        let end = data.endIndex
+        var ranges: [(nalStart: Int, count: Int)] = []
         var needsRewrite = false
-        var offset = 0
-        while offset + 4 <= bytes.count {
-            let length = Int(bytes[offset]) << 24
-                | Int(bytes[offset + 1]) << 16
-                | Int(bytes[offset + 2]) << 8
-                | Int(bytes[offset + 3])
+        var offset = base
+        while offset + 4 <= end {
+            let length = Int(data[offset]) << 24
+                | Int(data[offset + 1]) << 16
+                | Int(data[offset + 2]) << 8
+                | Int(data[offset + 3])
             let nalStart = offset + 4
-            guard length > 0, length <= bytes.count - nalStart else { return nil }
-            let type = isHEVC ? Int((bytes[nalStart] >> 1) & 0x3F) : Int(bytes[nalStart] & 0x1F)
+            guard length > 0, length <= end - nalStart else { return nil }
+            let type = isHEVC ? Int((data[nalStart] >> 1) & 0x3F) : Int(data[nalStart] & 0x1F)
             let isParameterSet = isHEVC ? (type == 32 || type == 33 || type == 34) : (type == 7 || type == 8)
             if isParameterSet {
                 needsRewrite = true
             } else {
-                ranges.append((offset, 4 + length))
+                ranges.append((nalStart: offset, count: 4 + length))
             }
             offset = nalStart + length
         }
-        guard offset == bytes.count, !ranges.isEmpty else { return nil }
+        guard offset == end, !ranges.isEmpty else { return nil }
         if !needsRewrite { return data }
         var output = Data(capacity: ranges.reduce(0) { $0 + $1.count })
         for range in ranges {
-            output.append(contentsOf: bytes[range.start..<(range.start + range.count)])
+            output.append(data[range.nalStart..<(range.nalStart + range.count)])
         }
         return output
     }
@@ -546,17 +547,20 @@ public struct HKSVMediaSegment: Sendable, Equatable {
     /// payloads are unchanged, so the result can be served on a new HDS recording stream that
     /// starts from a prebuffer snapshot of a continuously running pipeline.
     public func rebased(sequenceNumber: UInt32, presentationOrigin: CMTime) -> Data {
-        let bytes = [UInt8](data)
-        var output = Data(capacity: bytes.count)
+        let base = data.startIndex
+        let end = data.endIndex
+        let count = end - base
+        var output = Data(capacity: count)
         var index = 0
         var patched = false
-        while index + 8 <= bytes.count {
-            let size = Int(Self.readUInt32(bytes, at: index))
-            guard size >= 8, index + size <= bytes.count else { return data }
-            let type = String(bytes: bytes[(index + 4)..<(index + 8)], encoding: .ascii)
-            if type == "moof",
+        while index + 8 <= count {
+            let start = base + index
+            let size = Int(Self.readUInt32(data, at: start))
+            guard size >= 8, index + size <= count else { return data }
+            let boxType = Self.boxType(data, at: start + 4)
+            if boxType == "moof",
                let moof = Self.rebasedMoof(
-                   bytes: Array(bytes[index..<(index + size)]),
+                   bytes: Array(data[start..<(start + size)]),
                    sequenceNumber: sequenceNumber,
                    presentationOrigin: presentationOrigin,
                    trackFragments: trackFragments
@@ -564,11 +568,24 @@ public struct HKSVMediaSegment: Sendable, Equatable {
                 output.append(contentsOf: moof)
                 patched = true
             } else {
-                output.append(contentsOf: bytes[index..<(index + size)])
+                // Append the original box bytes directly; only the small `moof` box is ever
+                // converted to a byte array. This avoids copying the whole mdat payload.
+                output.append(data[start..<(start + size)])
             }
             index += size
         }
-        return index == bytes.count && patched ? output : data
+        return index == count && patched ? output : data
+    }
+
+    private static func readUInt32(_ data: Data, at index: Int) -> UInt32 {
+        (UInt32(data[index]) << 24)
+            | (UInt32(data[index + 1]) << 16)
+            | (UInt32(data[index + 2]) << 8)
+            | UInt32(data[index + 3])
+    }
+
+    private static func boxType(_ data: Data, at index: Int) -> String {
+        String(bytes: data[index..<(index + 4)], encoding: .ascii) ?? ""
     }
 
     private static func readUInt32(_ bytes: [UInt8], at index: Int) -> UInt32 {
@@ -1194,14 +1211,8 @@ public final class FragmentedMP4Muxer: @unchecked Sendable {
             totalPayloadBytes += byteCount
         }
 
-        var payload = Data(capacity: totalPayloadBytes)
-        for fragment in fragments {
-            for sample in fragment.samples {
-                payload.append(sample.data)
-            }
-        }
-        let mdatSize = 8 + payload.count
-        guard mdatSize <= Int(UInt32.max), payload.count <= Int(Int32.max) else {
+        let mdatSize = 8 + totalPayloadBytes
+        guard mdatSize <= Int(UInt32.max), totalPayloadBytes <= Int(Int32.max) else {
             throw FragmentedMP4MuxerError.segmentTooLarge
         }
 
@@ -1210,7 +1221,7 @@ public final class FragmentedMP4Muxer: @unchecked Sendable {
         let sequenceNumber = _nextSequenceNumber
         let placeholderOffsets = [Int32](repeating: 0, count: fragments.count)
         let moofSize = Self.buildMoof(sequenceNumber: sequenceNumber, fragments: fragments, dataOffsets: placeholderOffsets).count
-        guard moofSize + 8 + payload.count <= Int(Int32.max) else {
+        guard moofSize + 8 + totalPayloadBytes <= Int(Int32.max) else {
             throw FragmentedMP4MuxerError.segmentTooLarge
         }
         var dataOffsets: [Int32] = []
@@ -1231,7 +1242,13 @@ public final class FragmentedMP4Muxer: @unchecked Sendable {
         mdatHeader.writeUInt32(UInt32(mdatSize))
         mdatHeader.writeFourCC("mdat")
         segmentData.append(mdatHeader.data)
-        segmentData.append(payload)
+        // Append samples straight into the segment buffer instead of first building an
+        // intermediate payload copy of the whole fragment.
+        for fragment in fragments {
+            for sample in fragment.samples {
+                segmentData.append(sample.data)
+            }
+        }
 
         // Segment-level presentation span in configuration.presentationTimescale.
         var startTime = fragmentInfos[0].firstPresentationTimeStamp
@@ -1262,7 +1279,7 @@ public final class FragmentedMP4Muxer: @unchecked Sendable {
 
         _nextSequenceNumber &+= 1
         for index in activeIndices {
-            trackStates[index].pending.removeAll(keepingCapacity: false)
+            trackStates[index].pending.removeAll(keepingCapacity: true)
             trackStates[index].pendingDurationTicks = 0
             trackStates[index].pendingBytes = 0
         }

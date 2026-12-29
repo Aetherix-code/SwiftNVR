@@ -142,6 +142,9 @@ public final class H264Decoder: @unchecked Sendable {
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferWidthKey: Int(dimensions.width),
             kCVPixelBufferHeightKey: Int(dimensions.height),
+            // IOSurface-backed frames can be handed to VideoToolbox encoders and pixel transfer
+            // sessions without a CPU copy.
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
         ]
 
         var newSession: VTDecompressionSession?
@@ -156,6 +159,9 @@ public final class H264Decoder: @unchecked Sendable {
         guard sessionStatus == noErr, let newSession else {
             throw CaptureError.decoder("VTDecompressionSessionCreate failed (\(sessionStatus))")
         }
+        // Real-time decoding: skip frame reordering/buffering so decoder latency stays low when
+        // many cameras share the hardware decoder.
+        VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
 
         if let oldSession = session {
             VTDecompressionSessionInvalidate(oldSession)
@@ -191,24 +197,29 @@ public final class H264Decoder: @unchecked Sendable {
             throw CaptureError.decoder("CMBlockBufferCreateWithMemoryBlock failed (\(blockStatus))")
         }
 
+        var rawDestination: UnsafeMutablePointer<CChar>?
+        let pointerStatus = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: nil,
+            totalLengthOut: nil,
+            dataPointerOut: &rawDestination
+        )
+        guard pointerStatus == kCMBlockBufferNoErr, let rawDestination else {
+            throw CaptureError.decoder("CMBlockBufferGetDataPointer failed (\(pointerStatus))")
+        }
+        let destination = UnsafeMutableRawPointer(rawDestination)
         var offset = 0
         for nal in nalUnits {
             var length = UInt32(nal.count).bigEndian
-            let lengthStatus: OSStatus = withUnsafeBytes(of: &length) { raw in
-                guard let base = raw.baseAddress else { return -1 }
-                return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blockBuffer, offsetIntoDestination: offset, dataLength: 4)
-            }
-            guard lengthStatus == kCMBlockBufferNoErr else {
-                throw CaptureError.decoder("CMBlockBufferReplaceDataBytes failed (\(lengthStatus))")
+            withUnsafeBytes(of: &length) { raw in
+                destination.advanced(by: offset).copyMemory(from: raw.baseAddress!, byteCount: 4)
             }
             offset += 4
-
-            let nalStatus: OSStatus = nal.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return -1 }
-                return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: blockBuffer, offsetIntoDestination: offset, dataLength: nal.count)
-            }
-            guard nalStatus == kCMBlockBufferNoErr else {
-                throw CaptureError.decoder("CMBlockBufferReplaceDataBytes failed (\(nalStatus))")
+            nal.withUnsafeBytes { raw in
+                if let base = raw.baseAddress, !raw.isEmpty {
+                    destination.advanced(by: offset).copyMemory(from: base, byteCount: raw.count)
+                }
             }
             offset += nal.count
         }

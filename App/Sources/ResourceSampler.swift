@@ -4,7 +4,7 @@ import Foundation
 /// Samples the current process's resource usage using Darwin / Mach APIs, and includes the
 /// helper processes that do work on its behalf (child processes and VideoToolbox XPC helpers).
 enum ResourceSampler {
-    struct Snapshot {
+    struct Snapshot: Sendable {
         let cpuSeconds: TimeInterval
         let memoryBytes: UInt64
         let helperNames: [String]

@@ -245,21 +245,21 @@ public enum HDSDataSend {
         maxChunkSize: Int = HDSDataSend.maxChunkSize
     ) -> [HDSMessage] {
         let chunkSize = max(1, maxChunkSize)
-        let bytes = [UInt8](data)
+        let total = data.count
         var events: [HDSMessage] = []
         var offset = 0
         var chunkSequence: UInt64 = 1
         repeat {
-            let end = min(offset + chunkSize, bytes.count)
-            let chunk = Data(bytes[offset..<end])
-            let isLastChunk = end >= bytes.count
+            let end = min(offset + chunkSize, total)
+            let chunk = Data(data[(data.startIndex + offset)..<(data.startIndex + end)])
+            let isLastChunk = end >= total
             let packet = HDSDataPacket(
                 data: chunk,
                 dataType: dataType,
                 dataSequenceNumber: dataSequenceNumber,
                 dataChunkSequenceNumber: chunkSequence,
                 isLastDataChunk: isLastChunk,
-                dataTotalSize: chunkSequence == 1 ? data.count : nil
+                dataTotalSize: chunkSequence == 1 ? total : nil
             )
             events.append(dataEvent(
                 streamID: streamID,
@@ -268,7 +268,7 @@ public enum HDSDataSend {
             ))
             offset = end
             chunkSequence += 1
-        } while offset < bytes.count
+        } while offset < total
         return events
     }
 

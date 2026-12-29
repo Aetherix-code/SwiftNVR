@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Foundation
+import IOSurface
 import VideoToolbox
 
 // MARK: - Public types
@@ -10,10 +11,15 @@ import VideoToolbox
 /// A preview frame prepared for the UI (BGRA → CGImage).
 public struct VideoFrame: @unchecked Sendable {
     public let image: CGImage
+    /// IOSurface backing `image` (when the frame was produced by the GPU pixel-transfer
+    /// preview path). Assigning this directly to `CALayer.contents` lets CoreAnimation display
+    /// it without re-rendering the CGImage on the main thread.
+    public let surface: IOSurface?
     public let timestamp: Date
 
-    public init(image: CGImage, timestamp: Date = Date()) {
+    public init(image: CGImage, surface: IOSurface? = nil, timestamp: Date = Date()) {
         self.image = image
+        self.surface = surface
         self.timestamp = timestamp
     }
 }
@@ -527,7 +533,11 @@ private final class TapBox<Value: Sendable>: @unchecked Sendable {
 /// Thread-safe boolean flag (used to feed detection activity into the recorder).
 private final class ActivityFlag: @unchecked Sendable {
     private let lock = NSLock()
-    private var value = false
+    private var value: Bool
+
+    init(value: Bool = false) {
+        self.value = value
+    }
 
     func set(_ newValue: Bool) {
         lock.lock()
@@ -766,8 +776,9 @@ public final class CameraPipeline: @unchecked Sendable {
     public let recorder: StreamRecorder?
     private let externalObjectsActive = ActivityFlag()
     /// Whether the UI is showing this camera's live audio. Audio is decoded only when a
-    /// recorder, a HomeKit audio tap, or live audio preview consumes it.
-    private let audioPreviewActive = ActivityFlag()
+    /// recorder, a HomeKit audio tap, or live audio preview consumes it. Defaults to true for
+    /// standalone pipelines; AppModel explicitly sets it per camera from the active view.
+    private let audioPreviewActive = ActivityFlag(value: true)
     private let previewSettingsBox = PreviewSettingsBox()
     private let videoTapBox = TapBox<EncodedVideoFrame>()
     private let audioTapBox = TapBox<AudioTapChunk>()
@@ -1047,6 +1058,15 @@ public final class CameraPipeline: @unchecked Sendable {
             // detection boxes map straight back onto the full frame.
             var detectionScaler: HKSVFrameScaler?
             var detectionScalerKey: String?
+            // Motion detection runs at the full detection rate, but the expensive Vision
+            // classifiers are gated: active tracks classify at full rate; static scenes only
+            // get a 1 Hz probe; continuous motion with no recognised object (tree sway, noise)
+            // classifies at most twice per second until an object is found.
+            var lastVisionRun = Date.distantPast
+            let detectionStartedAt = Date()
+            let visionWarmupInterval: TimeInterval = 2.0
+            let idleVisionProbeInterval: TimeInterval = 1.0
+            let motionOnlyVisionInterval: TimeInterval = 0.4
             for await _ in wakeStream {
                 if Task.isCancelled { break }
                 guard let self else { break }
@@ -1058,27 +1078,50 @@ public final class CameraPipeline: @unchecked Sendable {
 
                 let detector = VisionDetector(settings: settings)
                 let began = Date()
-                var rawDetections: [Detection] = []
-                if settings.enabledObjects.contains(.motion) {
-                    let sensitivity = settings.motionSensitivity
-                    motionDetector.pixelThreshold = sensitivity.pixelThreshold
-                    motionDetector.minimumCells = sensitivity.minimumCells
-                    motionDetector.minimumTotalCells = sensitivity.minimumTotalCells
-                    rawDetections += motionDetector.detect(in: item.pixelBuffer, minimumAreaPercent: settings.minObjectSize)
+                let motionEnabled = settings.enabledObjects.contains(.motion)
+                // The cheap grid motion detector always runs as a gate for the expensive
+                // Vision classifiers, even on cameras where Motion events are turned off.
+                let sensitivity = settings.motionSensitivity
+                motionDetector.pixelThreshold = sensitivity.pixelThreshold
+                motionDetector.minimumCells = sensitivity.minimumCells
+                motionDetector.minimumTotalCells = sensitivity.minimumTotalCells
+                let gateMotion = motionDetector.detect(
+                    in: item.pixelBuffer,
+                    minimumAreaPercent: motionEnabled ? settings.minObjectSize : 0
+                )
+                let motionDetections = motionEnabled ? gateMotion : []
+                var rawDetections: [Detection] = motionDetections
+                let hasActiveTracks = !trackerBox.active.isEmpty
+                let timeSinceVision = now.timeIntervalSince(lastVisionRun)
+                let shouldRunVision: Bool
+                if hasActiveTracks || now.timeIntervalSince(detectionStartedAt) < visionWarmupInterval {
+                    shouldRunVision = true
+                } else if !gateMotion.isEmpty {
+                    shouldRunVision = timeSinceVision >= motionOnlyVisionInterval
+                } else {
+                    shouldRunVision = timeSinceVision >= idleVisionProbeInterval
                 }
-                let visionFrame = Self.downscaledForDetection(
-                    item.pixelBuffer,
-                    maxDimension: settings.enabledObjects.contains(.text) ? 1920 : 1280,
-                    scaler: &detectionScaler,
-                    scalerKey: &detectionScalerKey
-                ) ?? item.pixelBuffer
-                let visionDetections = (try? await detector.detect(in: visionFrame)) ?? []
+                var visionDetections: [Detection] = []
+                if shouldRunVision {
+                    lastVisionRun = now
+                    let visionFrame = Self.downscaledForDetection(
+                        item.pixelBuffer,
+                        maxDimension: settings.enabledObjects.contains(.text) ? 1920 : 1280,
+                        scaler: &detectionScaler,
+                        scalerKey: &detectionScalerKey
+                    ) ?? item.pixelBuffer
+                    visionDetections = (try? await detector.detect(in: visionFrame)) ?? []
+                }
                 // When a person/animal/vehicle explains the movement, don't also emit Motion.
                 let objectDetections = visionDetections.filter { $0.objectClass != .text }
-                let motionDetections = rawDetections.filter { $0.objectClass == .motion }.filter { motion in
+                let remainingMotion = motionDetections.filter { motion in
                     !objectDetections.contains { Self.overlaps(motion.boundingBox, $0.boundingBox) }
                 }
-                rawDetections = motionDetections + visionDetections
+                rawDetections = remainingMotion + visionDetections
+                if rawDetections.isEmpty, !hasActiveTracks, shouldRunVision == false {
+                    // Static scene with no tracks: tracker state is unchanged.
+                    continue
+                }
                 let latency = Date().timeIntervalSince(began) * 1000
                 if Task.isCancelled { break }
 
@@ -1178,7 +1221,12 @@ public final class CameraPipeline: @unchecked Sendable {
                             recorder.appendAudio(chunk, timestamp: audioTimestamp)
                         }
                         audioTapBox.current()?(AudioTapChunk(chunk: chunk, timestamp: audioTimestamp))
-                        emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                        // Only hop audio to the UI stream while a live audio consumer is
+                        // active; otherwise every audio frame of every camera crossed to the
+                        // MainActor just to be dropped.
+                        if audioPreviewActive.current {
+                            emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                        }
                     }
                     continue
                 }
@@ -1208,7 +1256,9 @@ public final class CameraPipeline: @unchecked Sendable {
                                 recorder.appendAudio(chunk, timestamp: audioTimestamp)
                             }
                             audioTapBox.current()?(AudioTapChunk(chunk: chunk, timestamp: audioTimestamp))
-                            emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                            if audioPreviewActive.current {
+                                emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                            }
                             frameOffsetTicks += Int64(Double(chunk.frameCount) * Double(audioClockRate) / max(chunk.sampleRate, 1))
                         }
                     }
@@ -1324,12 +1374,12 @@ public final class CameraPipeline: @unchecked Sendable {
             let previewNow = Date()
             if generatePreview,
                previewSettings.interval == 0 || previewNow.timeIntervalSince(lastPreviewDate) >= previewSettings.interval,
-               let image = Self.makeCGImage(from: pixelBuffer, maxDimension: previewSettings.maxDimension, scaler: previewFrameScaler) {
+               let preview = Self.makePreview(from: pixelBuffer, maxDimension: previewSettings.maxDimension, scaler: previewFrameScaler) {
                 lastPreviewDate = previewNow
                 emit(
                     continuation,
                     status: statusBox.current,
-                    frame: VideoFrame(image: image, timestamp: previewNow),
+                    frame: VideoFrame(image: preview.image, surface: preview.surface, timestamp: previewNow),
                     active: trackerBox.active,
                     events: [],
                     index: frameIndex,
@@ -1383,7 +1433,87 @@ public final class CameraPipeline: @unchecked Sendable {
         return intersectionArea / smallerArea > 0.25
     }
 
-    private static let previewColorSpace = CGDisplayCopyColorSpace(CGMainDisplayID())
+    // Use sRGB rather than the display's (wide-gamut) color space: CoreAnimation then copies
+    // the BGRA preview bitmap straight into the layer instead of running a full-frame color
+    // conversion on the main thread for every thumbnail/tile update.
+    private static let previewColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    /// Builds a UI preview. NV12 sources go through a single GPU pixel-transfer pass that both
+    /// scales and converts to BGRA in an IOSurface-backed pixel buffer; the returned IOSurface
+    /// can be assigned straight to `CALayer.contents` (avoiding CoreAnimation's main-thread
+    /// color conversion/copy of CGImages). Falls back to the vImage CGImage path on failure.
+    private static func makePreview(
+        from pixelBuffer: CVPixelBuffer,
+        maxDimension: Int,
+        scaler: PreviewFrameScaler?
+    ) -> (image: CGImage, surface: IOSurface?)? {
+        let format = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        if format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange {
+            let width = CVPixelBufferGetWidth(pixelBuffer)
+            let height = CVPixelBufferGetHeight(pixelBuffer)
+            if width > 0, height > 0, let scaler {
+                let scale = min(1.0, Double(maxDimension) / Double(max(width, height)))
+                let outputWidth = max(2, (Int((Double(width) * scale).rounded()) / 2) * 2)
+                let outputHeight = max(2, (Int((Double(height) * scale).rounded()) / 2) * 2)
+                if let buffer = scaler.convertedBuffer(
+                    from: pixelBuffer,
+                    format: format,
+                    width: outputWidth,
+                    height: outputHeight
+                ), let preview = makePreview(fromBGRA: buffer) {
+                    return preview
+                }
+            }
+        }
+        guard let image = makeCGImage(from: pixelBuffer, maxDimension: maxDimension, scaler: scaler) else {
+            return nil
+        }
+        return (image, nil)
+    }
+
+    /// Wraps an IOSurface-backed 32BGRA pixel buffer as a CGImage that retains the buffer.
+    private static func makePreview(fromBGRA buffer: CVPixelBuffer) -> (image: CGImage, surface: IOSurface?)? {
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+        guard width > 0, height > 0, bytesPerRow >= width * 4 else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else {
+            CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+            return nil
+        }
+        let retained = Unmanaged.passRetained(buffer)
+        guard let provider = CGDataProvider(
+            dataInfo: retained.toOpaque(),
+            data: base,
+            size: bytesPerRow * height,
+            releaseData: { info, _, _ in
+                guard let info else { return }
+                Unmanaged<CVPixelBuffer>.fromOpaque(info).release()
+            }
+        ) else {
+            retained.release()
+            CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+            return nil
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, .readOnly)
+        guard let image = CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: previewColorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        ) else { return nil }
+        let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue()
+        return (image, surface)
+    }
+
     /// Converts a decoded pixel buffer (BGRA, 420v or 420f) into a downscaled BGRA CGImage
     /// using vImage. `maxDimension` bounds the output size; active live views request a larger
     /// preview so 4K/1440p cameras stay sharp on Retina displays.
@@ -1422,7 +1552,7 @@ public final class CameraPipeline: @unchecked Sendable {
         let outputHeight = max(1, Int((Double(height) * scale).rounded()))
         let tightRow = outputWidth * 4
         let dataSize = tightRow * outputHeight
-        var data = Data(count: dataSize)
+        var data = makeUninitializedData(count: dataSize)
         var destinationError = kvImageNoError
 
         data.withUnsafeMutableBytes { destination in
@@ -1499,7 +1629,7 @@ public final class CameraPipeline: @unchecked Sendable {
             let chromaWidth = outputWidth / 2
             let chromaHeight = outputHeight / 2
             let tightRow = outputWidth * 4
-            var bgra = Data(count: tightRow * outputHeight)
+            var bgra = makeUninitializedData(count: tightRow * outputHeight)
             let convError: vImage_Error = bgra.withUnsafeMutableBytes { dRaw in
                 guard let dBase = dRaw.baseAddress else { return kvImageUnknownFlagsBit }
                 var srcY = vImage_Buffer(
@@ -1530,8 +1660,8 @@ public final class CameraPipeline: @unchecked Sendable {
         // Fallback: vImage scaling + conversion when hardware scaling is unavailable.
         let chromaWidth = outputWidth / 2
         let chromaHeight = outputHeight / 2
-        var yData = Data(count: outputWidth * outputHeight)
-        var cbCrData = Data(count: chromaWidth * 2 * chromaHeight)
+        var yData = makeUninitializedData(count: outputWidth * outputHeight)
+        var cbCrData = makeUninitializedData(count: chromaWidth * 2 * chromaHeight)
         let scaled = yData.withUnsafeMutableBytes { yRaw -> Bool in
             cbCrData.withUnsafeMutableBytes { cRaw -> Bool in
                 guard let yBase = yRaw.baseAddress, let cBase = cRaw.baseAddress else { return false }
@@ -1569,7 +1699,7 @@ public final class CameraPipeline: @unchecked Sendable {
         guard scaled else { return nil }
 
         let tightRow = outputWidth * 4
-        var bgra = Data(count: tightRow * outputHeight)
+        var bgra = makeUninitializedData(count: tightRow * outputHeight)
         let convError: vImage_Error = yData.withUnsafeBytes { yRaw in
             cbCrData.withUnsafeBytes { cRaw in
                 bgra.withUnsafeMutableBytes { dRaw in
@@ -1586,6 +1716,14 @@ public final class CameraPipeline: @unchecked Sendable {
         }
         guard convError == kvImageNoError else { return nil }
         return makePreviewCGImage(data: bgra, width: outputWidth, height: outputHeight, bytesPerRow: tightRow)
+    }
+
+    /// Allocates `Data` without zero-filling it first; the caller overwrites every byte. Saves a
+    /// full-frame memset on every preview conversion.
+    private static func makeUninitializedData(count: Int) -> Data {
+        guard count > 0 else { return Data() }
+        let pointer = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: MemoryLayout<UInt64>.alignment)
+        return Data(bytesNoCopy: pointer, count: count, deallocator: .custom { ptr, _ in ptr.deallocate() })
     }
 
     private static func makePreviewCGImage(data: Data, width: Int, height: Int, bytesPerRow: Int) -> CGImage? {
@@ -1614,29 +1752,52 @@ private final class PreviewFrameScaler: @unchecked Sendable {
     private var sessions: [OSType: VTPixelTransferSession] = [:]
     private var pools: [String: CVPixelBufferPool] = [:]
 
+    /// Scales an NV12 buffer into another NV12 buffer (used by the CPU fallback path).
     func scaledBuffer(from source: CVPixelBuffer, format: OSType, width: Int, height: Int) -> CVPixelBuffer? {
+        transfer(from: source, sourceFormat: format, outputFormat: format, width: width, height: height)
+    }
+
+    /// Scales + converts an NV12 buffer into an IOSurface-backed 32BGRA buffer on the GPU.
+    func convertedBuffer(from source: CVPixelBuffer, format: OSType, width: Int, height: Int) -> CVPixelBuffer? {
+        transfer(
+            from: source,
+            sourceFormat: format,
+            outputFormat: kCVPixelFormatType_32BGRA,
+            width: width,
+            height: height
+        )
+    }
+
+    private func transfer(
+        from source: CVPixelBuffer,
+        sourceFormat: OSType,
+        outputFormat: OSType,
+        width: Int,
+        height: Int
+    ) -> CVPixelBuffer? {
         lock.lock()
         defer { lock.unlock() }
         let session: VTPixelTransferSession
-        if let existing = sessions[format] {
+        if let existing = sessions[sourceFormat] {
             session = existing
         } else {
             var created: VTPixelTransferSession?
             guard VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &created) == noErr,
                   let created else { return nil }
-            sessions[format] = created
+            sessions[sourceFormat] = created
             session = created
         }
-        let key = "\(format)-\(width)x\(height)"
+        let key = "\(sourceFormat)->\(outputFormat)-\(width)x\(height)"
         let pool: CVPixelBufferPool
         if let existing = pools[key] {
             pool = existing
         } else {
             let attributes: [CFString: Any] = [
-                kCVPixelBufferPixelFormatTypeKey: format,
+                kCVPixelBufferPixelFormatTypeKey: outputFormat,
                 kCVPixelBufferWidthKey: width,
                 kCVPixelBufferHeightKey: height,
                 kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+                kCVPixelBufferCGBitmapContextCompatibilityKey: true,
             ]
             var created: CVPixelBufferPool?
             guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &created) == kCVReturnSuccess,
@@ -1656,17 +1817,15 @@ private final class PreviewFrameScaler: @unchecked Sendable {
 /// not regenerated on every preview.
 private final class PreviewColorConverter: @unchecked Sendable {
     static let shared = PreviewColorConverter()
-
-    private let lock = NSLock()
-    private var videoRangeInfo: vImage_YpCbCrToARGB?
-    private var fullRangeInfo: vImage_YpCbCrToARGB?
+    private static let videoRangeInfo = makeInfo(videoRange: true)
+    private static let fullRangeInfo = makeInfo(videoRange: false)
 
     func info(videoRange: Bool) -> vImage_YpCbCrToARGB? {
-        lock.lock()
-        defer { lock.unlock() }
-        if videoRange, let cached = videoRangeInfo { return cached }
-        if !videoRange, let cached = fullRangeInfo { return cached }
+        // Immutable one-time initialization; no lock on the per-preview hot path.
+        videoRange ? Self.videoRangeInfo : Self.fullRangeInfo
+    }
 
+    private static func makeInfo(videoRange: Bool) -> vImage_YpCbCrToARGB? {
         var pixelRange = videoRange
             ? vImage_YpCbCrPixelRange(Yp_bias: 16, CbCr_bias: 128, YpRangeMax: 235, CbCrRangeMax: 240, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 1)
             : vImage_YpCbCrPixelRange(Yp_bias: 0, CbCr_bias: 128, YpRangeMax: 255, CbCrRangeMax: 255, YpMax: 255, YpMin: 0, CbCrMax: 255, CbCrMin: 0)
@@ -1688,11 +1847,6 @@ private final class PreviewColorConverter: @unchecked Sendable {
             vImage_Flags(kvImageNoFlags)
         )
         guard status == kvImageNoError else { return nil }
-        if videoRange {
-            videoRangeInfo = info
-        } else {
-            fullRangeInfo = info
-        }
         return info
     }
 }

@@ -58,18 +58,22 @@ final class HomeKitMediaRouter: @unchecked Sendable {
 
     func handleVideo(cameraID: String, frame: EncodedVideoFrame) {
         lock.lock()
-        var updatedSPS: Data?
-        var updatedPPS: Data?
-        for nal in frame.nalUnits {
-            guard let first = nal.first else { continue }
-            switch first & 0x1F {
-            case 7: updatedSPS = nal
-            case 8: updatedPPS = nal
-            default: break
+        // Parameter sets are normally emitted once at stream start and on keyframes; avoid
+        // scanning every access unit for SPS/PPS once they are cached.
+        if frame.isKeyframe || sps[cameraID] == nil || pps[cameraID] == nil {
+            var updatedSPS: Data?
+            var updatedPPS: Data?
+            for nal in frame.nalUnits {
+                guard let first = nal.first else { continue }
+                switch first & 0x1F {
+                case 7: updatedSPS = nal
+                case 8: updatedPPS = nal
+                default: break
+                }
             }
+            if let updatedSPS { sps[cameraID] = updatedSPS }
+            if let updatedPPS { pps[cameraID] = updatedPPS }
         }
-        if let updatedSPS { sps[cameraID] = updatedSPS }
-        if let updatedPPS { pps[cameraID] = updatedPPS }
         let currentSinks = sinks[cameraID].map { Array($0.values) } ?? []
         lock.unlock()
         for sink in currentSinks {
@@ -88,13 +92,17 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         hksv: HKSVRecordingPipeline?
     ) {
         lock.lock()
-        let currentSinks = sinks[cameraID].map { Array($0.values) } ?? []
         // Pass-through streams consume encoded video via handleVideo and need no decoded frames;
         // only include sinks that actually transcode so a pass-through-only session does not
         // wake the frame pump for every camera frame.
-        let liveSinks = currentSinks.compactMap { sink -> HomeKitLiveSink? in
-            guard let target = sink.videoTargetSize else { return nil }
-            return HomeKitLiveSink(sink: sink, target: target)
+        let liveSinks: [HomeKitLiveSink]
+        if let cameraSinks = sinks[cameraID] {
+            liveSinks = cameraSinks.values.compactMap { sink -> HomeKitLiveSink? in
+                guard let target = sink.videoTargetSize else { return nil }
+                return HomeKitLiveSink(sink: sink, target: target)
+            }
+        } else {
+            liveSinks = []
         }
         guard !liveSinks.isEmpty || hksv != nil else {
             lock.unlock()
@@ -114,7 +122,11 @@ final class HomeKitMediaRouter: @unchecked Sendable {
 
     func handleAudio(cameraID: String, tap: AudioTapChunk) {
         lock.lock()
-        let currentSinks = sinks[cameraID].map { Array($0.values) } ?? []
+        guard let cameraSinks = sinks[cameraID] else {
+            lock.unlock()
+            return
+        }
+        let currentSinks = Array(cameraSinks.values)
         lock.unlock()
         for sink in currentSinks {
             sink.pushAudio(tap)
@@ -141,13 +153,24 @@ final class HomeKitFrameDeliveryPump: @unchecked Sendable {
         let sinks: [HomeKitLiveSink]
     }
 
+    private struct GateKey: Hashable {
+        let pipeline: ObjectIdentifier
+        let width: Int
+        let height: Int
+        let framesPerSecond: Double
+    }
+
     private let queue: DispatchQueue
     private let lock = NSLock()
     private var jobs: [Job] = []
     private var scheduled = false
     private var stopped = false
     private var scalers: [String: HKSVFrameScaler] = [:]
-    private let maximumJobs = 24
+    /// Per-target frame-rate gate owned by the serial pump (no locking needed). Dropped frames
+    /// are rejected before the expensive scale step. The recording pipeline applies its own
+    /// identical gate, so frames accepted here pass through there unchanged.
+    private var hksvGates: [GateKey: FrameRateGate] = [:]
+    private let maximumJobs = 8
 
     init(cameraID: String) {
         self.queue = DispatchQueue(label: "com.swiftnvr.hk-frame.\(cameraID)", qos: .userInitiated)
@@ -221,12 +244,23 @@ final class HomeKitFrameDeliveryPump: @unchecked Sendable {
 
         if let hksv = job.hksv {
             let configuration = hksv.configuration
-            let output = buffer(
+            let gateKey = GateKey(
+                pipeline: ObjectIdentifier(hksv),
                 width: configuration.videoWidth,
                 height: configuration.videoHeight,
-                mode: configuration.scalingMode
-            ) ?? job.pixelBuffer
-            hksv.feed(pixelBuffer: output, timestamp: job.timestamp)
+                framesPerSecond: configuration.framesPerSecond
+            )
+            var gate = hksvGates[gateKey] ?? FrameRateGate()
+            let accepted = gate.shouldAccept(job.timestamp, framesPerSecond: configuration.framesPerSecond)
+            hksvGates[gateKey] = gate
+            if accepted {
+                let output = buffer(
+                    width: configuration.videoWidth,
+                    height: configuration.videoHeight,
+                    mode: configuration.scalingMode
+                ) ?? job.pixelBuffer
+                hksv.feed(pixelBuffer: output, timestamp: job.timestamp)
+            }
         }
         for live in job.sinks {
             guard let target = live.target else { continue }

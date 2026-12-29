@@ -1,4 +1,5 @@
 import AppKit
+import IOSurface
 import QuartzCore
 import SwiftUI
 import SwiftNVRKit
@@ -7,6 +8,7 @@ import SwiftNVRKit
 /// detection boxes and arbitrary overlay content.
 struct FeedView<Overlay: View>: View {
     let image: CGImage?
+    let surface: IOSurface?
     let liveCameraID: String?
     let liveStore: LiveFrameStore?
     let boxes: [BoundingBox]
@@ -15,11 +17,13 @@ struct FeedView<Overlay: View>: View {
 
     init(
         image: CGImage?,
+        surface: IOSurface? = nil,
         boxes: [BoundingBox],
         showBoxLabels: Bool = true,
         @ViewBuilder overlay: @escaping () -> Overlay
     ) {
         self.image = image
+        self.surface = surface
         self.liveCameraID = nil
         self.liveStore = nil
         self.boxes = boxes
@@ -37,6 +41,7 @@ struct FeedView<Overlay: View>: View {
         @ViewBuilder overlay: @escaping () -> Overlay
     ) {
         self.image = nil
+        self.surface = nil
         self.liveCameraID = liveCameraID
         self.liveStore = store
         self.boxes = boxes
@@ -58,7 +63,7 @@ struct FeedView<Overlay: View>: View {
                         .frame(width: contentRect.width, height: contentRect.height)
                         .position(x: contentRect.midX, y: contentRect.midY)
                 } else if let image {
-                    CameraImageView(image: image)
+                    CameraImageView(image: image, surface: surface)
                         .frame(width: contentRect.width, height: contentRect.height)
                         .position(x: contentRect.midX, y: contentRect.midY)
                     RadialGradient(
@@ -124,8 +129,8 @@ struct FeedView<Overlay: View>: View {
 }
 
 extension FeedView where Overlay == EmptyView {
-    init(image: CGImage?, boxes: [BoundingBox], showBoxLabels: Bool = true) {
-        self.init(image: image, boxes: boxes, showBoxLabels: showBoxLabels) { EmptyView() }
+    init(image: CGImage?, surface: IOSurface? = nil, boxes: [BoundingBox], showBoxLabels: Bool = true) {
+        self.init(image: image, surface: surface, boxes: boxes, showBoxLabels: showBoxLabels) { EmptyView() }
     }
 }
 
@@ -158,7 +163,7 @@ struct LiveFeedImageView: NSViewRepresentable {
         let view = CameraImageView.ImageLayerView()
         view.wantsLayer = true
         if let frame = store.frame(for: cameraID) {
-            view.setImage(frame.image)
+            view.setContents(frame.surface ?? frame.image)
         }
         attach(to: view, coordinator: context.coordinator)
         return view
@@ -168,7 +173,11 @@ struct LiveFeedImageView: NSViewRepresentable {
         let coordinator = context.coordinator
         guard coordinator.cameraID != cameraID || coordinator.store !== store else { return }
         coordinator.detach()
-        view.setImage(store.frame(for: cameraID)?.image)
+        if let frame = store.frame(for: cameraID) {
+            view.setContents(frame.surface ?? frame.image)
+        } else {
+            view.setContents(nil)
+        }
         attach(to: view, coordinator: coordinator)
     }
 
@@ -180,7 +189,13 @@ struct LiveFeedImageView: NSViewRepresentable {
         coordinator.cameraID = cameraID
         coordinator.store = store
         coordinator.token = store.addFrameObserver(for: cameraID) { [weak view] frame in
-            view?.setImage(frame?.image)
+            // IOSurface-backed frames go straight to CALayer.contents: no main-thread
+            // CoreAnimation color conversion/copy of the CGImage.
+            if let frame {
+                view?.setContents(frame.surface ?? frame.image)
+            } else {
+                view?.setContents(nil)
+            }
         }
     }
 }
@@ -204,6 +219,7 @@ struct LiveFrameTimestamp: View {
 /// previews bypass SwiftUI's per-frame Image preparation / vImage conversion pipeline.
 struct CameraImageView: NSViewRepresentable {
     let image: CGImage?
+    var surface: IOSurface? = nil
 
     final class ImageLayerView: NSView {
         override var isFlipped: Bool { true }
@@ -217,20 +233,20 @@ struct CameraImageView: NSViewRepresentable {
             return layer
         }
 
-        func setImage(_ image: CGImage?) {
-            layer?.contents = image
+        func setContents(_ contents: Any?) {
+            layer?.contents = contents
         }
     }
 
     func makeNSView(context: Context) -> ImageLayerView {
         let view = ImageLayerView()
         view.wantsLayer = true
-        view.setImage(image)
+        view.setContents(surface ?? image)
         return view
     }
 
     func updateNSView(_ view: ImageLayerView, context: Context) {
-        view.setImage(image)
+        view.setContents(surface ?? image)
     }
 }
 

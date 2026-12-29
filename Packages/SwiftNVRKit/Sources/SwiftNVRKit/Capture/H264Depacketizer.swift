@@ -74,10 +74,13 @@ public struct H264Depacketizer: Sendable {
 
     public mutating func push(_ packet: Data) -> Result? {
         guard let rtp = RTPParser.parse(packet) else { return nil }
-        // Rebase the payload view to a zero-based Data (copy-on-write: shares storage
-        // until mutated) so the relative indexing below stays valid.
-        let payload = Data(rtp.payload)
-        guard let first = payload.first else { return nil }
+        // Keep the payload as a slice into the packet (no per-packet copy); use explicit
+        // indices because the slice may not start at zero.
+        let payload = rtp.payload
+        let base = payload.startIndex
+        let end = payload.endIndex
+        guard base < end else { return nil }
+        let first = payload[base]
 
         let nalType = first & 0x1F
         var output: [Data] = []
@@ -87,26 +90,26 @@ public struct H264Depacketizer: Sendable {
             output.append(payload)
 
         case 24: // STAP-A: aggregation packet
-            var offset = 1
-            while offset + 2 <= payload.count {
+            var offset = base + 1
+            while offset + 2 <= end {
                 let size = Int(payload[offset]) << 8 | Int(payload[offset + 1])
                 offset += 2
-                guard size > 0, offset + size <= payload.count else { break }
+                guard size > 0, offset + size <= end else { break }
                 output.append(payload[offset..<(offset + size)])
                 offset += size
             }
 
         case 28: // FU-A: fragmentation unit
-            guard payload.count >= 2 else { break }
-            let indicator = payload[0]
-            let header = payload[1]
+            guard end - base >= 2 else { break }
+            let indicator = payload[base]
+            let header = payload[base + 1]
             let isStart = (header & 0x80) != 0
             let isEnd = (header & 0x40) != 0
             let reconstructedHeader = (indicator & 0xE0) | (header & 0x1F)
 
             if isStart {
                 var data = Data([reconstructedHeader])
-                data.append(contentsOf: payload[2...])
+                data.append(contentsOf: payload[(base + 2)...])
                 if isEnd {
                     output.append(data)
                     fragment = nil
@@ -116,15 +119,17 @@ public struct H264Depacketizer: Sendable {
                     fragmentTimestamp = rtp.timestamp
                 }
             } else if var current = fragment {
+                // Take ownership of the accumulated fragment before mutating it. Appending while
+                // `fragment` still holds a second reference triggers copy-on-write and copies the
+                // whole partial NAL for every RTP packet, which is O(n²) for large keyframes.
+                fragment = nil
                 if fragmentTimestamp != rtp.timestamp {
-                    fragment = nil
                     fragmentTimestamp = nil
                     break
                 }
-                current.append(contentsOf: payload[2...])
+                current.append(contentsOf: payload[(base + 2)...])
                 if isEnd {
                     output.append(current)
-                    fragment = nil
                     fragmentTimestamp = nil
                 } else {
                     fragment = current

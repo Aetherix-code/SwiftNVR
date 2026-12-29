@@ -661,14 +661,10 @@ struct CameraTimelinePanel: View {
             CameraEventModal(event: event)
         }
         .task {
+            // The app-wide recordings loop refreshes `model.recordings`; the onChange below
+            // updates this viewer, so no second 4-second poll is needed here.
             model.refreshRecordings()
             viewer.setRecordings(model.recordings(forCamera: camera.id))
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4))
-                guard !Task.isCancelled else { break }
-                model.refreshRecordings()
-                viewer.setRecordings(model.recordings(forCamera: camera.id))
-            }
         }
         .onChange(of: model.recordings) { _, newValue in
             viewer.setRecordings(newValue.filter { $0.cameraID == camera.id })

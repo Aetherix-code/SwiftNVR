@@ -108,13 +108,10 @@ public final class HKSVFrameScaler: @unchecked Sendable {
         let geometry = fitGeometry(sourceWidth: sourceWidth, sourceHeight: sourceHeight)
         let destination = try makeDestinationBuffer(format: format)
 
-        // Same-aspect 4:2:0 scaling (the common 4K/1440p -> 1080p case) is offloaded to
-        // VideoToolbox's pixel transfer session (GPU/hardware), avoiding vImage's CPU shear
-        // scaling for continuously running HKSV prebuffers. Letterboxed/stretched or BGRA
-        // cases keep the vImage path below.
+        // 4:2:0 scaling is offloaded to VideoToolbox's pixel transfer session (GPU/hardware),
+        // including letterbox/stretch fitting, avoiding vImage's CPU scaling for continuously
+        // running HKSV prebuffers. BGRA keeps the vImage path below.
         if format != kCVPixelFormatType_32BGRA,
-           geometry.width == configuration.width,
-           geometry.height == configuration.height,
            transferWithVideoToolbox(format: format, source: pixelBuffer, destination: destination) {
             return destination
         }
@@ -166,6 +163,14 @@ public final class HKSVFrameScaler: @unchecked Sendable {
                   let created else {
                 return false
             }
+            let scalingMode: CFString = configuration.mode == .letterbox
+                ? kVTScalingMode_Letterbox
+                : kVTScalingMode_Normal
+            VTSessionSetProperty(
+                created,
+                key: kVTPixelTransferPropertyKey_ScalingMode,
+                value: scalingMode
+            )
             transferSessions[format] = created
             session = created
         }

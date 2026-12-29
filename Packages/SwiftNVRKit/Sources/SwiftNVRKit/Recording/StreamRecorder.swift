@@ -34,6 +34,7 @@ public final class StreamRecorder: @unchecked Sendable {
     // Cached format description for the latest parameter sets.
     private var cachedFormat: CMVideoFormatDescription?
     private var cachedFormatKey: String?
+    private var cachedParameterSetsKey: String?
 
     private var writer: SegmentWriter?
     private var audioConfig: (sampleRate: Double, channels: Int)?
@@ -136,9 +137,15 @@ public final class StreamRecorder: @unchecked Sendable {
         for nal in accessUnit where !nal.isEmpty {
             switch nal[nal.startIndex] & 0x1F {
             case 7: // SPS
-                if sps != nal { sps = nal }
+                if sps != nal {
+                    sps = nal
+                    cachedParameterSetsKey = nil
+                }
             case 8: // PPS
-                if pps != nal { pps = nal }
+                if pps != nal {
+                    pps = nal
+                    cachedParameterSetsKey = nil
+                }
             case 9: // Access unit delimiter
                 continue
             default:
@@ -405,8 +412,17 @@ public final class StreamRecorder: @unchecked Sendable {
     // MARK: - Format description
 
     private func parameterSetsKey() -> String? {
-        guard let sps, let pps, !sps.isEmpty, !pps.isEmpty else { return nil }
-        return sps.base64EncodedString() + "|" + pps.base64EncodedString()
+        // Cached until SPS/PPS actually change; this is queried for every recorded frame.
+        if let cached = cachedParameterSetsKey {
+            return cached.isEmpty ? nil : cached
+        }
+        guard let sps, let pps, !sps.isEmpty, !pps.isEmpty else {
+            cachedParameterSetsKey = ""
+            return nil
+        }
+        let key = sps.base64EncodedString() + "|" + pps.base64EncodedString()
+        cachedParameterSetsKey = key
+        return key
     }
 
     private func ensureFormatDescription() -> (CMVideoFormatDescription, String)? {
@@ -447,46 +463,54 @@ public final class StreamRecorder: @unchecked Sendable {
         duration: CMTime,
         isSync: Bool
     ) -> CMSampleBuffer? {
-        var avcc = Data()
-        avcc.reserveCapacity(nals.reduce(0) { $0 + $1.count + 4 })
-        for nal in nals {
-            var length = UInt32(nal.count).bigEndian
-            withUnsafeBytes(of: &length) { avcc.append(contentsOf: $0) }
-            avcc.append(nal)
-        }
-        guard !avcc.isEmpty else { return nil }
+        let totalLength = nals.reduce(0) { $0 + $1.count + 4 }
+        guard totalLength > 0 else { return nil }
 
         var blockBuffer: CMBlockBuffer?
         let blockStatus = CMBlockBufferCreateWithMemoryBlock(
             allocator: kCFAllocatorDefault,
             memoryBlock: nil,
-            blockLength: avcc.count,
+            blockLength: totalLength,
             blockAllocator: kCFAllocatorDefault,
             customBlockSource: nil,
             offsetToData: 0,
-            dataLength: avcc.count,
+            dataLength: totalLength,
             flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &blockBuffer
         )
         guard blockStatus == kCMBlockBufferNoErr, let blockBuffer else { return nil }
 
-        let copyStatus: OSStatus = avcc.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return -1 }
-            return CMBlockBufferReplaceDataBytes(
-                with: base,
-                blockBuffer: blockBuffer,
-                offsetIntoDestination: 0,
-                dataLength: avcc.count
-            )
+        var rawDestination: UnsafeMutablePointer<CChar>?
+        let pointerStatus = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: nil,
+            totalLengthOut: nil,
+            dataPointerOut: &rawDestination
+        )
+        guard pointerStatus == kCMBlockBufferNoErr, let rawDestination else { return nil }
+        let destination = UnsafeMutableRawPointer(rawDestination)
+        var offset = 0
+        for nal in nals {
+            var length = UInt32(nal.count).bigEndian
+            withUnsafeBytes(of: &length) { raw in
+                destination.advanced(by: offset).copyMemory(from: raw.baseAddress!, byteCount: 4)
+            }
+            offset += 4
+            nal.withUnsafeBytes { raw in
+                if let base = raw.baseAddress, !raw.isEmpty {
+                    destination.advanced(by: offset).copyMemory(from: base, byteCount: raw.count)
+                }
+            }
+            offset += nal.count
         }
-        guard copyStatus == kCMBlockBufferNoErr else { return nil }
 
         var timing = CMSampleTimingInfo(
             duration: duration,
             presentationTimeStamp: presentationTimeStamp,
             decodeTimeStamp: .invalid
         )
-        var sampleSize = avcc.count
+        var sampleSize = totalLength
         var sampleBuffer: CMSampleBuffer?
         let sampleStatus = CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault,

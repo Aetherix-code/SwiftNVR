@@ -742,7 +742,7 @@ public actor HAPServer {
             await connection.sendEvent(payload)
             sent += 1
         }
-        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP notify aid=\(aid, privacy: .public) iid=\(iid, privacy: .public) sent=\(sent, privacy: .public) connections=\(self.connections.count, privacy: .public)")
+        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").debug("HAP notify aid=\(aid, privacy: .public) iid=\(iid, privacy: .public) sent=\(sent, privacy: .public) connections=\(self.connections.count, privacy: .public)")
     }
 
     // MARK: Connections
@@ -983,7 +983,7 @@ public actor HAPServer {
         let includePerms = parameters["perms"] == "1"
         let includeType = parameters["type"] == "1"
         let includeEventNotifications = parameters["ev"] == "1"
-        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP read ids=\(idList, privacy: .public)")
+        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").debug("HAP read ids=\(idList, privacy: .public)")
 
         let database = await delegate.accessoryDatabase()
         let subscribed = subscriptions[context.connectionID] ?? []
@@ -1136,7 +1136,7 @@ public actor HAPServer {
         let writeSummary = body.characteristics.map { item in
             "\(item.aid).\(item.iid)\(item.ev != nil ? ":ev" : ""):\(item.value.map { String(describing: $0) } ?? "-")"
         }.joined(separator: " ")
-        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP write \(writeSummary, privacy: .public)")
+        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").debug("HAP write \(writeSummary, privacy: .public)")
 
         let database = await delegate.accessoryDatabase()
         var outcomes: [WriteOutcome] = []

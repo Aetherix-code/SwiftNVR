@@ -53,3 +53,39 @@ public struct FrameCadenceEstimator: Sendable {
         intervals.removeAll(keepingCapacity: false)
     }
 }
+
+/// Caps a frame stream to a target rate using a fixed output grid derived from the first
+/// timestamp. Unlike a "time since last accepted frame" check, the grid produces the correct
+/// long-run average for arbitrary source rates (for example 50 fps into a 30 fps profile).
+public struct FrameRateGate: Sendable {
+    private var nextTarget: CMTime?
+
+    public init() {}
+
+    /// Returns true when the frame at `timestamp` should be kept.
+    public mutating func shouldAccept(_ timestamp: CMTime, framesPerSecond: Double) -> Bool {
+        guard timestamp.isValid, timestamp.isNumeric,
+              framesPerSecond.isFinite, framesPerSecond > 0 else { return true }
+        let interval = CMTime(seconds: 1.0 / framesPerSecond, preferredTimescale: 90_000)
+        guard let target = nextTarget else {
+            nextTarget = CMTimeAdd(timestamp, interval)
+            return true
+        }
+        guard CMTimeCompare(timestamp, target) >= 0 else { return false }
+        var next = target
+        var steps = 0
+        while CMTimeCompare(next, timestamp) <= 0, steps < 120 {
+            next = CMTimeAdd(next, interval)
+            steps += 1
+        }
+        if steps >= 120 {
+            next = CMTimeAdd(timestamp, interval)
+        }
+        nextTarget = next
+        return true
+    }
+
+    public mutating func reset() {
+        nextTarget = nil
+    }
+}

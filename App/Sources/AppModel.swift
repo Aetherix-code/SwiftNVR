@@ -213,8 +213,12 @@ final class LiveFrameStore {
     }
 
     func latestImage(for cameraID: String) -> CGImage? {
+        latestFrame(for: cameraID)?.image
+    }
+
+    func latestFrame(for cameraID: String) -> VideoFrame? {
         guard let slot = slots[cameraID] else { return nil }
-        return slot.frame?.image ?? slot.sidebarFrame?.image
+        return slot.frame ?? slot.sidebarFrame
     }
 
     func remove(_ cameraID: String) {
@@ -330,6 +334,15 @@ final class AppModel {
     @ObservationIgnored private var suppressedMotionTracks: [String: Set<Int>] = [:]
     @ObservationIgnored private var lastSidebarFrameUpdate: [String: Date] = [:]
     @ObservationIgnored private var liveGridColumns = 3
+    @ObservationIgnored private var lastReconciledTracks: [String: [TrackedDetection]] = [:]
+    @ObservationIgnored private var smoothedDetectionLatencyMs: Double?
+    @ObservationIgnored private var lastLatencyPublish = Date.distantPast
+    @ObservationIgnored private var eventIndexByID: [String: Int] = [:]
+    @ObservationIgnored private var homeKitSnapshotCache: [String: (timestamp: Date, maxPixelSize: Int, data: Data)] = [:]
+    @ObservationIgnored private var recordingScanTick = 0
+    @ObservationIgnored private var snapshotRepairUnavailable: Set<String> = []
+    @ObservationIgnored private var homeKitResolutionRestartTask: Task<Void, Never>?
+    @ObservationIgnored private var separateDetectionCache: [String: Bool] = [:]
     @ObservationIgnored private var cachedTodayStart = Date.distantPast
     @ObservationIgnored private var cachedTodayEnd = Date.distantPast
     @ObservationIgnored private var onvifMonitors: [String: ONVIFMonitorHandle] = [:]
@@ -671,18 +684,35 @@ final class AppModel {
     /// Events whose snapshot file is missing (for example deleted outside the app) get a fresh
     /// thumbnail extracted from the recording that covers them, when one exists.
     private func repairMissingSnapshots() {
-        let missing = events.filter { event in
-            guard let path = event.snapshotPath, !path.isEmpty else { return true }
-            return !FileManager.default.fileExists(atPath: path)
-        }
-        guard !missing.isEmpty else { return }
-        let clips = recordings
+        // File existence checks run off the main actor; events whose covering clip does not
+        // exist are remembered so they are not re-probed every minute forever.
+        let entries = events.map { (id: $0.id, path: $0.snapshotPath) }
         snapshotRepairTask?.cancel()
         snapshotRepairTask = Task { [weak self] in
+            let missingIDs = await Task.detached(priority: .utility) { () -> Set<String> in
+                var missing = Set<String>()
+                for entry in entries {
+                    guard let path = entry.path, !path.isEmpty else { continue }
+                    if !FileManager.default.fileExists(atPath: path) {
+                        missing.insert(entry.id)
+                    }
+                }
+                return missing
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            let clips = self.recordings
+            let missing = self.events.filter { event in
+                !self.snapshotRepairUnavailable.contains(event.id)
+                    && (missingIDs.contains(event.id) || (event.snapshotPath ?? "").isEmpty)
+            }
+            guard !missing.isEmpty else { return }
             var repaired = 0
             for event in missing {
-                guard let self, !Task.isCancelled else { break }
-                guard let clip = self.coveringClip(for: event, in: clips) else { continue }
+                guard !Task.isCancelled else { break }
+                guard let clip = self.coveringClip(for: event, in: clips) else {
+                    self.snapshotRepairUnavailable.insert(event.id)
+                    continue
+                }
                 let offset = max(0, min(event.startedAt.timeIntervalSince(clip.startedAt), 55))
                 let eventID = event.id
                 let clipURL = clip.url
@@ -697,7 +727,7 @@ final class AppModel {
                 }.value
                 guard !Task.isCancelled else { break }
                 guard let savedPath else { continue }
-                guard let index = self.events.firstIndex(where: { $0.id == eventID }) else { continue }
+                guard let index = self.eventIndex(for: eventID) else { continue }
                 self.events[index].snapshotPath = savedPath
                 try? self.database.saveEvent(self.events[index])
                 repaired += 1
@@ -875,6 +905,8 @@ final class AppModel {
 
     /// Starts, stops or refreshes the HomeKit bridge server to match current settings.
     private func applyHomeKitBridge() {
+        homeKitResolutionRestartTask?.cancel()
+        homeKitResolutionRestartTask = nil
         homeKitTask?.cancel()
         homeKitMonitorTask?.cancel()
         homeKitGeneration += 1
@@ -960,7 +992,7 @@ final class AppModel {
                 hksvStates: initialStates,
                 snapshotProvider: { [weak self] cameraID, width, height in
                     guard let self else { return nil }
-                    return self.homeKitSnapshotJPEG(cameraID: cameraID, width: width, height: height)
+                    return await self.homeKitSnapshotJPEG(cameraID: cameraID, width: width, height: height)
                 },
                 notifyCallback: { [weak self] aid, iid, value in
                     guard let self, let server = self.homeKitServer else { return }
@@ -1023,7 +1055,7 @@ final class AppModel {
         homeKitMonitorTask?.cancel()
         homeKitMonitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.5))
+                try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let self, self.homeKitGeneration == generation else { break }
                 let status = await server.currentStatus()
                 guard self.homeKitGeneration == generation else { break }
@@ -1143,13 +1175,26 @@ final class AppModel {
         return result
     }
 
-    private func homeKitSnapshotJPEG(cameraID: String, width: Int, height: Int) -> Data? {
+    private func homeKitSnapshotJPEG(cameraID: String, width: Int, height: Int) async -> Data? {
         guard camera(withID: cameraID) != nil else { return nil }
-        let image = frameStore.latestImage(for: cameraID)
-        guard let image else { return nil }
+        guard let frame = frameStore.latestFrame(for: cameraID) else { return nil }
         let requested = max(width, height)
         let maxPixelSize = min(max(requested, 320), 1920)
-        return SnapshotStore.jpegData(from: image, maxPixelSize: maxPixelSize, quality: 0.8)
+        if let cached = homeKitSnapshotCache[cameraID],
+           cached.maxPixelSize == maxPixelSize,
+           cached.timestamp == frame.timestamp {
+            return cached.data
+        }
+        let image = frame.image
+        // Resize + JPEG encode can take milliseconds per snapshot; keep it off the main actor
+        // so HomeKit snapshot bursts don't stall UI/event updates.
+        let data = await Task.detached(priority: .userInitiated) {
+            SnapshotStore.jpegData(from: image, maxPixelSize: maxPixelSize, quality: 0.8)
+        }.value
+        if let data {
+            homeKitSnapshotCache[cameraID] = (frame.timestamp, maxPixelSize, data)
+        }
+        return data
     }
 
     private func handleHKSVStateChange(_ cameraID: String, _ state: HKSVCameraRecordingState) {
@@ -1192,7 +1237,7 @@ final class AppModel {
                 homeKitLog.error("HKSV pipeline create failed camera=\(cameraID, privacy: .public) \(configuration.videoWidth, privacy: .public)x\(configuration.videoHeight, privacy: .public)")
                 continue
             }
-            homeKitLog.notice("HKSV pipeline created camera=\(cameraID, privacy: .public) \(configuration.videoWidth, privacy: .public)x\(configuration.videoHeight, privacy: .public) audio=\(configuration.audioEnabled, privacy: .public)")
+            homeKitLog.notice("HKSV pipeline created camera=\(cameraID, privacy: .public) \(configuration.videoWidth, privacy: .public)x\(configuration.videoHeight, privacy: .public) audio=\(configuration.audioEnabled, privacy: .public) hardware=\(pipeline.isHardwareAccelerated, privacy: .public)")
             homeKitRecordingPipelines[cameraID] = HomeKitRecordingHandle(
                 pipeline: pipeline,
                 configuration: configuration
@@ -1660,6 +1705,7 @@ final class AppModel {
                 segmentDuration: TimeInterval(max(1, settings.recordingSegmentMinutes)) * 60
             )
         let separateDetection = hasSeparateDetection(for: camera)
+        separateDetectionCache[camera.id] = separateDetection
         let pipeline = CameraPipeline(
             name: camera.name,
             url: url,
@@ -1881,6 +1927,8 @@ final class AppModel {
     private func stopDetectionPipeline(for cameraID: String, finalize: Bool) {
         detectionPipelines.removeValue(forKey: cameraID)?.task.cancel()
         pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
+        lastReconciledTracks.removeValue(forKey: cameraID)
+        separateDetectionCache.removeValue(forKey: cameraID)
         if finalize {
             finalizeOpenEvents(for: cameraID)
             liveTracks[cameraID] = nil
@@ -1906,7 +1954,38 @@ final class AppModel {
         guard let camera = camera(withID: id) else { return }
         frameStore.remove(id)
         liveTracks[id] = []
+        lastReconciledTracks.removeValue(forKey: id)
         startPipeline(for: camera)
+    }
+
+    private func recordDetectionLatency(_ latency: Double) {
+        smoothedDetectionLatencyMs = smoothedDetectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
+        let now = Date()
+        // Publish to observers at most once per second instead of at detection rate (up to
+        // 60 Hz across 12 cameras), avoiding constant SwiftUI re-evaluation.
+        if detectionLatencyMs == nil || now.timeIntervalSince(lastLatencyPublish) >= 1.0 {
+            lastLatencyPublish = now
+            detectionLatencyMs = smoothedDetectionLatencyMs
+        }
+    }
+
+    private func eventIndex(for eventID: String) -> Int? {
+        if let index = eventIndexByID[eventID], index < events.count, events[index].id == eventID {
+            return index
+        }
+        rebuildEventIndex()
+        if let index = eventIndexByID[eventID], index < events.count, events[index].id == eventID {
+            return index
+        }
+        return events.firstIndex(where: { $0.id == eventID })
+    }
+
+    private func rebuildEventIndex() {
+        eventIndexByID.removeAll(keepingCapacity: true)
+        eventIndexByID.reserveCapacity(events.count)
+        for (index, event) in events.enumerated() {
+            eventIndexByID[event.id] = index
+        }
     }
 
     private func handlePipelineUpdate(_ update: PipelineUpdate, cameraID: String) {
@@ -1919,7 +1998,8 @@ final class AppModel {
             }
             audioPlayers[cameraID]?.enqueue(audio)
         }
-        if cameraStatus[cameraID] != update.status {
+        let statusChanged = cameraStatus[cameraID] != update.status
+        if statusChanged {
             cameraStatus[cameraID] = update.status
         }
         if let frame = update.frame {
@@ -1930,7 +2010,7 @@ final class AppModel {
                 frameStore.setSidebarFrame(frame, for: cameraID)
             }
         }
-        let separateDetection = camera(withID: cameraID).map(hasSeparateDetection) ?? false
+        let separateDetection = separateDetectionCache[cameraID] ?? false
 
         // Track streaming health: reset retry backoff on real video and retry dropped or
         // failed cameras (including connection failures at startup) with increasing delays.
@@ -1949,10 +2029,10 @@ final class AppModel {
             scheduleReconnectIfNeeded(cameraID: cameraID)
         }
         if let latency = update.detectionLatencyMs {
-            detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
+            recordDetectionLatency(latency)
         }
 
-        if case .streaming(let width, let height) = update.status, width > 0, height > 0 {
+        if statusChanged, case .streaming(let width, let height) = update.status, width > 0, height > 0 {
             let resolution = "\(width)×\(height)"
             if let index = cameras.firstIndex(where: { $0.id == cameraID }), cameras[index].resolution != resolution {
                 let hadResolution = !cameras[index].resolution.isEmpty
@@ -1960,9 +2040,10 @@ final class AppModel {
                 cameras[index].resolution = resolution
                 try? database.saveCamera(cameras[index])
                 if hadResolution && exposed {
-                    homeKitBridge.configNumber += 1
-                    persistHomeKitBridge()
-                    applyHomeKitBridge()
+                    // A camera reconnect/reconfiguration can report a new resolution. Debounce
+                    // the bridge restart so a burst of changes doesn't tear down HomeKit
+                    // streams and HKSV pipelines once per camera.
+                    scheduleHomeKitResolutionRestart()
                 }
             }
         }
@@ -1981,6 +2062,7 @@ final class AppModel {
             finalizeOpenEvents(for: cameraID)
             if !separateDetection {
                 liveTracks[cameraID] = []
+                lastReconciledTracks.removeValue(forKey: cameraID)
                 notifyHomeKitMotion(cameraID: cameraID, active: false)
             }
         default:
@@ -1988,10 +2070,22 @@ final class AppModel {
         }
     }
 
+    private func scheduleHomeKitResolutionRestart() {
+        homeKitResolutionRestartTask?.cancel()
+        homeKitResolutionRestartTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, !Task.isCancelled, self.homeKitBridge.enabled else { return }
+            self.homeKitResolutionRestartTask = nil
+            self.homeKitBridge.configNumber += 1
+            self.persistHomeKitBridge()
+            self.applyHomeKitBridge()
+        }
+    }
+
     private func handleDetectionUpdate(_ update: PipelineUpdate, cameraID: String) {
         guard camera(withID: cameraID) != nil else { return }
         if let latency = update.detectionLatencyMs {
-            detectionLatencyMs = detectionLatencyMs.map { $0 * 0.8 + latency * 0.2 } ?? latency
+            recordDetectionLatency(latency)
         }
         applyTrackerEvents(update.trackerEvents, cameraID: cameraID)
         reconcileTracks(update.activeTracks, cameraID: cameraID)
@@ -2003,6 +2097,7 @@ final class AppModel {
             pipelines[cameraID]?.pipeline.setExternalObjectsActive(false)
             finalizeOpenEvents(for: cameraID)
             liveTracks[cameraID] = []
+            lastReconciledTracks.removeValue(forKey: cameraID)
             notifyHomeKitMotion(cameraID: cameraID, active: false)
         default:
             break
@@ -2026,7 +2121,7 @@ final class AppModel {
     /// event. In-memory only: the event is persisted when its last track ends.
     private func updateLiveEventBox(track: TrackedDetection, cameraID: String) {
         guard let handle = openEvents[cameraID]?[track.id],
-              let index = events.firstIndex(where: { $0.id == handle.eventID }) else { return }
+              let index = eventIndex(for: handle.eventID) else { return }
         if handle.boxIndex < events[index].boxes.count {
             events[index].boxes[handle.boxIndex] = track.asBoundingBox()
         }
@@ -2042,6 +2137,10 @@ final class AppModel {
     /// Reconciling from the active list guarantees every visible box has an open event and that
     /// Motion starts a fresh event once a higher-priority object leaves if movement continues.
     private func reconcileTracks(_ active: [TrackedDetection], cameraID: String) {
+        // Detection runs at up to 5 fps per camera; when the active track list did not change
+        // there is nothing to reconcile.
+        if lastReconciledTracks[cameraID] == active { return }
+        lastReconciledTracks[cameraID] = active
         let now = Date()
         let activeIDs = Set(active.map(\.id))
 
@@ -2136,10 +2235,9 @@ final class AppModel {
         let center = NormalizedPoint(x: Double(track.boundingBox.midX), y: Double(track.boundingBox.midY))
         let zone = RegionFilter(regions: regions(forCamera: cameraID)).zoneName(at: center) ?? "—"
 
-        var snapshotPath: String?
-        if let image = frameStore.latestImage(for: cameraID) {
-            snapshotPath = SnapshotStore.save(image, eventID: eventID)
-        }
+        // Capture the frame synchronously, but encode/save the JPEG off the main actor so event
+        // creation never blocks on image encoding and file I/O.
+        let snapshotImage = frameStore.latestImage(for: cameraID)
 
         let event = DetectionEvent(
             id: eventID,
@@ -2155,7 +2253,7 @@ final class AppModel {
             zone: zone,
             reviewed: false,
             summary: Self.eventSummary(classes: [track.objectClass], tags: track.tags, text: track.text, cameraName: camera.name),
-            snapshotPath: snapshotPath,
+            snapshotPath: nil,
             tags: track.tags,
             inInbox: camera.sendToInbox
         )
@@ -2165,6 +2263,24 @@ final class AppModel {
             try database.saveEvent(event)
         } catch {
             errorMessage = error.localizedDescription
+        }
+        if let snapshotImage {
+            saveEventSnapshot(snapshotImage, eventID: eventID)
+        }
+    }
+
+    private func saveEventSnapshot(_ image: CGImage, eventID: String) {
+        Task { [weak self] in
+            let path = await Task.detached(priority: .utility) {
+                SnapshotStore.save(image, eventID: eventID)
+            }.value
+            guard let self, let path else { return }
+            guard let index = self.eventIndex(for: eventID) else {
+                SnapshotStore.delete(path: path)
+                return
+            }
+            self.events[index].snapshotPath = path
+            try? self.database.saveEvent(self.events[index])
         }
     }
 
@@ -2196,17 +2312,17 @@ final class AppModel {
             text: track.objectClass == .text ? track.text : nil,
             cameraName: camera.name
         )
-        // A second class means the first snapshot may not show it yet; re-capture so the
-        // stored frame contains both objects.
-        if isNewClass, let image = frameStore.latestImage(for: cameraID) {
-            events[index].snapshotPath = SnapshotStore.save(image, eventID: eventID)
-        }
         openEvents[cameraID, default: [:]][track.id] = OpenEvent(
             eventID: eventID,
             startedAt: events[index].startedAt,
             boxIndex: events[index].boxes.count - 1
         )
         try? database.saveEvent(events[index])
+        // A second class means the first snapshot may not show it yet; re-capture so the
+        // stored frame contains both objects.
+        if isNewClass, let image = frameStore.latestImage(for: cameraID) {
+            saveEventSnapshot(image, eventID: eventID)
+        }
     }
 
     private static func eventSummary(classes: [ObjectClass], tags: [String], text: String?, cameraName: String) -> String {
@@ -2629,9 +2745,14 @@ final class AppModel {
     func refreshRecordings() {
         guard recordingsScanTask == nil else { return }
         let base = recordingsDirectory
+        recordingScanTick += 1
+        let cached = scannedRecordingFiles
+        // Files that stopped growing are reused from the previous scan; do a full re-stat
+        // pass about once a minute to catch any external changes.
+        let forceRefresh = recordingScanTick % 15 == 0
         recordingsScanTask = Task { [weak self] in
             let files = await Task.detached(priority: .utility) {
-                Self.scanRecordingFiles(base: base)
+                Self.scanRecordingFiles(base: base, cached: cached, forceRefresh: forceRefresh)
             }.value
             guard let self else { return }
             self.recordingsScanTask = nil
@@ -2646,8 +2767,18 @@ final class AppModel {
         await recordingsScanTask?.value
     }
 
-    nonisolated private static func scanRecordingFiles(base: URL) -> [RecordingFileInfo] {
+    nonisolated private static func scanRecordingFiles(
+        base: URL,
+        cached: [RecordingFileInfo] = [],
+        forceRefresh: Bool = false
+    ) -> [RecordingFileInfo] {
         let fileManager = FileManager.default
+        let now = Date()
+        var cachedByPath: [String: RecordingFileInfo] = [:]
+        cachedByPath.reserveCapacity(cached.count)
+        for info in cached {
+            cachedByPath[info.url.path] = info
+        }
         var result: [RecordingFileInfo] = []
         guard let cameraDirectories = try? fileManager.contentsOfDirectory(
             at: base, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]
@@ -2655,12 +2786,20 @@ final class AppModel {
         for cameraDirectory in cameraDirectories {
             guard (try? cameraDirectory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
             let cameraID = cameraDirectory.lastPathComponent
+            // Enumerate names only; per-file stat calls are reserved for new or recently
+            // modified files. Finished clips reuse the cached metadata from the prior scan.
             guard let files = try? fileManager.contentsOfDirectory(
                 at: cameraDirectory,
-                includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey],
+                includingPropertiesForKeys: nil,
                 options: [.skipsHiddenFiles]
             ) else { continue }
             for file in files where file.pathExtension.lowercased() == "mp4" {
+                if !forceRefresh,
+                   let existing = cachedByPath[file.path],
+                   now.timeIntervalSince(existing.modificationDate) >= 15.0 {
+                    result.append(existing)
+                    continue
+                }
                 let values = try? file.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey, .fileSizeKey])
                 let creationDate = values?.creationDate ?? values?.contentModificationDate ?? Date.distantPast
                 let modificationDate = values?.contentModificationDate ?? creationDate
@@ -2693,6 +2832,7 @@ final class AppModel {
         var found: [CameraRecording] = []
         found.reserveCapacity(scannedRecordingFiles.count)
         var metadataCandidates: [RecordingFileInfo] = []
+        let now = Date()
 
         for file in scannedRecordingFiles {
             // The file's birth time is when the writer opened it. Do not derive the start
@@ -2709,7 +2849,10 @@ final class AppModel {
                 // Trust the probed duration only if it fits inside the file's wall-clock
                 // lifetime; an inflated one (audio clock offset) falls back to wall time.
                 duration = min(metadata.duration, wallDuration + 2)
-            } else {
+            } else if now.timeIntervalSince(file.modificationDate) >= 5.0 {
+                // Only probe finished clips. Actively written files change size/mtime every few
+                // seconds, which previously re-queued an AVURLAsset duration load for every
+                // recording camera on every scan.
                 metadataCandidates.append(file)
             }
             found.append(CameraRecording(

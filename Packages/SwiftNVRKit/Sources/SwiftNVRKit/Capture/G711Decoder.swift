@@ -41,13 +41,35 @@ public struct G711Decoder: Sendable {
         self.channels = max(1, channels)
     }
 
+    private static let pcmaTable: [Float] = (0..<256).map {
+        Float(linearSample(for: UInt8($0), codec: .pcma)) / 32768.0
+    }
+    private static let pcmuTable: [Float] = (0..<256).map {
+        Float(linearSample(for: UInt8($0), codec: .pcmu)) / 32768.0
+    }
+
     /// Decodes raw G.711 bytes into a mono Float32 AudioChunk.
     public func decode(_ payload: Data) -> AudioChunk? {
         guard codec == .pcma || codec == .pcmu, !payload.isEmpty else { return nil }
-        let decoded = payload.map { Float(Self.linearSample(for: $0, codec: codec)) / 32768.0 }
+        let table = codec == .pcma ? Self.pcmaTable : Self.pcmuTable
+        let decoded = payload.map { table[Int($0)] }
         let output: [Float]
         if sampleRate == inputSampleRate {
             output = decoded
+        } else if sampleRate == inputSampleRate * 2, decoded.count > 1 {
+            // Common 8 kHz -> 16 kHz doubling: linear midpoint interpolation without per-sample
+            // floating-point divide/round.
+            let last = decoded.count - 1
+            var upsampled = [Float](repeating: 0, count: decoded.count * 2)
+            for i in 0..<last {
+                let a = decoded[i]
+                let b = decoded[i + 1]
+                upsampled[2 * i] = a
+                upsampled[2 * i + 1] = (a + b) * 0.5
+            }
+            upsampled[2 * last] = decoded[last]
+            upsampled[2 * last + 1] = decoded[last]
+            output = upsampled
         } else {
             let ratio = Double(sampleRate) / Double(inputSampleRate)
             let count = max(1, Int((Double(decoded.count) * ratio).rounded()))
