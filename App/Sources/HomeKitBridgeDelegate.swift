@@ -49,6 +49,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private let notifyCallback: @MainActor (Int, Int, HAPCharacteristicValue) -> Void
     private let onHKSVStateChange: @MainActor (String, HKSVCameraRecordingState) -> Void
     private let keyFrameRequest: @MainActor (String) -> Void
+    private let talkbackURL: @MainActor (String) -> RTSPURL?
     private var overrides: [String: HAPCharacteristicValue] = [:]
     private var pendingSetups: [String: PendingSetup] = [:]
     private var pendingSetupTimeouts: [String: Task<Void, Never>] = [:]
@@ -65,7 +66,8 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         snapshotProvider: @escaping @MainActor (String, Int, Int) async -> Data?,
         notifyCallback: @escaping @MainActor (Int, Int, HAPCharacteristicValue) -> Void,
         onHKSVStateChange: @escaping @MainActor (String, HKSVCameraRecordingState) -> Void,
-        keyFrameRequest: @escaping @MainActor (String) -> Void
+        keyFrameRequest: @escaping @MainActor (String) -> Void,
+        talkbackURL: @escaping @MainActor (String) -> RTSPURL? = { _ in nil }
     ) {
         self.database = database
         self.cameraIDByAID = cameraIDByAID
@@ -99,6 +101,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         self.notifyCallback = notifyCallback
         self.onHKSVStateChange = onHKSVStateChange
         self.keyFrameRequest = keyFrameRequest
+        self.talkbackURL = talkbackURL
     }
 
     func accessoryDatabase() async -> HAPAccessoryDatabase {
@@ -434,11 +437,36 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             }
         }
         let audioEncoder = Self.makeAudioEncoder(selected.audio)
+        // Two-way audio (Talk): doorbell cameras with an ONVIF backchannel. The controller sends
+        // Opus talkback packets to this stream's audio port; forward them to the camera.
+        var talkbackBridge: ONVIFTalkbackBridge?
+        if let audio = selected.audio, let url = talkbackURL(cameraID) {
+            let sampleRate = audio.sampleRateHertz ?? 16_000
+            let bridge = ONVIFTalkbackBridge(
+                url: url,
+                sampleRate: sampleRate,
+                packetTimeMs: Int(audio.packetTime)
+            )
+            if bridge.isSupported {
+                talkbackBridge = bridge
+                Task { [weak streamer] in
+                    await streamer?.setTalkbackHandler { packet in
+                        Task {
+                            await bridge.handleOpusPacket(packet)
+                        }
+                    }
+                }
+                homeKitDelegateLog.notice("Talkback armed camera=\(cameraID, privacy: .public) rate=\(sampleRate, privacy: .public) packetTime=\(audio.packetTime, privacy: .public)")
+            } else {
+                homeKitDelegateLog.error("Talkback decoder unavailable camera=\(cameraID, privacy: .public) rate=\(sampleRate, privacy: .public)")
+            }
+        }
         let sink = HomeKitCameraStreamSink(
             streamer: streamer,
             audioEncoder: audioEncoder,
             videoTranscoder: videoTranscoder,
-            audioPacketTime: selected.audio?.packetTime
+            audioPacketTime: selected.audio?.packetTime,
+            talkback: talkbackBridge
         )
         homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) slot=\(slot.serviceIID, privacy: .public) selected=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) profile=\(video.profileID, privacy: .public) level=\(video.level, privacy: .public) maxKbps=\(video.rtp.maximumBitrate, privacy: .public) mtu=\(video.rtp.maximumMTU ?? 0, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) native=\(nativeSize?.width ?? 0, privacy: .public)x\(nativeSize?.height ?? 0, privacy: .public) mode=\(passThroughNative ? "passthrough" : "transcode", privacy: .public)")
         mediaRouter.setSink(sink, id: slot.key, for: cameraID)

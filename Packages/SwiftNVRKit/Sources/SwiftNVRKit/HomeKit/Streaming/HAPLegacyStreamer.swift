@@ -536,6 +536,8 @@ public struct HAPLegacyStreamerStatistics: Sendable, Equatable {
     public var audioGapsOver100ms: Int = 0
     public var rtcpDatagramsReceived: Int = 0
     public var rtcpDatagramsRejected: Int = 0
+    /// Controller talkback Opus packets forwarded to the talkback handler.
+    public var talkbackPacketsReceived: Int = 0
     public var lastVideoRTPTimestamp: UInt32?
     public var lastAudioRTPTimestamp: UInt32?
 
@@ -590,6 +592,9 @@ public actor HAPLegacyStreamer {
     private var audioPacketizer: HAPOpusRTPPacketizer
     private var videoSRTP: HAPSRTPContext
     private var audioSRTP: HAPSRTPContext
+    /// Separate SRTP receiver for controller talkback packets arriving on the audio port.
+    private var talkbackSRTP: HAPSRTPContext
+    private var talkbackHandler: (@Sendable (Data) -> Void)?
     private let videoTimestampBase: UInt32
     private let audioTimestampBase: UInt32
     private var nextAutoAudioTimestamp: UInt32
@@ -656,11 +661,18 @@ public actor HAPLegacyStreamer {
         )
         self.videoSRTP = HAPSRTPContext(keys: videoSRTPKeys)
         self.audioSRTP = HAPSRTPContext(keys: audioSRTPKeys)
+        self.talkbackSRTP = HAPSRTPContext(keys: audioSRTPKeys)
     }
 
     public var isStopped: Bool { stopped }
 
     public func currentStatistics() -> HAPLegacyStreamerStatistics { statistics }
+
+    /// Installs the callback that receives Opus payloads the controller sends as talkback on the
+    /// audio port. Returning packets are raw Opus frames; nil disables talkback handling.
+    public func setTalkbackHandler(_ handler: (@Sendable (Data) -> Void)?) {
+        talkbackHandler = handler
+    }
 
     // MARK: Video
 
@@ -838,10 +850,18 @@ public actor HAPLegacyStreamer {
         }
     }
 
-    /// Processes one SRTCP datagram received from the controller on `channel`'s multiplexed
-    /// RTP/RTCP port.
+    /// Processes one SRTCP datagram (or controller talkback SRTP packet on the audio port)
+    /// received from the controller on `channel`'s multiplexed RTP/RTCP port.
     public func handleRTCP(_ datagram: Data, channel: HAPRTPChannel) {
         guard !stopped else { return }
+        if channel == .audio, let talkbackHandler {
+            // Talkback from the controller is SRTP (not SRTCP) on the multiplexed audio port.
+            if let plain = try? talkbackSRTP.unprotect(datagram), let rtp = RTPParser.parse(plain), !rtp.payload.isEmpty {
+                statistics.talkbackPacketsReceived += 1
+                talkbackHandler(rtp.payload)
+                return
+            }
+        }
         statistics.rtcpDatagramsReceived += 1
         let plaintext: Data
         do {

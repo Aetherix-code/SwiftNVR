@@ -96,3 +96,30 @@ public struct G711Decoder: Sendable {
         }
     }
 }
+
+/// Encodes mono 16-bit linear PCM to G.711 μ-law (PCMU) bytes, the codec used by ONVIF
+/// backchannels (for example Reolink doorbells: `a=rtpmap:0 PCMU/8000`).
+public enum G711Encoder {
+    /// Encodes one sample range-clamped to 16-bit μ-law.
+    public static func muLawByte(for sample: Int16) -> UInt8 {
+        let value = Int(sample)
+        let sign: Int = value < 0 ? 0x80 : 0x00
+        let pcm = min(abs(value), 32_635) + 0x84
+        var exponent = 0
+        var bit = 14
+        while bit >= 7 {
+            if pcm & (1 << bit) != 0 {
+                exponent = bit - 7
+                break
+            }
+            bit -= 1
+        }
+        let mantissa = (pcm >> (exponent + 3)) & 0x0F
+        return UInt8(~(sign | (exponent << 4) | mantissa) & 0xFF)
+    }
+
+    /// Encodes PCM samples (typically 8 kHz mono, 160 samples per 20 ms packet) to μ-law.
+    public static func encodeMuLaw(_ samples: [Int16]) -> Data {
+        Data(samples.map { muLawByte(for: $0) })
+    }
+}

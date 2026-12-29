@@ -24,13 +24,38 @@ struct NVRProbe {
             }
             return
         }
+        if let index = arguments.firstIndex(of: "--talkback") {
+            arguments.remove(at: index)
+            guard let raw = arguments.first, let url = try? RTSPURL(raw) else {
+                print("usage: nvr-probe --talkback <rtsp-url>")
+                exit(2)
+            }
+            print("Opening ONVIF backchannel to \(url.host)…")
+            let session = ONVIFBackchannelSession(url: url)
+            do {
+                let config = try await session.start()
+                print("✓ Backchannel opened: codec \(config.codec.rawValue), payload type \(config.payloadType), \(config.sampleRate) Hz, transport \(config.usesTCP ? "TCP" : "UDP")")
+                let silence = Data(repeating: 0xFF, count: 160)
+                for _ in 0..<25 {
+                    session.send(payload: silence)
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                print("✓ Sent 500 ms of μ-law silence")
+                await session.stop()
+                print("✓ Backchannel closed")
+            } catch {
+                print("✗ Talkback failed: \(error.localizedDescription)")
+                exit(1)
+            }
+            return
+        }
         var trustPolicy: RTSPTLSTrustPolicy = .system
         if let index = arguments.firstIndex(of: "--insecure") {
             trustPolicy = .allowUntrusted
             arguments.remove(at: index)
         }
         guard let raw = arguments.first else {
-            print("usage: nvr-probe [--insecure] <rtsp-url> | nvr-probe --discover")
+            print("usage: nvr-probe [--insecure] <rtsp-url> | nvr-probe --talkback <rtsp-url> | nvr-probe --discover")
             exit(2)
         }
 

@@ -259,6 +259,7 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
     private let streamer: HAPLegacyStreamer
     private let audioEncoder: HAPAudioEncoder?
     private let videoTranscoder: HAPLegacyVideoTranscoder?
+    private let talkback: ONVIFTalkbackBridge?
     private let pacer: HAPLegacyMediaPacer
     private let runTask: Task<Void, Never>
     private let lock = NSLock()
@@ -281,11 +282,13 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         streamer: HAPLegacyStreamer,
         audioEncoder: HAPAudioEncoder?,
         videoTranscoder: HAPLegacyVideoTranscoder? = nil,
-        audioPacketTime: UInt8? = nil
+        audioPacketTime: UInt8? = nil,
+        talkback: ONVIFTalkbackBridge? = nil
     ) {
         self.streamer = streamer
         self.audioEncoder = audioEncoder
         self.videoTranscoder = videoTranscoder
+        self.talkback = talkback
         if let audioEncoder, audioEncoder.codec == .opus, audioPacketTime == 30 {
             self.opusRepacketizer = HAPOpusPacketRepacketizer(framesPerPacket: 3)
         }
@@ -368,10 +371,12 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         videoTranscoder?.stop()
         pacer.stop()
         runTask.cancel()
+        let talkback = talkback
         Task {
+            await talkback?.stop()
             await streamer.stop()
             let stats = await streamer.currentStatistics()
-            liveMediaLog.notice("Live RTP stats videoFrames=\(stats.videoAccessUnitsSent, privacy: .public) keyframes=\(stats.videoKeyframesSent, privacy: .public) audioPackets=\(stats.audioPacketsSent, privacy: .public) videoGapsOver100ms=\(stats.videoGapsOver100ms, privacy: .public) audioGapsOver100ms=\(stats.audioGapsOver100ms, privacy: .public) rtcpDatagrams=\(stats.rtcpDatagramsReceived, privacy: .public) rtcpRejected=\(stats.rtcpDatagramsRejected, privacy: .public) protectionFailures=\(stats.protectionFailures, privacy: .public)")
+            liveMediaLog.notice("Live RTP stats videoFrames=\(stats.videoAccessUnitsSent, privacy: .public) keyframes=\(stats.videoKeyframesSent, privacy: .public) audioPackets=\(stats.audioPacketsSent, privacy: .public) videoGapsOver100ms=\(stats.videoGapsOver100ms, privacy: .public) audioGapsOver100ms=\(stats.audioGapsOver100ms, privacy: .public) rtcpDatagrams=\(stats.rtcpDatagramsReceived, privacy: .public) rtcpRejected=\(stats.rtcpDatagramsRejected, privacy: .public) protectionFailures=\(stats.protectionFailures, privacy: .public) talkbackPackets=\(stats.talkbackPacketsReceived, privacy: .public)")
         }
     }
 }

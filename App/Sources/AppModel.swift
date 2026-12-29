@@ -949,6 +949,13 @@ final class AppModel {
                 },
                 keyFrameRequest: { [weak self] cameraID in
                     self?.requestCameraKeyFrame(cameraID: cameraID)
+                },
+                talkbackURL: { [weak self] cameraID in
+                    guard let self,
+                          let camera = self.cameras.first(where: { $0.id == cameraID }),
+                          camera.isDoorbell,
+                          let url = try? RTSPURL(camera.rtspURL) else { return nil }
+                    return url
                 }
             )
             let port = UInt16(clamping: homeKitBridge.port)

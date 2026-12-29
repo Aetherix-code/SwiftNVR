@@ -417,9 +417,22 @@ public enum HAPCameraAccessoryBuilder {
         }
 
         if spec.isDoorbell {
+            // Speaker (HAP 113): advertises two-way audio so the Home app shows the Talk control.
+            // Talkback audio arrives on the live RTP session's audio port and is forwarded to the
+            // camera's ONVIF backchannel. Appended before the Doorbell service for stable IIDs.
+            let speaker = builder.service(HAPServiceType.speaker) { node in
+                [
+                    node.characteristic(HAPCharacteristicType.mute, [.pairedRead, .pairedWrite, .notify], .bool, value: .bool(false)),
+                    node.characteristic(
+                        HAPCharacteristicType.volume, [.pairedRead, .pairedWrite, .notify], .uint8,
+                        value: .int(100), unit: "percentage", minValue: 0, maxValue: 100, minStep: 1
+                    ),
+                ]
+            }
+            services.append(speaker)
+
             // Doorbell (HAP 121): button presses are notified through ProgrammableSwitchEvent.
-            // Appended last so existing camera IIDs stay unchanged; linked to the camera stream
-            // service as HomeKit expects for a video doorbell.
+            // Linked to the camera stream service as HomeKit expects for a video doorbell.
             let doorbell = builder.service(
                 HAPServiceType.doorbell,
                 linkedServices: [primaryStream.iid]
