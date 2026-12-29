@@ -1595,7 +1595,8 @@ final class AppModel {
             recorder: recorder,
             enableDetection: !separateDetection,
             generatePreview: true,
-            includeAudio: true
+            includeAudio: true,
+            tlsTrustPolicy: camera.usesTLS ? camera.rtspTLSTrust : .system
         )
         installHomeKitTaps(on: pipeline, cameraID: camera.id)
         let task = Task { [weak self] in
@@ -1747,7 +1748,8 @@ final class AppModel {
             recorder: nil,
             enableDetection: true,
             generatePreview: false,
-            includeAudio: false
+            includeAudio: false,
+            tlsTrustPolicy: raw.lowercased().hasPrefix("rtsps://") ? camera.rtspTLSTrust : .system
         )
         let task = Task { [weak self] in
             for await update in pipeline.updates() {
@@ -2244,7 +2246,8 @@ final class AppModel {
         detectionOverride: DetectionOverride?,
         recordingMode: RecordingMode,
         useONVIFMotionTrigger: Bool,
-        homeKitEnabled: Bool = false
+        homeKitEnabled: Bool = false,
+        rtspTLSTrust: RTSPTLSTrustPolicy = .system
     ) throws {
         guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2277,6 +2280,9 @@ final class AppModel {
         cameras[index].recordingMode = recordingMode
         cameras[index].useONVIFMotionTrigger = useONVIFMotionTrigger
         cameras[index].homeKitEnabled = homeKitEnabled
+        // Keep system trust unless the camera actually uses TLS, so a stray stored pin cannot
+        // weaken an unencrypted stream's (non-existent) verification.
+        cameras[index].rtspTLSTrust = cameras[index].usesTLS ? rtspTLSTrust : .system
 
         let updated = cameras[index]
         try database.saveCamera(updated)
@@ -2290,7 +2296,8 @@ final class AppModel {
 
         if previous.rtspURL != newURL || previous.detectionURL != newDetectionURL
             || previous.recordingMode != recordingMode
-            || previous.useONVIFMotionTrigger != useONVIFMotionTrigger {
+            || previous.useONVIFMotionTrigger != useONVIFMotionTrigger
+            || previous.rtspTLSTrust != updated.rtspTLSTrust {
             startPipeline(for: updated)
         } else if hasSeparateDetection(for: updated) {
             if previous.isDetecting != updated.isDetecting {

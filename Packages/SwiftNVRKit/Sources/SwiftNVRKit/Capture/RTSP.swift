@@ -7,6 +7,7 @@ public enum CaptureError: Error, LocalizedError, Sendable {
     case rtspTimeout(method: String)
     case unsupportedStream(String)
     case decoder(String)
+    case tlsCertificateCaptureFailed
 
     public var errorDescription: String? {
         switch self {
@@ -29,13 +30,16 @@ public enum CaptureError: Error, LocalizedError, Sendable {
             message
         case .decoder(let message):
             "Video decoder error: \(message)"
+        case .tlsCertificateCaptureFailed:
+            "Could not read the camera's TLS certificate."
         }
     }
 }
 
-/// Parsed RTSP URL (`rtsp://user:pass@host:554/path`).
+/// Parsed RTSP or RTSPS URL (`rtsp://user:pass@host:554/path`).
 public struct RTSPURL: Sendable, Hashable {
     public let raw: String
+    public let isTLS: Bool
     public let host: String
     public let port: Int
     public let path: String
@@ -92,6 +96,7 @@ public struct RTSPURL: Sendable, Hashable {
         guard !host.isEmpty, (1...65535).contains(port) else { throw CaptureError.invalidURL(string) }
 
         self.raw = trimmed
+        self.isTLS = scheme == "rtsps"
         self.host = host
         self.port = port
         self.path = path
@@ -104,9 +109,11 @@ public struct RTSPURL: Sendable, Hashable {
         return raw.removingPercentEncoding ?? raw
     }
 
-    /// `rtsp://host[:port]/path` without credentials — used in RTSP request lines.
+    /// `rtsp://host[:port]/path` or `rtsps://host[:port]/path` without credentials — used in RTSP request lines.
     public var baseURL: String {
-        port == 554 ? "rtsp://\(host)\(path)" : "rtsp://\(host):\(port)\(path)"
+        let scheme = isTLS ? "rtsps" : "rtsp"
+        let defaultPort = isTLS ? 322 : 554
+        return port == defaultPort ? "\(scheme)://\(host)\(path)" : "\(scheme)://\(host):\(port)\(path)"
     }
 
     public var authorization: String? {
@@ -370,8 +377,8 @@ enum SDPParser {
     }
 }
 
-extension Data {
-    init?(hexString: String) {
+public extension Data {
+    public init?(hexString: String) {
         let trimmed = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count % 2 == 0 else { return nil }
         var data = Data(capacity: trimmed.count / 2)
@@ -383,6 +390,11 @@ extension Data {
             index = next
         }
         self = data
+    }
+
+    /// Lowercase hex representation (e.g. a SHA-256 fingerprint).
+    public var hexString: String {
+        map { String(format: "%02x", $0) }.joined()
     }
 }
 

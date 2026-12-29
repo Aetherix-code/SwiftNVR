@@ -4,6 +4,7 @@ import CoreVideo
 import CryptoKit
 import Foundation
 import Network
+import Security
 import Testing
 import VideoToolbox
 @testable import SwiftNVRKit
@@ -261,6 +262,7 @@ final class MockRTSPCamera: @unchecked Sendable {
     /// test can exercise RTCP feedback afterwards.
     private let closeAfterSend: Bool
     private let nonce = "3f8a1c2b9d4e5f60718293a4b5c6d7e8"
+    private let extraSDPLines: [String]
     private let lock = NSLock()
     private var connections: [NWConnection] = []
     private var receivedFrames: [(channel: Int, payload: Data)] = []
@@ -272,7 +274,9 @@ final class MockRTSPCamera: @unchecked Sendable {
         auth: Auth = .none,
         audio: Audio? = nil,
         respondToDescribe: Bool = true,
-        closeAfterSend: Bool = true
+        closeAfterSend: Bool = true,
+        parameters: NWParameters = .tcp,
+        extraSDPLines: [String] = []
     ) throws {
         self.sps = sps
         self.pps = pps
@@ -281,7 +285,8 @@ final class MockRTSPCamera: @unchecked Sendable {
         self.audio = audio
         self.respondToDescribe = respondToDescribe
         self.closeAfterSend = closeAfterSend
-        self.listener = try NWListener(using: .tcp, on: .any)
+        self.extraSDPLines = extraSDPLines
+        self.listener = try NWListener(using: parameters, on: .any)
     }
 
     /// Inbound TCP-interleaved frames (e.g. RTCP feedback) the client sent, oldest first.
@@ -472,6 +477,7 @@ final class MockRTSPCamera: @unchecked Sendable {
             if let audio {
                 lines += audio.sdpLines
             }
+            lines += extraSDPLines
             lines.append("")
             let sdp = lines.joined(separator: "\r\n")
             respond(connection, cseq: cseq, headers: ["Content-Type": "application/sdp"], body: Data(sdp.utf8))
@@ -567,6 +573,20 @@ struct CaptureTests {
         #expect(lenient.username == "admin")
         #expect(lenient.password == "p@ss:1")
         #expect(lenient.host == "192.168.0.169")
+        #expect(!lenient.isTLS)
+
+        // RTSPS preserves the rtsps:// scheme, defaults to port 322, and keeps custom ports like 7441.
+        let rtspsDefault = try RTSPURL("rtsps://192.168.1.10/cam")
+        #expect(rtspsDefault.isTLS)
+        #expect(rtspsDefault.port == 322)
+        #expect(rtspsDefault.baseURL == "rtsps://192.168.1.10/cam")
+
+        let protect = try RTSPURL("RTSPS://admin:p%40ss@192.168.1.1:7441/abc123?enableSrtp")
+        #expect(protect.isTLS)
+        #expect(protect.port == 7441)
+        #expect(protect.username == "admin")
+        #expect(protect.password == "p@ss")
+        #expect(protect.baseURL == "rtsps://192.168.1.1:7441/abc123?enableSrtp")
     }
 
     private func makeRTPPackets(for stream: H264TestEncoder.Stream) -> [Data] {
@@ -609,6 +629,106 @@ struct CaptureTests {
         #expect(CameraBrandPreset.guessBrand(from: "HIKVISION DS-2CD")?.id == "hikvision")
         #expect(CameraBrandPreset.guessBrand(from: "IPC-HDW2431T")?.id == "dahua")
         #expect(CameraBrandPreset.guessBrand(from: "Some Camera") == nil)
+    }
+
+    @Test("RTSP control URL resolution handles Content-Base, query strings and absolute controls")
+    func rtspControlResolution() {
+        #expect(
+            RTSPClient.resolveControl("trackID=0", baseURL: "rtsps://192.168.1.1:7441/abc123?token=1")
+            == "rtsps://192.168.1.1:7441/abc123/trackID=0"
+        )
+        #expect(
+            RTSPClient.resolveControl("trackID=0", baseURL: "rtsp://192.168.1.1/stream/")
+            == "rtsp://192.168.1.1/stream/trackID=0"
+        )
+        #expect(
+            RTSPClient.resolveControl(
+                "trackID=1",
+                baseURL: "rtsps://192.168.1.1:7441/abc123?token=1",
+                contentBase: "rtsps://192.168.1.1:7441/real/"
+            ) == "rtsps://192.168.1.1:7441/real/trackID=1"
+        )
+        #expect(
+            RTSPClient.resolveControl("/tracks/video", baseURL: "rtsps://192.168.1.1:7441/abc123?token=1")
+            == "rtsps://192.168.1.1:7441/tracks/video"
+        )
+        #expect(
+            RTSPClient.resolveControl("rtsps://192.168.1.1:7441/override", baseURL: "rtsps://192.168.1.1:7441/abc123")
+            == "rtsps://192.168.1.1:7441/override"
+        )
+        #expect(
+            RTSPClient.resolveControl("*", baseURL: "rtsps://192.168.1.1:7441/abc123?token=1")
+            == "rtsps://192.168.1.1:7441/abc123?token=1"
+        )
+    }
+
+    @Test("RTSP client attaches a TLS protocol layer only for rtsps URLs")
+    func rtspTLSParameters() {
+        let plain = RTSPClient.makeParameters(isTLS: false)
+        let hasPlainTLS = plain.defaultProtocolStack.applicationProtocols.contains { $0 is NWProtocolTLS.Options }
+        #expect(!hasPlainTLS)
+
+        let secure = RTSPClient.makeParameters(isTLS: true)
+        let hasSecureTLS = secure.defaultProtocolStack.applicationProtocols.contains { $0 is NWProtocolTLS.Options }
+        #expect(hasSecureTLS)
+    }
+
+    @Test("TLS trust policies round-trip through their stored form")
+    func rtspTLSTrustStoredValues() {
+        #expect(RTSPTLSTrustPolicy.fromStoredValue(nil) == .system)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue("") == .system)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue("garbage") == .system)
+
+        let digest = Data(repeating: 0xAB, count: 32)
+        let pin = RTSPTLSTrustPolicy.pinnedSHA256(digest)
+        #expect(pin.storedValue == "pinned:" + digest.hexString)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue(pin.storedValue) == pin)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue("pinned:nothex") == .system)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue("pinned:" + Data([0x01]).hexString) == .system)
+
+        let untrusted = RTSPTLSTrustPolicy.allowUntrusted
+        #expect(untrusted.storedValue == "untrusted")
+        #expect(RTSPTLSTrustPolicy.fromStoredValue(untrusted.storedValue) == untrusted)
+        #expect(RTSPTLSTrustPolicy.system.storedValue == "system")
+    }
+
+    @Test("rtsps URLs requesting SRTP fail fast with a clear error")
+    func rtspsEnableSrtpRejected() async throws {
+        let client = RTSPClient(url: try RTSPURL("rtsps://127.0.0.1:1/cam?enableSrtp"))
+        defer { client.stop() }
+        do {
+            _ = try await client.start()
+            Issue.record("Expected an SRTP-requesting URL to be rejected before connecting")
+        } catch CaptureError.unsupportedStream(let message) {
+            #expect(message.contains("enableSrtp"))
+        } catch {
+            Issue.record("Expected unsupportedStream, got \(error)")
+        }
+    }
+
+    @Test("SDP advertising a=crypto (SRTP) is rejected instead of decoding ciphertext")
+    func srtpSDPRejected() async throws {
+        let stream = try H264TestEncoder.makeStream(frameCount: 1)
+        let packets = makeRTPPackets(for: stream)
+        let camera = try MockRTSPCamera(
+            sps: stream.sps,
+            pps: stream.pps,
+            rtpPackets: packets,
+            extraSDPLines: ["a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+        )
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let client = RTSPClient(url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"))
+        defer { client.stop() }
+        do {
+            _ = try await client.start()
+            Issue.record("Expected an SRTP-negotiating SDP to be rejected")
+        } catch CaptureError.unsupportedStream(let message) {
+            #expect(message.contains("SRTP"))
+        } catch {
+            Issue.record("Expected unsupportedStream, got \(error)")
+        }
     }
 
     @Test("Digest authorization matches the RFC 2617 example")
@@ -1031,5 +1151,121 @@ struct CaptureTests {
         #expect(frames == stream.accessUnits.count)
         #expect(decoder.dimensions?.width == 640)
         #expect(decoder.dimensions?.height == 360)
+    }
+
+    @Test("RTSPS enforces default trust and connects with a pinned self-signed certificate")
+    func rtspsTLSTrustAndHandshake() async throws {
+        let identity = try SelfSignedTLSIdentity.make()
+        let stream = try H264TestEncoder.makeStream(frameCount: 2)
+        let packets = makeRTPPackets(for: stream)
+
+        let tlsOptions = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(tlsOptions.securityProtocolOptions, identity.secIdentity)
+        let listenerParams = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+        listenerParams.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+
+        let camera = try MockRTSPCamera(
+            sps: stream.sps,
+            pps: stream.pps,
+            rtpPackets: packets,
+            parameters: listenerParams
+        )
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let url = try RTSPURL("rtsps://127.0.0.1:\(port)/cam")
+
+        // Default system trust rejects the untrusted self-signed certificate.
+        let untrustedClient = RTSPClient(url: url)
+        defer { untrustedClient.stop() }
+        do {
+            _ = try await untrustedClient.start()
+            Issue.record("Expected default TLS trust to reject a self-signed certificate")
+        } catch {
+            // Expected handshake failure.
+        }
+
+        // Wrong pin is also rejected.
+        let wrongPinClient = RTSPClient(url: url, tlsTrustPolicy: .pinnedSHA256(Data(repeating: 0xAB, count: 32)))
+        defer { wrongPinClient.stop() }
+        do {
+            _ = try await wrongPinClient.start()
+            Issue.record("Expected wrong SHA-256 pin to reject the certificate")
+        } catch {
+            // Expected pin mismatch.
+        }
+
+        // Exact certificate pin succeeds and streams RTP over TLS.
+        let pinnedClient = RTSPClient(url: url, tlsTrustPolicy: .pinnedSHA256(identity.sha256))
+        defer { pinnedClient.stop() }
+        let info = try await pinnedClient.start()
+        #expect(info.payloadType == 96)
+        #expect(info.control == "trackID=0")
+        let packet = try await pinnedClient.nextPacket()
+        #expect(packet != nil)
+
+        // The pin-capture probe reads the same self-signed leaf certificate without trusting it.
+        let capturedPin = try await RTSPClient.captureTLSPin(url: url)
+        #expect(capturedPin == identity.sha256)
+    }
+}
+
+/// Generates an ephemeral self-signed TLS identity in a temporary directory for loopback RTSPS tests.
+private struct SelfSignedTLSIdentity {
+    let secIdentity: sec_identity_t
+    let sha256: Data
+
+    static func make() throws -> SelfSignedTLSIdentity {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SwiftNVRTLS-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let keyURL = dir.appendingPathComponent("key.pem")
+        let certURL = dir.appendingPathComponent("cert.pem")
+        let derURL = dir.appendingPathComponent("cert.der")
+        let p12URL = dir.appendingPathComponent("identity.p12")
+
+        func run(_ executable: String, _ args: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = args
+            process.standardOutput = Pipe()
+            process.standardError = Pipe()
+            try process.run()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0 else {
+                throw NSError(domain: "SelfSignedTLSIdentity", code: Int(process.terminationStatus))
+            }
+        }
+
+        try run("/usr/bin/openssl", [
+            "req", "-x509", "-newkey", "rsa:2048",
+            "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1",
+            "-addext", "subjectAltName=IP:127.0.0.1",
+            "-keyout", keyURL.path, "-out", certURL.path,
+        ])
+        try run("/usr/bin/openssl", ["x509", "-in", certURL.path, "-outform", "DER", "-out", derURL.path])
+        try run("/usr/bin/openssl", [
+            "pkcs12", "-export", "-keypbe", "PBE-SHA1-3DES", "-certpbe", "PBE-SHA1-3DES",
+            "-macalg", "sha1", "-inkey", keyURL.path, "-in", certURL.path,
+            "-out", p12URL.path, "-passout", "pass:testpass",
+        ])
+
+        let p12Data = try Data(contentsOf: p12URL)
+        var items: CFArray?
+        let options: [String: Any] = [
+            kSecImportExportPassphrase as String: "testpass",
+            kSecImportToMemoryOnly as String: true,
+        ]
+        let status = SecPKCS12Import(p12Data as CFData, options as CFDictionary, &items)
+        guard status == errSecSuccess,
+              let dict = (items as? [[String: Any]])?.first,
+              let cfIdentity = dict[kSecImportItemIdentity as String],
+              let secIdentity = sec_identity_create(cfIdentity as! SecIdentity) else {
+            throw NSError(domain: "SelfSignedTLSIdentity", code: Int(status))
+        }
+        let certDER = try Data(contentsOf: derURL)
+        return SelfSignedTLSIdentity(secIdentity: secIdentity, sha256: Data(SHA256.hash(data: certDER)))
     }
 }

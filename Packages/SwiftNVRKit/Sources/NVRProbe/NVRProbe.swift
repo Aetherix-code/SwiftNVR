@@ -8,7 +8,7 @@ import SwiftNVRKit
 @main
 struct NVRProbe {
     static func main() async {
-        let arguments = Array(CommandLine.arguments.dropFirst())
+        var arguments = Array(CommandLine.arguments.dropFirst())
         if arguments.first == "--discover" {
             print("Searching the local network for cameras (ONVIF WS-Discovery + Bonjour)…")
             let found = await CameraDiscovery.discover(timeout: 3.0)
@@ -24,8 +24,13 @@ struct NVRProbe {
             }
             return
         }
+        var trustPolicy: RTSPTLSTrustPolicy = .system
+        if let index = arguments.firstIndex(of: "--insecure") {
+            trustPolicy = .allowUntrusted
+            arguments.remove(at: index)
+        }
         guard let raw = arguments.first else {
-            print("usage: nvr-probe <rtsp-url> | nvr-probe --discover")
+            print("usage: nvr-probe [--insecure] <rtsp-url> | nvr-probe --discover")
             exit(2)
         }
 
@@ -33,21 +38,23 @@ struct NVRProbe {
         do {
             url = try RTSPURL(raw)
         } catch {
-            print("Invalid URL: \(error.localizedDescription)")
+            print("Invalid URL: \(Self.redact(error.localizedDescription))")
             exit(2)
         }
 
         let credentials = url.username.map { "\($0):•••@" } ?? ""
-        print("Probing rtsp://\(credentials)\(url.host):\(url.port)\(url.path)")
+        let scheme = url.isTLS ? "rtsps" : "rtsp"
+        let displayPath = Self.redactPath(url.path)
+        print("Probing \(scheme)://\(credentials)\(url.host):\(url.port)\(displayPath)")
 
-        let client = RTSPClient(url: url)
+        let client = RTSPClient(url: url, tlsTrustPolicy: trustPolicy)
         do {
             let info = try await client.start()
             print("✓ RTSP handshake succeeded — authentication accepted")
-            print("  Video: payload type \(info.payloadType), clock \(info.clockRate), control \(info.control ?? "-")")
+            print("  Video: payload type \(info.payloadType), clock \(info.clockRate), control \(info.control.map(Self.redact) ?? "-")")
             print("  Size: \(info.width.map(String.init) ?? "?")×\(info.height.map(String.init) ?? "?") · SPS/PPS in SDP: \(info.sps.count)/\(info.pps.count)")
             if let audio = info.audio {
-                print("  Audio: AAC payload type \(audio.payloadType), \(audio.clockRate) Hz, \(audio.channels) ch, control \(audio.control ?? "-"), config \(audio.config?.count ?? 0) byte(s)")
+                print("  Audio: AAC payload type \(audio.payloadType), \(audio.clockRate) Hz, \(audio.channels) ch, control \(audio.control.map(Self.redact) ?? "-"), config \(audio.config?.count ?? 0) byte(s)")
             } else {
                 print("  Audio: none in SDP (or audio SETUP was rejected)")
             }
@@ -117,5 +124,20 @@ struct NVRProbe {
             exit(1)
         }
         client.stop()
+    }
+
+    private static func redactPath(_ path: String) -> String {
+        path.contains("?") ? String(path.prefix(while: { $0 != "?" })) + "?•••" : path
+    }
+
+    private static func redact(_ text: String) -> String {
+        var sanitized = text
+        if let userInfoRange = sanitized.range(of: #"://[^/@\s]+@"#, options: .regularExpression) {
+            sanitized.replaceSubrange(userInfoRange, with: "://•••@")
+        }
+        if let queryRange = sanitized.range(of: #"\?[^\s]+"#, options: .regularExpression) {
+            sanitized.replaceSubrange(queryRange, with: "?•••")
+        }
+        return sanitized
     }
 }

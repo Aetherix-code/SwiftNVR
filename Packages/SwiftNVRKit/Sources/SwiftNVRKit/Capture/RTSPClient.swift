@@ -1,5 +1,44 @@
+import CryptoKit
 import Foundation
 import Network
+import Security
+
+/// Controls TLS certificate verification for `rtsps://` connections.
+public enum RTSPTLSTrustPolicy: Sendable, Hashable, Codable {
+    /// Standard system TLS trust evaluation (default).
+    case system
+    /// Trusts only a server whose leaf certificate SHA-256 DER digest matches the given bytes.
+    /// Useful for local LAN cameras/NVRs using self-signed certificates.
+    case pinnedSHA256(Data)
+    /// Accepts any server certificate without verification. Only use for explicit local testing.
+    case allowUntrusted
+
+    /// Stable string form persisted in the camera database: `system`, `untrusted` or
+    /// `pinned:<lowercase sha-256 hex>`.
+    public var storedValue: String {
+        switch self {
+        case .system:
+            "system"
+        case .allowUntrusted:
+            "untrusted"
+        case .pinnedSHA256(let digest):
+            "pinned:" + digest.hexString
+        }
+    }
+
+    /// Rebuilds a policy from ``storedValue``; returns `.system` for anything unrecognized so
+    /// an older database or a hand-edited value never disables verification.
+    public static func fromStoredValue(_ stored: String?) -> RTSPTLSTrustPolicy {
+        guard let stored, !stored.isEmpty else { return .system }
+        if stored == "untrusted" { return .allowUntrusted }
+        if stored.hasPrefix("pinned:"),
+           let digest = Data(hexString: String(stored.dropFirst("pinned:".count))),
+           digest.count == 32 {
+            return .pinnedSHA256(digest)
+        }
+        return .system
+    }
+}
 
 /// Minimal RTSP client for H.264 cameras over TCP-interleaved RTP.
 /// Uses Network.framework directly — no ffmpeg, go2rtc or other helpers.
@@ -22,19 +61,23 @@ public struct RTSPMediaPacket: Sendable, Hashable {
 
 public final class RTSPClient: @unchecked Sendable {
     public let url: RTSPURL
+    public let tlsTrustPolicy: RTSPTLSTrustPolicy
 
     private let connection: NWConnection
     private let queue = DispatchQueue(label: "app.swiftnvr.rtsp")
+    private let stateLock = NSLock()
     private var buffer = Data()
     private var queuedRTP: [RTSPMediaPacket] = []
     private var cseq = 0
     private var sessionID: String?
+    private var contentBase: String?
     private var isConnected = false
     /// SSRC of the camera's video RTP stream, learned from arriving packets. Used as the
     /// media source in RTCP feedback (PLI key-frame requests).
     private var videoSSRC: UInt32?
     /// SSRC this client reports in its RTCP feedback packets.
     private let localSSRC: UInt32 = UInt32.random(in: 1...UInt32.max)
+    private var isStopped = false
 
     private enum AuthState {
         case none
@@ -43,20 +86,151 @@ public final class RTSPClient: @unchecked Sendable {
     }
     private var authState: AuthState = .none
 
-    public init(url: RTSPURL) {
+    public init(url: RTSPURL, tlsTrustPolicy: RTSPTLSTrustPolicy = .system) {
         self.url = url
+        self.tlsTrustPolicy = tlsTrustPolicy
         let host = NWEndpoint.Host(url.host)
-        let port = NWEndpoint.Port(rawValue: UInt16(url.port)) ?? 554
-        self.connection = NWConnection(host: host, port: port, using: .tcp)
+        let defaultPort: NWEndpoint.Port = url.isTLS ? 322 : 554
+        let port = NWEndpoint.Port(rawValue: UInt16(url.port)) ?? defaultPort
+        let parameters = Self.makeParameters(isTLS: url.isTLS, trustPolicy: tlsTrustPolicy)
+        self.connection = NWConnection(host: host, port: port, using: parameters)
+    }
+
+    /// Builds TCP or TLS network parameters for RTSP/RTSPS.
+    ///
+    /// Defaults to standard system trust evaluation. Self-signed LAN cameras should opt into
+    /// `.pinnedSHA256(_:)` rather than disabling verification globally.
+    static func makeParameters(isTLS: Bool, trustPolicy: RTSPTLSTrustPolicy = .system) -> NWParameters {
+        guard isTLS else { return .tcp }
+        let tlsOptions = NWProtocolTLS.Options()
+        switch trustPolicy {
+        case .system:
+            break
+        case .pinnedSHA256(let expectedDigest):
+            sec_protocol_options_set_verify_block(
+                tlsOptions.securityProtocolOptions,
+                { _, secTrust, completion in
+                    let trust = sec_trust_copy_ref(secTrust).takeUnretainedValue()
+                    guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+                          let leaf = chain.first else {
+                        completion(false)
+                        return
+                    }
+                    let certData = SecCertificateCopyData(leaf) as Data
+                    let digest = Data(SHA256.hash(data: certData))
+                    completion(digest == expectedDigest)
+                },
+                DispatchQueue.global(qos: .userInitiated)
+            )
+        case .allowUntrusted:
+            sec_protocol_options_set_verify_block(
+                tlsOptions.securityProtocolOptions,
+                { _, _, completion in
+                    completion(true)
+                },
+                DispatchQueue.global(qos: .userInitiated)
+            )
+        }
+        return NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+    }
+
+    /// Connects once over TLS without verifying the certificate and returns the SHA-256 digest
+    /// of the leaf certificate the camera presented. Used by the UI to fill in a pin for
+    /// self-signed LAN cameras: the pin is captured, the connection is dropped, and the actual
+    /// stream then connects with `.pinnedSHA256(_:)` verification.
+    public static func captureTLSPin(url: RTSPURL, timeout: TimeInterval = 10) async throws -> Data {
+        let box = TLSLeafHashBox()
+        let tlsOptions = NWProtocolTLS.Options()
+        sec_protocol_options_set_verify_block(
+            tlsOptions.securityProtocolOptions,
+            { _, secTrust, completion in
+                let trust = sec_trust_copy_ref(secTrust).takeUnretainedValue()
+                if let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+                   let leaf = chain.first {
+                    let certData = SecCertificateCopyData(leaf) as Data
+                    box.set(Data(SHA256.hash(data: certData)))
+                }
+                completion(true)
+            },
+            DispatchQueue.global(qos: .userInitiated)
+        )
+        let parameters = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+        let host = NWEndpoint.Host(url.host)
+        let port = NWEndpoint.Port(rawValue: UInt16(url.port)) ?? 322
+        let connection = NWConnection(host: host, port: port, using: parameters)
+        defer { connection.cancel() }
+        let once = OnceContinuation()
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                once.resume()
+            case .failed(let error):
+                once.resume(throwing: error)
+            case .waiting(let error):
+                once.resume(throwing: error)
+            case .cancelled:
+                once.resume(throwing: CaptureError.connectionClosed)
+            default:
+                break
+            }
+        }
+        connection.start(queue: DispatchQueue(label: "app.swiftnvr.rtsp.pin"))
+        try await Self.withTimeout(seconds: timeout, error: CaptureError.rtspTimeout(method: "TLS probe")) {
+            try await withTaskCancellationHandler {
+                try await once.wait()
+            } onCancel: {
+                once.resume(throwing: CancellationError())
+            }
+        }
+        guard let pin = box.current() else { throw CaptureError.tlsCertificateCaptureFailed }
+        return pin
     }
 
     deinit {
-        connection.cancel()
+        stop()
     }
 
     public func stop() {
-        connection.cancel()
+        let shouldCancel: Bool
+        stateLock.lock()
         isConnected = false
+        shouldCancel = !isStopped
+        isStopped = true
+        stateLock.unlock()
+        if shouldCancel {
+            connection.cancel()
+        }
+    }
+
+    private func setConnected(_ connected: Bool) {
+        stateLock.lock()
+        isConnected = connected && !isStopped
+        stateLock.unlock()
+    }
+
+    private func setSessionID(_ id: String?) {
+        stateLock.lock()
+        sessionID = id
+        stateLock.unlock()
+    }
+
+    private func currentSessionID() -> String? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return sessionID
+    }
+
+    private func keepAliveSnapshot() -> (connected: Bool, sessionID: String?) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return (isConnected && !isStopped, sessionID)
+    }
+
+    private func nextCSeq() -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        cseq += 1
+        return cseq
     }
 
     // MARK: - Handshake
@@ -65,7 +239,14 @@ public final class RTSPClient: @unchecked Sendable {
     /// Every request carries a timeout so a camera that accepts TCP but stops answering RTSP
     /// fails the pipeline (and schedules a reconnect) instead of hanging in `.connecting` forever.
     public func start() async throws -> RTSPStreamInfo {
-        try await withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: "connect")) {
+        // SRTP (a=crypto / ?enableSrtp) is not supported: rejecting it here gives a clear error
+        // instead of a connected stream whose RTP payloads are undecodable ciphertext.
+        if url.path.lowercased().contains("enablesrtp") {
+            throw CaptureError.unsupportedStream(
+                "The URL requests SRTP-encrypted media (?enableSrtp), which SwiftNVR does not support. Remove ?enableSrtp from the URL or disable SRTP on the camera."
+            )
+        }
+        try await Self.withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: "connect")) {
             try await self.connect()
         }
 
@@ -74,14 +255,24 @@ public final class RTSPClient: @unchecked Sendable {
 
         let describe = try await request("DESCRIBE", headers: ["Accept": "application/sdp"])
         guard describe.statusCode == 200 else { throw CaptureError.rtspError(method: "DESCRIBE", status: describe.statusCode) }
-        guard var info = SDPParser.parse(String(decoding: describe.body, as: UTF8.self)) else {
+        if let base = describe.headers["content-base"] ?? describe.headers["content-location"],
+           !base.trimmingCharacters(in: .whitespaces).isEmpty {
+            contentBase = base.trimmingCharacters(in: .whitespaces)
+        }
+        let sdpText = String(decoding: describe.body, as: UTF8.self)
+        if Self.advertisesSRTP(sdpText) {
+            throw CaptureError.unsupportedStream(
+                "The camera's stream uses SRTP encryption (a=crypto), which SwiftNVR does not support. Disable SRTP on the camera or use a non-encrypted stream."
+            )
+        }
+        guard var info = SDPParser.parse(sdpText) else {
             throw CaptureError.unsupportedStream("The camera's SDP has no H.264 video track.")
         }
 
         let setup = try await request("SETUP", url: resolveControl(info.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"])
         guard setup.statusCode == 200 else { throw CaptureError.rtspError(method: "SETUP", status: setup.statusCode) }
         if let header = setup.headers["session"] {
-            sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+            setSessionID(header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) })
         }
 
         // Optional AAC audio track on interleaved channels 2-3. If the camera rejects the
@@ -89,21 +280,28 @@ public final class RTSPClient: @unchecked Sendable {
         if let audio = info.audio {
             let audioSetup = try await request("SETUP", url: resolveControl(audio.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=2-3"])
             if audioSetup.statusCode == 200 {
-                if let header = audioSetup.headers["session"], sessionID == nil {
-                    sessionID = header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) }
+                if let header = audioSetup.headers["session"], currentSessionID() == nil {
+                    setSessionID(header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) })
                 }
             } else {
                 info.audio = nil
             }
         }
 
-        let play = try await request("PLAY", headers: ["Range": "npt=0.000-"])
+        let play = try await request("PLAY", url: contentBase ?? url.baseURL, headers: ["Range": "npt=0.000-"])
         guard play.statusCode == 200 else { throw CaptureError.rtspError(method: "PLAY", status: play.statusCode) }
         return info
     }
 
+    /// True when the SDP negotiates SRTP media encryption (`a=crypto:` attributes).
+    private static func advertisesSRTP(_ sdp: String) -> Bool {
+        sdp.components(separatedBy: .newlines).contains { line in
+            line.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("a=crypto")
+        }
+    }
+
     /// Races an operation against a timeout so a silent camera cannot block a pipeline forever.
-    private func withTimeout<T: Sendable>(seconds: TimeInterval, error: any Error & Sendable, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    private static func withTimeout<T: Sendable>(seconds: TimeInterval, error: any Error & Sendable, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask { try await operation() }
             group.addTask {
@@ -117,10 +315,36 @@ public final class RTSPClient: @unchecked Sendable {
     }
 
     private func resolveControl(_ control: String?) -> String {
-        let base = url.baseURL
-        guard let control, !control.isEmpty, control != "*" else { return base }
-        if control.lowercased().hasPrefix("rtsp://") || control.lowercased().hasPrefix("rtsps://") { return control }
-        return base.hasSuffix("/") ? base + control : base + "/" + control
+        Self.resolveControl(control, baseURL: url.baseURL, contentBase: contentBase)
+    }
+
+    /// Resolves an SDP `a=control:` value against `contentBase` (from `DESCRIBE`'s
+    /// `Content-Base`/`Content-Location`) or the request's `baseURL` per RFC 2326 §C.1.1.
+    /// Query strings and fragments are stripped from the base before appending relative paths so
+    /// query-bearing URLs like `rtsps://host:7441/stream?token=1` resolve `trackID=0` correctly.
+    static func resolveControl(_ control: String?, baseURL: String, contentBase: String? = nil) -> String {
+        let trimmedBase = (contentBase?.trimmingCharacters(in: .whitespaces)).flatMap { $0.isEmpty ? nil : $0 } ?? baseURL
+        guard let rawControl = control?.trimmingCharacters(in: .whitespaces),
+              !rawControl.isEmpty,
+              rawControl != "*" else {
+            return trimmedBase
+        }
+        let lower = rawControl.lowercased()
+        if lower.hasPrefix("rtsp://") || lower.hasPrefix("rtsps://") {
+            return rawControl
+        }
+        let withoutFragment = trimmedBase.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        let withoutQuery = String(withoutFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)[0])
+        if rawControl.hasPrefix("/") {
+            if let schemeRange = withoutQuery.range(of: "://") {
+                let afterScheme = withoutQuery[schemeRange.upperBound...]
+                if let slash = afterScheme.firstIndex(of: "/") {
+                    return String(withoutQuery[..<slash]) + rawControl
+                }
+            }
+            return withoutQuery + rawControl
+        }
+        return withoutQuery.hasSuffix("/") ? withoutQuery + rawControl : withoutQuery + "/" + rawControl
     }
 
     // MARK: - Streaming
@@ -178,7 +402,7 @@ public final class RTSPClient: @unchecked Sendable {
     // MARK: - Connection plumbing
 
     private func connect() async throws {
-        if isConnected { return }
+        if keepAliveSnapshot().connected { return }
         let once = OnceContinuation()
         connection.stateUpdateHandler = { state in
             switch state {
@@ -201,7 +425,7 @@ public final class RTSPClient: @unchecked Sendable {
         } onCancel: {
             once.resume(throwing: CancellationError())
         }
-        isConnected = true
+        setConnected(true)
         // Keep the handler so a later failure is visible through receive errors; no continuation left.
     }
 
@@ -221,15 +445,16 @@ public final class RTSPClient: @unchecked Sendable {
     /// streaming past its session timeout. Safe to call while `nextPacket()` is running: it only
     /// writes to the connection; the server's reply is consumed by `nextPacket()`.
     public func sendKeepAlive() async throws {
-        guard isConnected, let sessionID else { return }
-        cseq += 1
-        let target = url.baseURL
+        let state = keepAliveSnapshot()
+        guard state.connected, let activeSessionID = state.sessionID else { return }
+        let seq = nextCSeq()
+        let target = contentBase ?? url.baseURL
         let authorization = authorizationHeader(method: "GET_PARAMETER", uri: target)
         let message = RTSPMessage.request(
             method: "GET_PARAMETER",
             url: target,
-            cseq: cseq,
-            headers: ["Session": sessionID],
+            cseq: seq,
+            headers: ["Session": activeSessionID],
             authorization: authorization
         )
         try await send(message)
@@ -310,7 +535,7 @@ public final class RTSPClient: @unchecked Sendable {
     /// Basic is used when that is all the camera supports. A stale nonce gets one extra retry.
     private func request(_ method: String, url requestURL: String? = nil, headers: [String: String] = [:]) async throws -> RTSPResponse {
         let target = requestURL ?? url.baseURL
-        var response = try await withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: method)) {
+        var response = try await Self.withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: method)) {
             try await self.sendRequest(method, url: target, headers: headers)
         }
         guard response.statusCode == 401 else { return response }
@@ -327,7 +552,7 @@ public final class RTSPClient: @unchecked Sendable {
                     authState = .basic
                 }
             }
-            response = try await withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: method)) {
+            response = try await Self.withTimeout(seconds: 10, error: CaptureError.rtspTimeout(method: method)) {
                 try await self.sendRequest(method, url: target, headers: headers)
             }
             if response.statusCode != 401 { break }
@@ -354,15 +579,15 @@ public final class RTSPClient: @unchecked Sendable {
     }
 
     private func sendRequest(_ method: String, url target: String, headers: [String: String]) async throws -> RTSPResponse {
-        cseq += 1
+        let seq = nextCSeq()
         var merged = headers
-        if let sessionID {
-            merged["Session"] = sessionID
+        if let activeSessionID = currentSessionID() {
+            merged["Session"] = activeSessionID
         }
         let message = RTSPMessage.request(
             method: method,
             url: target,
-            cseq: cseq,
+            cseq: seq,
             headers: merged,
             authorization: authorizationHeader(method: method, uri: target)
         )
@@ -464,6 +689,24 @@ public final class RTSPClient: @unchecked Sendable {
     }
 }
 
+/// Captures the SHA-256 digest of a leaf certificate from a TLS verify callback.
+private final class TLSLeafHashBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var digest: Data?
+
+    func set(_ digest: Data) {
+        lock.lock()
+        self.digest = digest
+        lock.unlock()
+    }
+
+    func current() -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return digest
+    }
+}
+
 /// Resumes a continuation at most once, from any thread, with a value or an error.
 /// Used for NWConnection callbacks whose completion never fires on task cancellation.
 private final class ContinuationBox<T: Sendable>: @unchecked Sendable {
@@ -493,29 +736,47 @@ private final class ContinuationBox<T: Sendable>: @unchecked Sendable {
     }
 }
 
-/// Resumes a continuation at most once, ignoring later connection state changes.
-private final class OnceContinuation: @unchecked Sendable {    private var continuation: CheckedContinuation<Void, Error>?
+/// Resumes a continuation at most once, storing an early result if the state callback fires
+/// before `wait()` installs the continuation.
+private final class OnceContinuation: @unchecked Sendable {
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var pendingResult: Result<Void, Error>?
+    private var completed = false
     private let lock = NSLock()
 
     func resume() {
-        lock.lock()
-        let current = continuation
-        continuation = nil
-        lock.unlock()
-        current?.resume()
+        resolve(.success(()))
     }
 
     func resume(throwing error: Error) {
+        resolve(.failure(error))
+    }
+
+    private func resolve(_ result: Result<Void, Error>) {
         lock.lock()
+        guard !completed else {
+            lock.unlock()
+            return
+        }
+        completed = true
         let current = continuation
         continuation = nil
+        if current == nil {
+            pendingResult = result
+        }
         lock.unlock()
-        current?.resume(throwing: error)
+        current?.resume(with: result)
     }
 
     func wait() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             lock.lock()
+            if let result = pendingResult {
+                pendingResult = nil
+                lock.unlock()
+                continuation.resume(with: result)
+                return
+            }
             self.continuation = continuation
             lock.unlock()
             if Task.isCancelled {

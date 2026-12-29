@@ -21,6 +21,10 @@ struct CameraEditorView: View {
     @State private var recordingMode: RecordingMode = .off
     @State private var useONVIFMotionTrigger = false
     @State private var homeKitEnabled: Bool = false
+    @State private var tlsModeIndex = 0
+    @State private var tlsPin = ""
+    @State private var fetchingPin = false
+    @State private var pinMessage: String?
     @State private var errorMessage: String?
     @State private var loaded = false
     @State private var confirmDelete = false
@@ -153,12 +157,94 @@ struct CameraEditorView: View {
                 CardHeader(title: "General")
                 labeledField("Name", text: $name)
                 labeledField("RTSP URL", text: $rtspURL, monospaced: true)
+                if usesTLSURL {
+                    tlsSection
+                }
                 labeledField("Detection stream URL (optional)", text: $detectionURL, monospaced: true)
                 Text("Leave the detection stream empty to run detection on the main stream. Point it at the camera's H.264 substream (640–1280 px, same aspect ratio) to keep the main stream smooth for live view and recording. Changing a URL reconnects the camera when you save.")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text3)
                     .lineSpacing(1)
             }
+        }
+    }
+
+    private var usesTLSURL: Bool {
+        rtspURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("rtsps://")
+    }
+
+    private var tlsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("TLS certificate verification")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.text2)
+            Picker("", selection: $tlsModeIndex) {
+                Text("Verify").tag(0)
+                Text("Pin certificate").tag(1)
+                Text("Allow untrusted").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            switch tlsModeIndex {
+            case 1:
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        TextField("SHA-256 fingerprint (64 hex characters)", text: $tlsPin)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12, design: .monospaced))
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            .background(Theme.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
+                        Button {
+                            fetchPin()
+                        } label: {
+                            Text(fetchingPin ? "Fetching…" : "Fetch")
+                        }
+                        .buttonStyle(ChromeButtonStyle(small: true))
+                        .disabled(fetchingPin)
+                    }
+                    if let pinMessage {
+                        Text(pinMessage)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Theme.red)
+                    }
+                    Text("Fetches the camera's current certificate fingerprint once, without verifying it, so you can decide whether to trust it. Streams then connect only while the camera presents this exact certificate.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                        .lineSpacing(1)
+                }
+            case 2:
+                Text("Disables certificate verification for this camera. The connection is still encrypted, but anyone able to impersonate the camera on your network could intercept it. Prefer pinning the certificate unless the camera rotates certificates frequently.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+                    .lineSpacing(1)
+            default:
+                Text("Uses standard system verification. Self-signed cameras (most LAN cameras and NVRs) will fail to connect — pin the camera's certificate instead.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.text3)
+                    .lineSpacing(1)
+            }
+        }
+    }
+
+    private func fetchPin() {
+        let trimmed = rtspURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = try? RTSPURL(trimmed) else {
+            pinMessage = "Enter a valid rtsps:// URL first."
+            return
+        }
+        pinMessage = nil
+        fetchingPin = true
+        Task {
+            do {
+                let pin = try await RTSPClient.captureTLSPin(url: url)
+                tlsPin = pin.hexString
+            } catch {
+                pinMessage = error.localizedDescription
+            }
+            fetchingPin = false
         }
     }
 
@@ -442,6 +528,15 @@ struct CameraEditorView: View {
         classConfidences = resolved.classConfidences
         minObjectSizeOverride = resolved.minObjectSize
         fpsIndex = [2, 5, 10].firstIndex(of: resolved.detectionFPS) ?? 1
+        switch camera.rtspTLSTrust {
+        case .system:
+            tlsModeIndex = 0
+        case .pinnedSHA256(let digest):
+            tlsModeIndex = 1
+            tlsPin = digest.hexString
+        case .allowUntrusted:
+            tlsModeIndex = 2
+        }
     }
 
     private func save() {
@@ -454,6 +549,20 @@ struct CameraEditorView: View {
                 detectionFPS: [2, 5, 10][fpsIndex]
             )
             : nil
+        let tlsPolicy: RTSPTLSTrustPolicy
+        switch tlsModeIndex {
+        case 1:
+            let trimmedPin = tlsPin.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let digest = Data(hexString: trimmedPin), digest.count == 32 else {
+                errorMessage = "Enter the certificate's SHA-256 fingerprint (64 hex characters), or use Fetch."
+                return
+            }
+            tlsPolicy = .pinnedSHA256(digest)
+        case 2:
+            tlsPolicy = .allowUntrusted
+        default:
+            tlsPolicy = .system
+        }
         do {
             try model.updateCamera(
                 cameraID,
@@ -464,7 +573,8 @@ struct CameraEditorView: View {
                 detectionOverride: override,
                 recordingMode: recordingMode,
                 useONVIFMotionTrigger: useONVIFMotionTrigger,
-                homeKitEnabled: homeKitEnabled
+                homeKitEnabled: homeKitEnabled,
+                rtspTLSTrust: tlsPolicy
             )
             dismiss()
         } catch {
