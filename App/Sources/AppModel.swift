@@ -249,6 +249,14 @@ final class AppModel {
     var recordings: [CameraRecording] = []
     var settings = AppSettings()
 
+    /// Whether the main window is on screen. Closing it keeps cameras, detection and recording
+    /// running, but nothing renders, so previews throttle to one a second.
+    var windowVisible = true {
+        didSet {
+            if oldValue != windowVisible { updatePreviewIntervals() }
+        }
+    }
+
     var route: Route = .live {
         didSet {
             if oldValue != route {
@@ -3232,6 +3240,7 @@ final class AppModel {
     /// Minimum interval between preview frames: 0 = every frame (camera page / fullscreen),
     /// 1/3 s = ~3 fps on the Live wall, 1 s = background sidebar thumbnails.
     private func previewInterval(for cameraID: String) -> TimeInterval {
+        guard windowVisible else { return 1.0 }
         if let fullscreenCameraID {
             return fullscreenCameraID == cameraID ? 0 : 1.0
         }
@@ -3249,6 +3258,7 @@ final class AppModel {
     /// camera/fullscreen feed gets a crisp 2560px preview (native 1440p and 4K downscaled)
     /// while thumbnails/live-wall tiles stay sized to their actual grid layout.
     private func previewMaxDimension(for cameraID: String) -> Int {
+        guard windowVisible else { return 1024 }
         if let fullscreenCameraID {
             return fullscreenCameraID == cameraID ? 2560 : 1024
         }

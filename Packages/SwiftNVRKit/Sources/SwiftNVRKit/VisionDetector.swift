@@ -89,72 +89,130 @@ public struct VisionDetector: Sendable {
 
     // MARK: - Detection
 
+    // The class passes are independent, so they run concurrently instead of
+    // serially awaiting each model in turn.
     public func detect(in image: CGImage, orientation: CGImagePropertyOrientation = .up) async throws -> [Detection] {
-        var detections: [Detection] = []
-
-        if enabledClasses.contains(.person) {
-            detections += try await personDetections(in: image, orientation: orientation)
+        let detections = try await withVisionGate {
+            async let people = enabledClasses.contains(.person) ? personDetections(in: image, orientation: orientation) : []
+            async let animals = enabledClasses.contains(.animal) ? animalDetections(in: image, orientation: orientation) : []
+            async let texts = enabledClasses.contains(.text) ? textDetections(in: image, orientation: orientation) : []
+            async let vehicles = enabledClasses.contains(.vehicle) ? vehicleDetections(in: image, orientation: orientation) : []
+            return try await people + animals + texts + vehicles
         }
-
-        if enabledClasses.contains(.animal) {
-            let observations = try await RecognizeAnimalsRequest().perform(on: image, orientation: orientation)
-            detections += observations.compactMap { observation in
-                guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
-                // Observation confidence and the label distribution are independent
-                // signals; multiplying them double-penalizes animals, so take the
-                // stronger of the two instead.
-                let confidence = max(Double(observation.confidence), Double(label.confidence))
-                return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
-            }
-        }
-
-        if enabledClasses.contains(.text) {
-            let observations = try await RecognizeTextRequest().perform(on: image, orientation: orientation)
-            detections += observations.compactMap { observation in
-                let transcript = observation.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !transcript.isEmpty else { return nil }
-                return makeDetection(.text, confidence: Double(observation.confidence), from: observation.boundingBox, text: transcript)
-            }
-        }
-
-        if enabledClasses.contains(.vehicle) {
-            detections += try await vehicleDetections(in: image, orientation: orientation)
-        }
-
         return postprocess(detections)
     }
 
     public func detect(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation = .up) async throws -> [Detection] {
-        var detections: [Detection] = []
-
-        if enabledClasses.contains(.person) {
-            detections += try await personDetections(in: pixelBuffer, orientation: orientation)
+        // CVPixelBuffer is not Sendable; the box lets the class passes run as
+        // concurrent async lets. Vision reads the buffer; callers keep it alive
+        // until detect returns, as before.
+        let box = PixelBufferBox(buffer: pixelBuffer)
+        let detections = try await withVisionGate {
+            async let people = enabledClasses.contains(.person) ? personDetections(in: box.buffer, orientation: orientation) : []
+            async let animals = enabledClasses.contains(.animal) ? animalDetections(in: box.buffer, orientation: orientation) : []
+            async let texts = enabledClasses.contains(.text) ? textDetections(in: box.buffer, orientation: orientation) : []
+            async let vehicles = enabledClasses.contains(.vehicle) ? vehicleDetections(in: box.buffer, orientation: orientation) : []
+            return try await people + animals + texts + vehicles
         }
-
-        if enabledClasses.contains(.animal) {
-            let observations = try await RecognizeAnimalsRequest().perform(on: pixelBuffer, orientation: orientation)
-            detections += observations.compactMap { observation in
-                guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
-                // See the CGImage overload: take the stronger of the two signals.
-                let confidence = max(Double(observation.confidence), Double(label.confidence))
-                return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
-            }
-        }
-
-        if enabledClasses.contains(.text) {
-            let observations = try await RecognizeTextRequest().perform(on: pixelBuffer, orientation: orientation)
-            detections += observations.compactMap { observation in
-                let transcript = observation.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !transcript.isEmpty else { return nil }
-                return makeDetection(.text, confidence: Double(observation.confidence), from: observation.boundingBox, text: transcript)
-            }
-        }
-
-        if enabledClasses.contains(.vehicle) {
-            detections += try await vehicleDetections(in: pixelBuffer, orientation: orientation)
-        }
-
         return postprocess(detections)
+    }
+
+    /// Caps how many cameras run Vision at once. With a dozen cameras waking
+    /// together, unbounded requests thrash the cores and latency explodes
+    /// (measured: single 25 ms, 8 concurrent p95 619 ms). Excess callers wait
+    /// here; their pipelines drop stale frames in the meantime, so waiting
+    /// costs less than thrashing.
+    private func withVisionGate<T>(_ body: () async throws -> T) async throws -> T {
+        await VisionGate.shared.acquire()
+        do {
+            let result = try await body()
+            await VisionGate.shared.release()
+            return result
+        } catch {
+            await VisionGate.shared.release()
+            throw error
+        }
+    }
+
+    private actor VisionGate {
+        static let shared = VisionGate()
+
+        private let limit: Int
+        private var running = 0
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        private init(limit: Int = VisionGate.defaultLimit) {
+            self.limit = max(1, limit)
+        }
+
+        static var defaultLimit: Int {
+            if let value = ProcessInfo.processInfo.environment["SWIFTNVR_VISION_CONCURRENCY"],
+               let parsed = Int(value), parsed > 0 {
+                return parsed
+            }
+            return 4
+        }
+
+        func acquire() async {
+            if running < limit {
+                running += 1
+                return
+            }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+
+        func release() {
+            if let waiter = waiters.first {
+                waiters.removeFirst()
+                waiter.resume()
+            } else {
+                running = max(0, running - 1)
+            }
+        }
+    }
+
+    private struct PixelBufferBox: @unchecked Sendable {
+        let buffer: CVPixelBuffer
+    }
+
+    private func animalDetections(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
+        let observations = try await RecognizeAnimalsRequest().perform(on: image, orientation: orientation)
+        return observations.compactMap { observation in
+            guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
+            // Observation confidence and the label distribution are independent
+            // signals; multiplying them double-penalizes animals, so take the
+            // stronger of the two instead.
+            let confidence = max(Double(observation.confidence), Double(label.confidence))
+            return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
+        }
+    }
+
+    private func animalDetections(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
+        let observations = try await RecognizeAnimalsRequest().perform(on: pixelBuffer, orientation: orientation)
+        return observations.compactMap { observation in
+            guard let label = observation.labels.max(by: { $0.confidence < $1.confidence }) else { return nil }
+            // See the CGImage overload: take the stronger of the two signals.
+            let confidence = max(Double(observation.confidence), Double(label.confidence))
+            return makeDetection(.animal, confidence: confidence, from: observation.boundingBox)
+        }
+    }
+
+    private func textDetections(in image: CGImage, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
+        let observations = try await RecognizeTextRequest().perform(on: image, orientation: orientation)
+        return observations.compactMap { observation in
+            let transcript = observation.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transcript.isEmpty else { return nil }
+            return makeDetection(.text, confidence: Double(observation.confidence), from: observation.boundingBox, text: transcript)
+        }
+    }
+
+    private func textDetections(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation) async throws -> [Detection] {
+        let observations = try await RecognizeTextRequest().perform(on: pixelBuffer, orientation: orientation)
+        return observations.compactMap { observation in
+            let transcript = observation.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transcript.isEmpty else { return nil }
+            return makeDetection(.text, confidence: Double(observation.confidence), from: observation.boundingBox, text: transcript)
+        }
     }
 
     // MARK: - Vehicles (Apple Vision saliency + image classification)
