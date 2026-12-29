@@ -354,6 +354,18 @@ struct HAPCameraProfileTests {
         #expect(iid(doorbellAccessory, serviceType: "85", characteristicType: "22") == iid(plainAccessory, serviceType: "85", characteristicType: "22"))
         #expect(iid(doorbellAccessory, serviceType: "204", characteristicType: "205") == iid(plainAccessory, serviceType: "204", characteristicType: "205"))
         #expect(iid(doorbellAccessory, serviceType: "110", characteristicType: "118") == iid(plainAccessory, serviceType: "110", characteristicType: "118"))
+
+        let json = try database.accessoriesJSONData()
+        let root = try #require(try JSONSerialization.jsonObject(with: json) as? [String: Any])
+        let accessories = try #require(root["accessories"] as? [[String: Any]])
+        let doorbellJSON = try #require(accessories.first(where: { ($0["aid"] as? Int) == doorbellAccessory.aid }))
+        let servicesJSON = try #require(doorbellJSON["services"] as? [[String: Any]])
+        let speakerJSON = try #require(servicesJSON.first(where: { ($0["type"] as? String) == "113" }))
+        let speakerCharacteristics = try #require(speakerJSON["characteristics"] as? [[String: Any]])
+        #expect(speakerCharacteristics.map { $0["type"] as? String } == ["11A", "119"])
+        #expect(speakerCharacteristics.allSatisfy { ($0["perms"] as? [String])?.contains("ev") == true })
+        let doorbellJSONService = try #require(servicesJSON.first(where: { ($0["type"] as? String) == "121" }))
+        #expect(doorbellJSONService["linked"] as? [Int] == [primaryStream.iid])
     }
 
     @Test("camera services expose the expected characteristics, formats and permissions")

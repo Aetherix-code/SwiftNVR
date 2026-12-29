@@ -752,6 +752,7 @@ public actor HAPServer {
         let id = UUID()
         let handler = HAPConnection(id: id, connection: connection, server: self, networkQueue: networkQueue)
         connections[id] = handler
+        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP connection accepted active=\(self.connections.count, privacy: .public)")
         Task { await handler.run() }
     }
 
@@ -762,6 +763,7 @@ public actor HAPServer {
         if let pairingService {
             await pairingService.removeSession(id)
         }
+        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP connection closed active=\(self.connections.count, privacy: .public)")
     }
 
     private func closeAllConnections() async {
@@ -894,7 +896,9 @@ public actor HAPServer {
             }
             let database = await delegate.accessoryDatabase()
             do {
-                return RouteResult(response: .hapJSON(try database.accessoriesJSONData()))
+                let json = try database.accessoriesJSONData()
+                Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP accessories read accessories=\(database.accessories.count, privacy: .public) bytes=\(json.count, privacy: .public)")
+                return RouteResult(response: .hapJSON(json))
             } catch {
                 return RouteResult(response: .internalServerError())
             }
