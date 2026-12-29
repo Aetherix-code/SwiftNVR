@@ -759,6 +759,14 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v6: Doorbell cameras expose the Doorbell and Speaker services and advertise the
+            // doorbell HKSV trigger; controllers must re-read the accessory database to pick up
+            // the Speaker service (Home app Talk control).
+            if homeKitBridge.liveProfileVersion < 6 {
+                homeKitBridge.liveProfileVersion = 6
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {
