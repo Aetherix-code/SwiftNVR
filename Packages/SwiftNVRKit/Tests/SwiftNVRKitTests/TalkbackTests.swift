@@ -111,6 +111,34 @@ struct TalkbackTests {
         #expect(rms > 1_000)
     }
 
+    @Test("HomeKit 24 kHz 60 ms Opus talkback decodes to mu-law")
+    func opusTalkback24k60ms() throws {
+        let encoder = try #require(HAPAudioEncoder(configuration: HAPAudioEncoderConfiguration(
+            codec: .opus, sampleRate: 24_000, channels: 1, opusPacketTimeMs: 60
+        )))
+        let packetFrames = 1_440 // 60 ms at 24 kHz
+        var opusPackets: [Data] = []
+        for index in 0..<5 {
+            let chunk = talkbackTone(frames: packetFrames, sampleRate: 24_000)
+            let timestamp = CMTime(value: CMTimeValue(index * packetFrames), timescale: 24_000)
+            opusPackets += try encoder.encode(chunk, timestamp: timestamp).map(\.data)
+        }
+        #expect(!opusPackets.isEmpty)
+        // Decoder is configured for 20 ms (e.g. as initially negotiated); the TOC byte reveals the
+        // actual 60 ms packet duration and rebuilds the converter.
+        #expect(HAPTalkbackAudio.opusPacketDurationMs(opusPackets[0]) == 60)
+        let talkback = try #require(HAPTalkbackAudio(sampleRate: 24_000, channels: 1, packetTimeMs: 20))
+        var muLaw = Data()
+        for packet in opusPackets {
+            if let payload = talkback.transcode(opusPacket: packet) {
+                muLaw.append(payload)
+            }
+        }
+        // 60 ms at 8 kHz is 480 bytes per packet.
+        #expect(muLaw.count >= 1_920)
+        #expect(muLaw.count <= 3_840)
+    }
+
     // MARK: Backchannel SDP
 
     @Test("backchannel SDP parser picks the sendonly PCMU track")

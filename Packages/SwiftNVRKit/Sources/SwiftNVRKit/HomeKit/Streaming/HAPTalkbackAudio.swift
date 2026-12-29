@@ -25,6 +25,7 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
 
     private let lock = NSLock()
     private var converter: AudioConverterRef?
+    private var converterPacketTimeMs: Int = 20
     private var inputData: NSMutableData?
     private var inputConsumed = true
     private var pendingPCM: [Int16] = []
@@ -37,11 +38,13 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
               channels == 1 || channels == 2,
               packetTimeMs > 0, packetTimeMs <= 120,
               sampleRate % Self.outputSampleRate == 0 || sampleRate == Self.outputSampleRate else { return nil }
-        let framesPerPacket = max(1, sampleRate * packetTimeMs / 1000)
+        let clampedPacketTime = Self.nearestSupportedPacketTime(packetTimeMs)
+        let framesPerPacket = max(1, sampleRate * clampedPacketTime / 1000)
         guard let created = Self.makeConverter(
             sampleRate: sampleRate,
             channels: channels,
-            framesPerPacket: framesPerPacket
+            framesPerPacket: framesPerPacket,
+            packetTimeMs: clampedPacketTime
         ) else {
             return nil
         }
@@ -49,6 +52,7 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
         self.channels = channels
         self.packetTimeMs = packetTimeMs
         self.inputFramesPerPacket = framesPerPacket
+        self.converterPacketTimeMs = clampedPacketTime
         self.converter = created
         self.packetDescription = UnsafeMutablePointer<AudioStreamPacketDescription>.allocate(capacity: 1)
     }
@@ -60,7 +64,47 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
         packetDescription.deallocate()
     }
 
-    private static func makeConverter(sampleRate: Int, channels: Int, framesPerPacket: Int) -> AudioConverterRef? {
+    /// Supported AudioToolbox Opus packet times in milliseconds.
+    private static let supportedPacketTimesMs = [10, 20, 40, 60]
+
+    private static func nearestSupportedPacketTime(_ ms: Int) -> Int {
+        supportedPacketTimesMs.min(by: { abs($0 - ms) < abs($1 - ms) }) ?? 20
+    }
+
+    /// Total packet duration in milliseconds from the Opus TOC byte (RFC 6716 §3.1).
+    /// Returns the nearest packet time AudioToolbox supports (10/20/40/60 ms).
+    static func opusPacketDurationMs(_ packet: Data) -> Int? {
+        guard let tocByte = packet.first else { return nil }
+        let toc = Int(tocByte)
+        let config = toc >> 3
+        let frameCode = toc & 0x03
+        let frameMs: Double
+        switch config {
+        case 0...11:
+            frameMs = [10.0, 20.0, 40.0, 60.0][config % 4]
+        case 12...15:
+            // 12/14 = Hybrid 10 ms, 13/15 = Hybrid 20 ms.
+            frameMs = (config - 12) % 2 == 0 ? 10.0 : 20.0
+        default:
+            // CELT: 2.5, 5, 10, 20 ms in each of the four bandwidths.
+            frameMs = [2.5, 5.0, 10.0, 20.0][(config - 16) % 4]
+        }
+        let frameCount: Int
+        switch frameCode {
+        case 0:
+            frameCount = 1
+        case 1, 2:
+            frameCount = 2
+        default:
+            guard packet.count >= 2 else { return nil }
+            frameCount = Int(packet[1] & 0x3F)
+            guard frameCount > 0 else { return nil }
+        }
+        let totalMs = frameMs * Double(frameCount)
+        return supportedPacketTimesMs.min(by: { abs(Double($0) - totalMs) < abs(Double($1) - totalMs) })
+    }
+
+    private static func makeConverter(sampleRate: Int, channels: Int, framesPerPacket: Int, packetTimeMs: Int) -> AudioConverterRef? {
         var input = AudioStreamBasicDescription(
             mSampleRate: Double(sampleRate),
             mFormatID: kAudioFormatOpus,
@@ -89,8 +133,12 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
         guard AudioConverterNew(&input, &output, &created) == noErr, let created else { return nil }
         // CoreAudio's Opus decoder needs the codec cookie captured from an AudioToolbox Opus
         // encoder with the same sample rate/channel layout.
-        if let cookie = HAPAudioEncoder(codec: .opus, sampleRate: sampleRate, channels: channels)?.magicCookie,
-           !cookie.isEmpty {
+        if let cookie = HAPAudioEncoder(configuration: HAPAudioEncoderConfiguration(
+            codec: .opus,
+            sampleRate: sampleRate,
+            channels: channels,
+            opusPacketTimeMs: packetTimeMs
+        ))?.magicCookie, !cookie.isEmpty {
             let status = cookie.withUnsafeBytes { raw -> OSStatus in
                 guard let base = raw.baseAddress else { return -1 }
                 return AudioConverterSetProperty(
@@ -113,7 +161,28 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
         guard !opusPacket.isEmpty else { return nil }
         lock.lock()
         defer { lock.unlock() }
+        // HomeKit talkback packet duration follows the Opus TOC byte (20 ms at home, 40/60 ms on
+        // constrained links) and may differ from the stream's negotiated audio packet time. The
+        // AudioToolbox Opus decoder needs a matching cookie/framesPerPacket, so rebuild it when
+        // the duration changes.
+        let packetTimeMs = Self.opusPacketDurationMs(opusPacket) ?? converterPacketTimeMs
+        if packetTimeMs != converterPacketTimeMs {
+            let framesPerPacket = max(1, inputSampleRate * packetTimeMs / 1000)
+            if let recreated = Self.makeConverter(
+                sampleRate: inputSampleRate,
+                channels: channels,
+                framesPerPacket: framesPerPacket,
+                packetTimeMs: packetTimeMs
+            ) {
+                if let converter {
+                    AudioConverterDispose(converter)
+                }
+                converter = recreated
+                converterPacketTimeMs = packetTimeMs
+            }
+        }
         guard let converter else { return nil }
+        let framesPerPacket = max(1, inputSampleRate * converterPacketTimeMs / 1000)
         inputData = NSMutableData(data: opusPacket)
         inputConsumed = false
         defer {
@@ -124,7 +193,7 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
         var decoded: [Int16] = []
         // Request exactly one packet worth of output frames so the converter never needs a
         // second input packet from the callback within one fill call.
-        let capacity = max(inputFramesPerPacket, 480)
+        let capacity = max(framesPerPacket, 480)
         var output = [Int16](repeating: 0, count: capacity)
         for _ in 0..<4 {
             var ioPackets = UInt32(capacity)
@@ -153,7 +222,7 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
             if status == Self.needMoreInputStatus || status != noErr || frames == 0 {
                 break
             }
-            if decoded.count >= inputFramesPerPacket { break }
+            if decoded.count >= framesPerPacket { break }
         }
         if !decoded.isEmpty {
             pendingPCM.append(contentsOf: decoded)
