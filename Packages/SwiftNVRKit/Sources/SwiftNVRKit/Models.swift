@@ -215,6 +215,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var detectionMinObjectSizeOverride: Double?
     public var detectionFPSOverride: Int?
     public var rtspURL: String
+    /// TLS verification policy for `rtsps://` URLs. Ignored for plain `rtsp://` streams.
+    public var rtspTLSTrust: RTSPTLSTrustPolicy
     /// Optional lower-resolution RTSP stream used only for object detection.
     public var detectionURL: String?
     public var recordingMode: RecordingMode
@@ -249,7 +251,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         sendToInbox: Bool = false,
         useONVIFMotionTrigger: Bool = false,
         homeKitEnabled: Bool = false,
-        homeKitAID: Int? = nil
+        homeKitAID: Int? = nil,
+        rtspTLSTrust: RTSPTLSTrustPolicy = .system
     ) {
         self.id = id
         self.name = name
@@ -270,9 +273,15 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.useONVIFMotionTrigger = useONVIFMotionTrigger
         self.homeKitEnabled = homeKitEnabled
         self.homeKitAID = homeKitAID
+        self.rtspTLSTrust = rtspTLSTrust
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }
+
+    /// True when the main RTSP URL uses the `rtsps://` (TLS) scheme.
+    public var usesTLS: Bool {
+        rtspURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("rtsps://")
+    }
 
     public var hasSeparateDetectionStream: Bool {
         guard let detectionURL else { return false }

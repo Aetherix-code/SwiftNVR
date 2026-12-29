@@ -780,6 +780,8 @@ public final class CameraPipeline: @unchecked Sendable {
     public let generatePreview: Bool
     /// When false AAC packets are ignored (used by detection-only pipelines).
     public let includeAudio: Bool
+    /// TLS trust policy applied to `rtsps://` URLs (ignored for plain `rtsp://`).
+    private let tlsTrustPolicy: RTSPTLSTrustPolicy
 
     public init(
         name: String,
@@ -789,7 +791,8 @@ public final class CameraPipeline: @unchecked Sendable {
         recorder: StreamRecorder? = nil,
         enableDetection: Bool = true,
         generatePreview: Bool = true,
-        includeAudio: Bool = true
+        includeAudio: Bool = true,
+        tlsTrustPolicy: RTSPTLSTrustPolicy = .system
     ) {
         self.cameraName = name
         self.url = url
@@ -799,6 +802,7 @@ public final class CameraPipeline: @unchecked Sendable {
         self.enableDetection = enableDetection
         self.generatePreview = generatePreview
         self.includeAudio = includeAudio
+        self.tlsTrustPolicy = tlsTrustPolicy
     }
 
     public init(
@@ -809,7 +813,8 @@ public final class CameraPipeline: @unchecked Sendable {
         recorder: StreamRecorder? = nil,
         enableDetection: Bool = true,
         generatePreview: Bool = true,
-        includeAudio: Bool = true
+        includeAudio: Bool = true,
+        tlsTrustPolicy: RTSPTLSTrustPolicy = .system
     ) {
         self.cameraName = name
         self.url = url
@@ -819,6 +824,7 @@ public final class CameraPipeline: @unchecked Sendable {
         self.enableDetection = enableDetection
         self.generatePreview = generatePreview
         self.includeAudio = includeAudio
+        self.tlsTrustPolicy = tlsTrustPolicy
     }
 
     /// Starts the pipeline. Cancelling the consuming task (or the stream's termination) stops it.
@@ -941,7 +947,7 @@ public final class CameraPipeline: @unchecked Sendable {
 
     private func run(continuation: AsyncStream<PipelineUpdate>.Continuation) async {
         emit(continuation, status: .connecting)
-        let client = RTSPClient(url: url)
+        let client = RTSPClient(url: url, tlsTrustPolicy: tlsTrustPolicy)
         clientBox.set(client)
         defer { clientBox.set(nil) }
         do {

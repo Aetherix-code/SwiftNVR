@@ -7,6 +7,7 @@ public enum CaptureError: Error, LocalizedError, Sendable {
     case rtspTimeout(method: String)
     case unsupportedStream(String)
     case decoder(String)
+    case tlsCertificateCaptureFailed
 
     public var errorDescription: String? {
         switch self {
@@ -29,6 +30,8 @@ public enum CaptureError: Error, LocalizedError, Sendable {
             message
         case .decoder(let message):
             "Video decoder error: \(message)"
+        case .tlsCertificateCaptureFailed:
+            "Could not read the camera's TLS certificate."
         }
     }
 }
@@ -374,8 +377,8 @@ enum SDPParser {
     }
 }
 
-extension Data {
-    init?(hexString: String) {
+public extension Data {
+    public init?(hexString: String) {
         let trimmed = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count % 2 == 0 else { return nil }
         var data = Data(capacity: trimmed.count / 2)
@@ -387,6 +390,11 @@ extension Data {
             index = next
         }
         self = data
+    }
+
+    /// Lowercase hex representation (e.g. a SHA-256 fingerprint).
+    public var hexString: String {
+        map { String(format: "%02x", $0) }.joined()
     }
 }
 

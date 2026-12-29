@@ -262,6 +262,7 @@ final class MockRTSPCamera: @unchecked Sendable {
     /// test can exercise RTCP feedback afterwards.
     private let closeAfterSend: Bool
     private let nonce = "3f8a1c2b9d4e5f60718293a4b5c6d7e8"
+    private let extraSDPLines: [String]
     private let lock = NSLock()
     private var connections: [NWConnection] = []
     private var receivedFrames: [(channel: Int, payload: Data)] = []
@@ -274,7 +275,8 @@ final class MockRTSPCamera: @unchecked Sendable {
         audio: Audio? = nil,
         respondToDescribe: Bool = true,
         closeAfterSend: Bool = true,
-        parameters: NWParameters = .tcp
+        parameters: NWParameters = .tcp,
+        extraSDPLines: [String] = []
     ) throws {
         self.sps = sps
         self.pps = pps
@@ -283,6 +285,7 @@ final class MockRTSPCamera: @unchecked Sendable {
         self.audio = audio
         self.respondToDescribe = respondToDescribe
         self.closeAfterSend = closeAfterSend
+        self.extraSDPLines = extraSDPLines
         self.listener = try NWListener(using: parameters, on: .any)
     }
 
@@ -474,6 +477,7 @@ final class MockRTSPCamera: @unchecked Sendable {
             if let audio {
                 lines += audio.sdpLines
             }
+            lines += extraSDPLines
             lines.append("")
             let sdp = lines.joined(separator: "\r\n")
             respond(connection, cseq: cseq, headers: ["Content-Type": "application/sdp"], body: Data(sdp.utf8))
@@ -667,6 +671,64 @@ struct CaptureTests {
         let secure = RTSPClient.makeParameters(isTLS: true)
         let hasSecureTLS = secure.defaultProtocolStack.applicationProtocols.contains { $0 is NWProtocolTLS.Options }
         #expect(hasSecureTLS)
+    }
+
+    @Test("TLS trust policies round-trip through their stored form")
+    func rtspTLSTrustStoredValues() {
+        #expect(RTSPTLSTrustPolicy.fromStoredValue(nil) == .system)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue("") == .system)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue("garbage") == .system)
+
+        let digest = Data(repeating: 0xAB, count: 32)
+        let pin = RTSPTLSTrustPolicy.pinnedSHA256(digest)
+        #expect(pin.storedValue == "pinned:" + digest.hexString)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue(pin.storedValue) == pin)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue("pinned:nothex") == .system)
+        #expect(RTSPTLSTrustPolicy.fromStoredValue("pinned:" + Data([0x01]).hexString) == .system)
+
+        let untrusted = RTSPTLSTrustPolicy.allowUntrusted
+        #expect(untrusted.storedValue == "untrusted")
+        #expect(RTSPTLSTrustPolicy.fromStoredValue(untrusted.storedValue) == untrusted)
+        #expect(RTSPTLSTrustPolicy.system.storedValue == "system")
+    }
+
+    @Test("rtsps URLs requesting SRTP fail fast with a clear error")
+    func rtspsEnableSrtpRejected() async throws {
+        let client = RTSPClient(url: try RTSPURL("rtsps://127.0.0.1:1/cam?enableSrtp"))
+        defer { client.stop() }
+        do {
+            _ = try await client.start()
+            Issue.record("Expected an SRTP-requesting URL to be rejected before connecting")
+        } catch CaptureError.unsupportedStream(let message) {
+            #expect(message.contains("enableSrtp"))
+        } catch {
+            Issue.record("Expected unsupportedStream, got \(error)")
+        }
+    }
+
+    @Test("SDP advertising a=crypto (SRTP) is rejected instead of decoding ciphertext")
+    func srtpSDPRejected() async throws {
+        let stream = try H264TestEncoder.makeStream(frameCount: 1)
+        let packets = makeRTPPackets(for: stream)
+        let camera = try MockRTSPCamera(
+            sps: stream.sps,
+            pps: stream.pps,
+            rtpPackets: packets,
+            extraSDPLines: ["a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
+        )
+        let port = try await camera.start()
+        defer { camera.stop() }
+
+        let client = RTSPClient(url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"))
+        defer { client.stop() }
+        do {
+            _ = try await client.start()
+            Issue.record("Expected an SRTP-negotiating SDP to be rejected")
+        } catch CaptureError.unsupportedStream(let message) {
+            #expect(message.contains("SRTP"))
+        } catch {
+            Issue.record("Expected unsupportedStream, got \(error)")
+        }
     }
 
     @Test("Digest authorization matches the RFC 2617 example")
@@ -1141,6 +1203,10 @@ struct CaptureTests {
         #expect(info.control == "trackID=0")
         let packet = try await pinnedClient.nextPacket()
         #expect(packet != nil)
+
+        // The pin-capture probe reads the same self-signed leaf certificate without trusting it.
+        let capturedPin = try await RTSPClient.captureTLSPin(url: url)
+        #expect(capturedPin == identity.sha256)
     }
 }
 

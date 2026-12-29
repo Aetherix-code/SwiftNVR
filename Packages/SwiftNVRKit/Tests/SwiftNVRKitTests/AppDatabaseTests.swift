@@ -124,6 +124,8 @@ struct AppDatabaseTests {
         camera.useONVIFMotionTrigger = true
         camera.homeKitEnabled = true
         camera.homeKitAID = 7
+        let pin = Data(repeating: 0xCD, count: 32)
+        camera.rtspTLSTrust = .pinnedSHA256(pin)
         try db.saveCamera(camera)
 
         let reloaded = try #require(try db.fetchCameras().first)
@@ -142,6 +144,7 @@ struct AppDatabaseTests {
         #expect(reloaded.useONVIFMotionTrigger)
         #expect(reloaded.homeKitEnabled)
         #expect(reloaded.homeKitAID == 7)
+        #expect(reloaded.rtspTLSTrust == .pinnedSHA256(pin))
         #expect(reloaded.isLive)
 
         var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())
