@@ -21,6 +21,7 @@ struct CameraEditorView: View {
     @State private var recordingMode: RecordingMode = .off
     @State private var useONVIFMotionTrigger = false
     @State private var homeKitEnabled: Bool = false
+    @State private var isDoorbell = false
     @State private var tlsModeIndex = 0
     @State private var tlsPin = ""
     @State private var fetchingPin = false
@@ -395,7 +396,47 @@ struct CameraEditorView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text3)
                     .lineSpacing(1)
+                if homeKitEnabled {
+                    Rectangle().fill(Theme.line).frame(height: 1)
+                    InlineSwitchRow(
+                        label: "Video doorbell (ring button)",
+                        isOn: $isDoorbell,
+                        tint: Theme.blue,
+                        showsDivider: false
+                    )
+                    Text("Adds a HomeKit Doorbell service. Button presses are read from the camera's ONVIF Visitor event and trigger a doorbell notification and HKSV recording.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                        .lineSpacing(1)
+                    if isDoorbell {
+                        doorbellStatusText
+                    }
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var doorbellStatusText: some View {
+        let status = model.doorbellTriggerStatuses[cameraID]
+        switch status {
+        case .connected:
+            Text("Doorbell trigger connected — ONVIF Visitor events will ring HomeKit.")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.green)
+                .lineSpacing(1)
+        case .connecting:
+            Text("Connecting to the camera's ONVIF event service…")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.text3)
+                .lineSpacing(1)
+        case .unavailable(let reason):
+            Text("Doorbell trigger unavailable: \(reason)")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.red)
+                .lineSpacing(1)
+        case nil:
+            EmptyView()
         }
     }
 
@@ -522,6 +563,7 @@ struct CameraEditorView: View {
         recordingMode = camera.recordingMode
         useONVIFMotionTrigger = camera.useONVIFMotionTrigger
         homeKitEnabled = camera.homeKitEnabled
+        isDoorbell = camera.isDoorbell
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
         useCustomDetection = camera.hasCustomDetection
         customObjects = Camera.normalizedObjects(resolved.enabledObjects)
@@ -574,7 +616,8 @@ struct CameraEditorView: View {
                 recordingMode: recordingMode,
                 useONVIFMotionTrigger: useONVIFMotionTrigger,
                 homeKitEnabled: homeKitEnabled,
-                rtspTLSTrust: tlsPolicy
+                rtspTLSTrust: tlsPolicy,
+                isDoorbell: homeKitEnabled && isDoorbell
             )
             dismiss()
         } catch {

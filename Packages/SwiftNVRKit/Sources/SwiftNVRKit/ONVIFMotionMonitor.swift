@@ -36,6 +36,8 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
     private let password: String
     private let onState: @Sendable (ONVIFTriggerState) -> Void
     private let onMotion: @Sendable (Bool) -> Void
+    /// Called on the rising edge of a doorbell/visitor event (Reolink `Visitor` topic).
+    private let onDoorbell: (@Sendable () -> Void)?
     private let session: URLSession
     private let lock = NSLock()
     private var stopped = false
@@ -45,13 +47,15 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
         username: String,
         password: String,
         onState: @escaping @Sendable (ONVIFTriggerState) -> Void,
-        onMotion: @escaping @Sendable (Bool) -> Void
+        onMotion: @escaping @Sendable (Bool) -> Void,
+        onDoorbell: (@Sendable () -> Void)? = nil
     ) {
         self.host = host
         self.username = username
         self.password = password
         self.onState = onState
         self.onMotion = onMotion
+        self.onDoorbell = onDoorbell
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 35
         configuration.timeoutIntervalForResource = 120
@@ -145,6 +149,8 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
     private func pullLoop(subscriptionURL: URL) async -> PullLoopOutcome {
         var lastMotion: Bool?
         var lastTrueReport = Date.distantPast
+        var lastVisitor: Bool?
+        var lastDoorbellReport = Date.distantPast
         var lastPullSuccess = Date()
         var hadSuccessfulPull = false
         var renewDue = Date().addingTimeInterval(Self.renewInterval)
@@ -165,7 +171,8 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
                 let data = try await pullMessages(subscriptionURL: subscriptionURL)
                 lastPullSuccess = Date()
                 hadSuccessfulPull = true
-                let states = ONVIFSOAPParser.parseMotionStates(from: data)
+                let parsed = ONVIFSOAPParser.parseNotificationStates(from: data)
+                let states = parsed.motion
                 for state in states {
                     if state {
                         // Tapo streams repeated IsMotion=true notifications while motion
@@ -182,8 +189,23 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
                         onMotion(false)
                     }
                 }
+                for state in parsed.visitor {
+                    if state {
+                        // Reolink reports doorbell presses as MyRuleDetector/Visitor State=true
+                        // followed by State=false (there is no separate button topic). Ring once
+                        // per press: a repeated true within the debounce window is ignored.
+                        let now = Date()
+                        if lastVisitor != true || now.timeIntervalSince(lastDoorbellReport) >= 8 {
+                            lastVisitor = true
+                            lastDoorbellReport = now
+                            onDoorbell?()
+                        }
+                    } else {
+                        lastVisitor = false
+                    }
+                }
                 // Some cameras answer an empty PullMessages immediately; avoid a tight loop.
-                if states.isEmpty, Date().timeIntervalSince(started) < 0.5 {
+                if parsed.motion.isEmpty, parsed.visitor.isEmpty, Date().timeIntervalSince(started) < 0.5 {
                     try? await Task.sleep(for: .milliseconds(300))
                 }
             } catch {
@@ -531,15 +553,33 @@ enum ONVIFSOAPParser {
         return decodeEntities(reason)
     }
 
-    /// Motion states from ONVIF PullMessages notifications, in order. Only motion-related
-    /// topics are considered; both `IsMotion` (CellMotionDetector/Motion) and `State`
-    /// (VideoSource/MotionAlarm) boolean items are understood.
-    static func parseMotionStates(from data: Data) -> [Bool] {
+    /// Motion and doorbell states parsed from one PullMessages response, in order.
+    struct NotificationStates {
+        var motion: [Bool] = []
+        var visitor: [Bool] = []
+    }
+
+    /// All recognized event states from ONVIF PullMessages notifications, in order.
+    static func parseNotificationStates(from data: Data) -> NotificationStates {
         let delegate = NotificationParser()
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.parse()
-        return delegate.states
+        return NotificationStates(motion: delegate.states, visitor: delegate.visitorStates)
+    }
+
+    /// Motion states from ONVIF PullMessages notifications, in order. Only motion-related
+    /// topics are considered; both `IsMotion` (CellMotionDetector/Motion) and `State`
+    /// (VideoSource/MotionAlarm) boolean items are understood.
+    static func parseMotionStates(from data: Data) -> [Bool] {
+        parseNotificationStates(from: data).motion
+    }
+
+    /// Doorbell/visitor states from ONVIF PullMessages notifications, in order. Reolink
+    /// doorbells report button presses as `RuleEngine/MyRuleDetector/Visitor` with a boolean
+    /// `State`.
+    static func parseVisitorStates(from data: Data) -> [Bool] {
+        parseNotificationStates(from: data).visitor
     }
 
     private static func firstCapture(pattern: String, in text: String) -> String? {
@@ -567,6 +607,7 @@ private final class NotificationParser: NSObject, XMLParserDelegate {
     }
 
     var states: [Bool] = []
+    var visitorStates: [Bool] = []
     private var current: Notification?
     private var elementStack: [String] = []
     private var topicText = ""
@@ -612,6 +653,12 @@ private final class NotificationParser: NSObject, XMLParserDelegate {
                         ?? current.items.values.first(where: { Self.parseBool($0) != nil })
                     if let raw, let value = Self.parseBool(raw) {
                         states.append(value)
+                    }
+                } else if topic.contains("visitor") || topic.contains("doorbell") {
+                    let raw = current.items["State"]
+                        ?? current.items.values.first(where: { Self.parseBool($0) != nil })
+                    if let raw, let value = Self.parseBool(raw) {
+                        visitorStates.append(value)
                     }
                 }
             }

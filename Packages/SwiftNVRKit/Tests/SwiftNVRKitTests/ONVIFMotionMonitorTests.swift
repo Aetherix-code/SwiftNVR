@@ -84,6 +84,42 @@ struct ONVIFMotionMonitorTests {
         #expect(ONVIFSOAPParser.parseMotionStates(from: Data(xml.utf8)) == [true, false])
     }
 
+    @Test("parses Reolink doorbell Visitor events and ignores other detectors")
+    func parsesVisitorNotifications() {
+        let xml = """
+        <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
+          <SOAP-ENV:Body><tev:PullMessagesResponse>
+            <wsnt:NotificationMessage>
+              <wsnt:Topic>tns1:RuleEngine/MyRuleDetector/Visitor</wsnt:Topic>
+              <wsnt:Message><tt:Message PropertyOperation="Initialized" UtcTime="2026-12-29T12:03:11Z"><tt:Data><tt:SimpleItem Name="State" Value="false"/></tt:Data></tt:Message></wsnt:Message>
+            </wsnt:NotificationMessage>
+            <wsnt:NotificationMessage>
+              <wsnt:Topic>tns1:RuleEngine/MyRuleDetector/PeopleDetect</wsnt:Topic>
+              <wsnt:Message><tt:Message><tt:Data><tt:SimpleItem Name="State" Value="true"/></tt:Data></tt:Message></wsnt:Message>
+            </wsnt:NotificationMessage>
+            <wsnt:NotificationMessage>
+              <wsnt:Topic>tns1:RuleEngine/MyRuleDetector/Visitor</wsnt:Topic>
+              <wsnt:Message><tt:Message><tt:Data><tt:SimpleItem Name="State" Value="true"/></tt:Data></tt:Message></wsnt:Message>
+            </wsnt:NotificationMessage>
+            <wsnt:NotificationMessage>
+              <wsnt:Topic>tns1:RuleEngine/MyRuleDetector/Visitor</wsnt:Topic>
+              <wsnt:Message><tt:Message><tt:Data><tt:SimpleItem Name="State" Value="false"/></tt:Data></tt:Message></wsnt:Message>
+            </wsnt:NotificationMessage>
+            <wsnt:NotificationMessage>
+              <wsnt:Topic>tns1:RuleEngine/CellMotionDetector/Motion</wsnt:Topic>
+              <wsnt:Message><tt:Message><tt:Data><tt:SimpleItem Name="IsMotion" Value="true"/></tt:Data></tt:Message></wsnt:Message>
+            </wsnt:NotificationMessage>
+          </tev:PullMessagesResponse></SOAP-ENV:Body>
+        </SOAP-ENV:Envelope>
+        """
+        let data = Data(xml.utf8)
+        #expect(ONVIFSOAPParser.parseVisitorStates(from: data) == [false, true, false])
+        #expect(ONVIFSOAPParser.parseMotionStates(from: data) == [true])
+        let combined = ONVIFSOAPParser.parseNotificationStates(from: data)
+        #expect(combined.visitor == [false, true, false])
+        #expect(combined.motion == [true])
+    }
+
     @Test("detects SOAP faults returned with an HTTP 200 status")
     func detectsSOAPFault() {
         let xml = """

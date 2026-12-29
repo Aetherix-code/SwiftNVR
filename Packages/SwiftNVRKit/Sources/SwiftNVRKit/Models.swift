@@ -231,6 +231,10 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     /// controllers key stored HomeKit Secure Video clips by aid, so positional
     /// numbering would move recordings to the wrong camera when the set changes.
     public var homeKitAID: Int?
+    /// When true the HomeKit accessory is built as a video doorbell (adds the Doorbell service
+    /// and exposes button presses to HomeKit). The button event source is an ONVIF doorbell
+    /// event on the camera.
+    public var isDoorbell: Bool
 
     public init(
         id: String,
@@ -252,7 +256,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         useONVIFMotionTrigger: Bool = false,
         homeKitEnabled: Bool = false,
         homeKitAID: Int? = nil,
-        rtspTLSTrust: RTSPTLSTrustPolicy = .system
+        rtspTLSTrust: RTSPTLSTrustPolicy = .system,
+        isDoorbell: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -274,6 +279,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.homeKitEnabled = homeKitEnabled
         self.homeKitAID = homeKitAID
         self.rtspTLSTrust = rtspTLSTrust
+        self.isDoorbell = isDoorbell
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }

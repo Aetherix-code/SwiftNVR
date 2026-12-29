@@ -306,6 +306,49 @@ struct HAPCameraProfileTests {
         #expect(iid(single, serviceType: "110", characteristicType: "118") == iid(expanded, serviceType: "110", characteristicType: "118"))
     }
 
+    @Test("doorbell cameras add the Doorbell service and advertise the doorbell trigger")
+    func doorbellAccessory() throws {
+        let identity = makeTestIdentity()
+        let plain = HAPCameraAccessorySpec(id: "cam-1", name: "Porch", streamCount: 2)
+        let doorbell = HAPCameraAccessorySpec(id: "cam-2", name: "Doorbell", streamCount: 2, isDoorbell: true)
+        let database = HAPCameraAccessoryBuilder.bridgeDatabase(identity: identity, cameras: [plain, doorbell])
+        let plainAccessory = database.accessories[1]
+        let doorbellAccessory = database.accessories[2]
+
+        func triggers(_ accessory: HAPAccessory) throws -> Data? {
+            let target = try #require(characteristic(accessory, serviceType: "204", characteristicType: "205"))
+            guard case .string(let base64)? = target.value,
+                  let data = Data(base64Encoded: base64) else { return nil }
+            let outer = try TLV8(data: data)
+            return outer.value(ofType: 0x02)
+        }
+
+        // Existing camera: no Doorbell service, motion trigger only.
+        #expect(plainAccessory.services.first(where: { $0.type == "121" }) == nil)
+        #expect(try triggers(plainAccessory) == Data([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+
+        // Doorbell: Doorbell service last, linked to the first stream service.
+        let doorbellService = try #require(doorbellAccessory.services.first(where: { $0.type == "121" }))
+        #expect(doorbellAccessory.services.last?.type == "121")
+        let primaryStream = try #require(doorbellAccessory.services.first(where: { $0.type == "110" }))
+        #expect(doorbellService.linkedServices == [primaryStream.iid])
+        #expect(characteristicTypes(doorbellAccessory, serviceType: "121") == ["73"])
+        let switchEvent = try #require(characteristic(doorbellAccessory, serviceType: "121", characteristicType: "73"))
+        #expect(switchEvent.format == .uint8)
+        #expect(switchEvent.perms == [.pairedRead, .notify])
+        #expect(switchEvent.value == .int(0))
+        #expect(try triggers(doorbellAccessory) == Data([0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
+
+        // Adding the Doorbell service does not shift existing camera IIDs.
+        func iid(_ accessory: HAPAccessory, serviceType: String, characteristicType: String) -> Int? {
+            accessory.services.first(where: { $0.type == serviceType })?
+                .characteristics.first(where: { $0.type == characteristicType })?.iid
+        }
+        #expect(iid(doorbellAccessory, serviceType: "85", characteristicType: "22") == iid(plainAccessory, serviceType: "85", characteristicType: "22"))
+        #expect(iid(doorbellAccessory, serviceType: "204", characteristicType: "205") == iid(plainAccessory, serviceType: "204", characteristicType: "205"))
+        #expect(iid(doorbellAccessory, serviceType: "110", characteristicType: "118") == iid(plainAccessory, serviceType: "110", characteristicType: "118"))
+    }
+
     @Test("camera services expose the expected characteristics, formats and permissions")
     func cameraServiceCharacteristics() throws {
         let identity = makeTestIdentity()

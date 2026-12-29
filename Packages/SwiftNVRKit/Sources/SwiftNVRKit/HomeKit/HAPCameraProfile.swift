@@ -164,6 +164,9 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
     /// matching Scrypted, eight stream slots are advertised so multiple Apple devices never
     /// collide with a "Camera in use" error.
     public var streamCount: Int
+    /// When true the accessory also exposes the HomeKit Doorbell service (button press events)
+    /// and advertises the doorbell recording trigger.
+    public var isDoorbell: Bool
 
     public static let defaultStreamCount = 8
 
@@ -176,7 +179,8 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
         serialNumber: String? = nil,
         streaming: HAPLegacyStreamingProfile = .default,
         aid: Int? = nil,
-        streamCount: Int = HAPCameraAccessorySpec.defaultStreamCount
+        streamCount: Int = HAPCameraAccessorySpec.defaultStreamCount,
+        isDoorbell: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -187,6 +191,7 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
         self.streaming = streaming
         self.aid = aid
         self.streamCount = streamCount
+        self.isDoorbell = isDoorbell
     }
 }
 
@@ -308,7 +313,8 @@ public enum HAPCameraAccessoryBuilder {
         // motion sensor, HDS transport and recording services remain stable for controllers that
         // cached the earlier single-stream accessory database. Extra simultaneous stream slots
         // are appended after the recording service.
-        services.append(makeRTPStreamService())
+        let primaryStream = makeRTPStreamService()
+        services.append(primaryStream)
 
         // Microphone (HAP cameras expose audio input; live audio is carried in the RTP stream).
         let microphone = builder.service(HAPServiceType.microphone) { node in
@@ -387,7 +393,9 @@ public enum HAPCameraAccessoryBuilder {
                 ),
                 node.characteristic(
                     HAPCharacteristicType.supportedCameraRecordingConfiguration, [.pairedRead, .notify], .tlv8,
-                    value: .string(HKSVRecordingCapabilities.supportedCameraRecordingConfiguration().base64EncodedString())
+                    value: .string(HKSVRecordingCapabilities.supportedCameraRecordingConfiguration(
+                        eventTriggerOptions: spec.isDoorbell ? 0x03 : 0x01
+                    ).base64EncodedString())
                 ),
                 node.characteristic(
                     HAPCharacteristicType.supportedVideoRecordingConfiguration, [.pairedRead, .notify], .tlv8,
@@ -406,6 +414,24 @@ public enum HAPCameraAccessoryBuilder {
             for _ in 1..<streamCount {
                 services.append(makeRTPStreamService())
             }
+        }
+
+        if spec.isDoorbell {
+            // Doorbell (HAP 121): button presses are notified through ProgrammableSwitchEvent.
+            // Appended last so existing camera IIDs stay unchanged; linked to the camera stream
+            // service as HomeKit expects for a video doorbell.
+            let doorbell = builder.service(
+                HAPServiceType.doorbell,
+                linkedServices: [primaryStream.iid]
+            ) { node in
+                [
+                    node.characteristic(
+                        HAPCharacteristicType.programmableSwitchEvent, [.pairedRead, .notify], .uint8,
+                        value: .int(0), minValue: 0, maxValue: 2, minStep: 1
+                    ),
+                ]
+            }
+            services.append(doorbell)
         }
 
         return HAPAccessory(aid: aid, services: services)

@@ -49,6 +49,7 @@ public enum HAPServiceType {
     public static let motionSensor = "85"
     public static let microphone = "112"
     public static let speaker = "113"
+    public static let doorbell = "121"
 }
 
 /// Apple-defined HAP characteristic types used by the bridge and camera profiles.
@@ -68,6 +69,7 @@ public enum HAPCharacteristicType {
     public static let active = "B0"
     public static let statusActive = "75"
     public static let motionDetected = "22"
+    public static let programmableSwitchEvent = "73"
 
     // Camera RTP Stream Management
     public static let supportedVideoStreamConfiguration = "114"

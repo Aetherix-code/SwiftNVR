@@ -333,6 +333,9 @@ final class AppModel {
     @ObservationIgnored private var cachedTodayStart = Date.distantPast
     @ObservationIgnored private var cachedTodayEnd = Date.distantPast
     @ObservationIgnored private var onvifMonitors: [String: ONVIFMonitorHandle] = [:]
+    @ObservationIgnored private var doorbellMonitors: [String: ONVIFMonitorHandle] = [:]
+    /// Connection state of each doorbell camera's ONVIF visitor-event monitor.
+    var doorbellTriggerStatuses: [String: ONVIFTriggerState] = [:]
     @ObservationIgnored private var onvifMotionActive: [String: Bool] = [:]
     @ObservationIgnored private var onvifStopTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var homeKitServer: HAPServer?
@@ -342,6 +345,7 @@ final class AppModel {
     @ObservationIgnored private var homeKitGeneration = 0
     @ObservationIgnored private var homeKitMotionIIDs: [String: (aid: Int, iid: Int)] = [:]
     @ObservationIgnored private var homeKitMotionState: [String: Bool] = [:]
+    @ObservationIgnored private var homeKitDoorbellIIDs: [String: (aid: Int, iid: Int)] = [:]
     @ObservationIgnored private let homeKitMediaRouter = HomeKitMediaRouter()
     @ObservationIgnored private var homeKitDataStreamServer: HAPDataStreamServer?
     @ObservationIgnored private var homeKitDataStreamHandler: HKSVRecordingDataStreamHandler?
@@ -464,6 +468,12 @@ final class AppModel {
             handle.task.cancel()
         }
         onvifMonitors.removeAll()
+        for handle in doorbellMonitors.values {
+            handle.monitor.stop()
+            handle.task.cancel()
+        }
+        doorbellMonitors.removeAll()
+        doorbellTriggerStatuses = [:]
         for task in onvifStopTasks.values { task.cancel() }
         onvifStopTasks.removeAll()
         for task in reconnectTasks.values { task.cancel() }
@@ -869,6 +879,7 @@ final class AppModel {
         homeKitDelegate = nil
         homeKitMotionIIDs = [:]
         homeKitMotionState = [:]
+        homeKitDoorbellIIDs = [:]
         homeKitMediaRouter.removeAll()
         guard generation == homeKitGeneration, homeKitBridge.enabled else {
             if generation == homeKitGeneration {
@@ -961,6 +972,7 @@ final class AppModel {
             homeKitServer = server
             homeKitDelegate = delegate
             homeKitMotionIIDs = Self.motionCharacteristicIndex(in: accessoryDatabase)
+            homeKitDoorbellIIDs = Self.doorbellCharacteristicIndex(in: accessoryDatabase)
             reconcileHomeKitRecordingPipelines()
             reloadHomeKitFromDatabase()
             let status = await server.currentStatus()
@@ -1038,7 +1050,8 @@ final class AppModel {
                 firmwareRevision: version,
                 serialNumber: camera.id,
                 streaming: .live(resolution: camera.resolution),
-                aid: camera.homeKitAID
+                aid: camera.homeKitAID,
+                isDoorbell: camera.isDoorbell
             )
         }
         return HAPCameraAccessoryBuilder.bridgeDatabase(
@@ -1062,6 +1075,24 @@ final class AppModel {
                 continue
             }
             result[cameraID] = (accessory.aid, motion.iid)
+        }
+        return result
+    }
+
+    private static func doorbellCharacteristicIndex(in database: HAPAccessoryDatabase) -> [String: (aid: Int, iid: Int)] {
+        var result: [String: (aid: Int, iid: Int)] = [:]
+        for accessory in database.accessories where accessory.aid != 1 {
+            let serial = accessory.services
+                .flatMap(\.characteristics)
+                .first { $0.type == HAPCharacteristicType.serialNumber }?
+                .value?
+                .stringValue
+            guard let cameraID = serial,
+                  let doorbell = accessory.services.first(where: { $0.type == HAPServiceType.doorbell }),
+                  let switchEvent = doorbell.characteristics.first(where: { $0.type == HAPCharacteristicType.programmableSwitchEvent }) else {
+                continue
+            }
+            result[cameraID] = (accessory.aid, switchEvent.iid)
         }
         return result
     }
@@ -1196,6 +1227,18 @@ final class AppModel {
         homeKitDelegate?.setValue(.bool(active), aid: target.aid, iid: target.iid)
         Task {
             await server.notify(aid: target.aid, iid: target.iid, value: .bool(active))
+        }
+    }
+
+    /// Fires the HomeKit Doorbell service's ProgrammableSwitchEvent (0 = single press) so the
+    /// Home app shows a doorbell notification and the hub pulls an HKSV doorbell clip.
+    private func notifyHomeKitDoorbellPress(cameraID: String) {
+        guard let server = homeKitServer,
+              let target = homeKitDoorbellIIDs[cameraID] else { return }
+        homeKitLog.notice("doorbell notify camera=\(cameraID, privacy: .public) aid=\(target.aid, privacy: .public) iid=\(target.iid, privacy: .public)")
+        homeKitDelegate?.setValue(.int(0), aid: target.aid, iid: target.iid)
+        Task {
+            await server.notify(aid: target.aid, iid: target.iid, value: .int(0))
         }
     }
 
@@ -1609,6 +1652,9 @@ final class AppModel {
         pipeline.setPreviewMaxDimension(previewMaxDimension(for: camera.id))
         pipeline.setAudioPreviewActive(isAudioPreviewCamera(camera.id))
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
+        if camera.isDoorbell {
+            startDoorbellMonitor(for: camera)
+        }
         // A camera that came online after the bridge started (or reconnected) needs its HKSV
         // recording pipeline armed and its decoded frames tapped.
         if homeKitDelegate != nil {
@@ -1626,6 +1672,48 @@ final class AppModel {
     }
 
     // MARK: - ONVIF motion trigger
+
+    /// Subscribes to the camera's ONVIF events for the Reolink-style `Visitor` doorbell topic.
+    /// Runs for every doorbell camera independently of local detection/recording settings so a
+    /// button press fires the HomeKit Doorbell service (and HKSV doorbell recording) even when
+    /// SwiftNVR only acts as a HomeKit bridge.
+    private func startDoorbellMonitor(for camera: Camera) {
+        stopDoorbellMonitor(for: camera.id)
+        guard camera.isDoorbell,
+              let url = try? RTSPURL(camera.rtspURL) else { return }
+        let cameraID = camera.id
+        let monitor = ONVIFMotionMonitor(
+            host: url.host,
+            username: url.username ?? "",
+            password: url.password ?? "",
+            onState: { [weak self] state in
+                Task { @MainActor [weak self] in
+                    guard let self, self.camera(withID: cameraID) != nil else { return }
+                    homeKitLog.notice("doorbell ONVIF state camera=\(cameraID, privacy: .public) state=\(String(describing: state), privacy: .public)")
+                    self.doorbellTriggerStatuses[cameraID] = state
+                }
+            },
+            onMotion: { _ in },
+            onDoorbell: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, let camera = self.camera(withID: cameraID), camera.isDoorbell else { return }
+                    homeKitLog.notice("doorbell press camera=\(cameraID, privacy: .public)")
+                    self.notifyHomeKitDoorbellPress(cameraID: cameraID)
+                }
+            }
+        )
+        doorbellTriggerStatuses[cameraID] = .connecting
+        let task = Task { await monitor.run() }
+        doorbellMonitors[cameraID] = ONVIFMonitorHandle(monitor: monitor, task: task)
+    }
+
+    private func stopDoorbellMonitor(for cameraID: String) {
+        if let handle = doorbellMonitors.removeValue(forKey: cameraID) {
+            handle.monitor.stop()
+            handle.task.cancel()
+        }
+        doorbellTriggerStatuses[cameraID] = nil
+    }
 
     private func startONVIFMonitor(for camera: Camera) {
         stopONVIFMonitor(for: camera.id)
@@ -1774,6 +1862,7 @@ final class AppModel {
         pipelines.removeValue(forKey: cameraID)?.task.cancel()
         stopDetectionPipeline(for: cameraID, finalize: false)
         stopONVIFMonitor(for: cameraID)
+        stopDoorbellMonitor(for: cameraID)
         audioPlayers.removeValue(forKey: cameraID)?.reset()
         finalizeOpenEvents(for: cameraID)
         frameStore.remove(cameraID)
@@ -2247,7 +2336,8 @@ final class AppModel {
         recordingMode: RecordingMode,
         useONVIFMotionTrigger: Bool,
         homeKitEnabled: Bool = false,
-        rtspTLSTrust: RTSPTLSTrustPolicy = .system
+        rtspTLSTrust: RTSPTLSTrustPolicy = .system,
+        isDoorbell: Bool = false
     ) throws {
         guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2280,6 +2370,7 @@ final class AppModel {
         cameras[index].recordingMode = recordingMode
         cameras[index].useONVIFMotionTrigger = useONVIFMotionTrigger
         cameras[index].homeKitEnabled = homeKitEnabled
+        cameras[index].isDoorbell = isDoorbell
         // Keep system trust unless the camera actually uses TLS, so a stray stored pin cannot
         // weaken an unencrypted stream's (non-existent) verification.
         cameras[index].rtspTLSTrust = cameras[index].usesTLS ? rtspTLSTrust : .system
@@ -2323,10 +2414,18 @@ final class AppModel {
             handle.pipeline.settings.update(effectiveSettings(for: updated))
         }
 
-        if previous.homeKitEnabled != homeKitEnabled || previous.name != trimmedName {
+        if previous.homeKitEnabled != homeKitEnabled || previous.name != trimmedName
+            || previous.isDoorbell != updated.isDoorbell {
             homeKitBridge.configNumber += 1
             persistHomeKitBridge()
             applyHomeKitBridge()
+        }
+        if previous.isDoorbell != updated.isDoorbell {
+            if updated.isDoorbell {
+                startDoorbellMonitor(for: updated)
+            } else {
+                stopDoorbellMonitor(for: id)
+            }
         }
     }
 
@@ -2346,6 +2445,7 @@ final class AppModel {
         let hadHomeKit = cameras.first(where: { $0.id == id })?.homeKitEnabled ?? false
         homeKitHKSVStates.removeValue(forKey: id)
         homeKitMotionIIDs.removeValue(forKey: id)
+        homeKitDoorbellIIDs.removeValue(forKey: id)
         try? database.deleteHomeKitCameraRecordingState(cameraID: id)
         for event in events where event.cameraID == id {
             if let path = event.snapshotPath { SnapshotStore.delete(path: path) }

@@ -124,6 +124,7 @@ struct AppDatabaseTests {
         camera.useONVIFMotionTrigger = true
         camera.homeKitEnabled = true
         camera.homeKitAID = 7
+        camera.isDoorbell = true
         let pin = Data(repeating: 0xCD, count: 32)
         camera.rtspTLSTrust = .pinnedSHA256(pin)
         try db.saveCamera(camera)
@@ -145,6 +146,7 @@ struct AppDatabaseTests {
         #expect(reloaded.homeKitEnabled)
         #expect(reloaded.homeKitAID == 7)
         #expect(reloaded.rtspTLSTrust == .pinnedSHA256(pin))
+        #expect(reloaded.isDoorbell)
         #expect(reloaded.isLive)
 
         var resolved = reloaded.resolvedDetectionOverride(global: AppSettings())

@@ -56,7 +56,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") && applied.contains("v25") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") && applied.contains("v25") && applied.contains("v26") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -88,7 +88,8 @@ public final class AppDatabase: @unchecked Sendable {
                         useONVIFMotionTrigger INTEGER NOT NULL DEFAULT 0,
                         homeKitEnabled INTEGER NOT NULL DEFAULT 0,
                         homeKitAID INTEGER,
-                        rtspTLSTrust TEXT NOT NULL DEFAULT 'system'
+                        rtspTLSTrust TEXT NOT NULL DEFAULT 'system',
+                        isDoorbell INTEGER NOT NULL DEFAULT 0
                     );
                     CREATE TABLE event (
                         id TEXT PRIMARY KEY,
@@ -624,6 +625,25 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+            if !applied.contains("v26") {
+                try connection.transaction {
+                    // Video doorbell flag: builds the HomeKit accessory with the Doorbell
+                    // service so button presses reach HomeKit.
+                    let cameraTables = try connection.query(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'camera'"
+                    ) { $0.string(0) }
+                    if !cameraTables.isEmpty {
+                        let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                        if !cameraColumns.contains("isDoorbell") {
+                            try connection.execute("ALTER TABLE camera ADD COLUMN isDoorbell INTEGER NOT NULL DEFAULT 0")
+                        }
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v26"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -735,7 +755,7 @@ public final class AppDatabase: @unchecked Sendable {
                 SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
                        detectionObjectsOverride, detectionClassConfidences, detectionMinObjectSizeOverride,
                        detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
-                       homeKitEnabled, homeKitAID, rtspTLSTrust
+                       homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
@@ -764,7 +784,8 @@ public final class AppDatabase: @unchecked Sendable {
                     useONVIFMotionTrigger: row.bool(16),
                     homeKitEnabled: row.bool(17),
                     homeKitAID: row.optionalInt(18),
-                    rtspTLSTrust: RTSPTLSTrustPolicy.fromStoredValue(row.optionalString(19))
+                    rtspTLSTrust: RTSPTLSTrustPolicy.fromStoredValue(row.optionalString(19)),
+                    isDoorbell: row.bool(20)
                 )
             }
         }
@@ -775,8 +796,8 @@ public final class AppDatabase: @unchecked Sendable {
             INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
                                detectionObjectsOverride, detectionClassConfidences, detectionMinObjectSizeOverride,
                                detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
-                               homeKitEnabled, homeKitAID, rtspTLSTrust)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
@@ -788,7 +809,8 @@ public final class AppDatabase: @unchecked Sendable {
                 sendToInbox = excluded.sendToInbox, useONVIFMotionTrigger = excluded.useONVIFMotionTrigger,
                 homeKitEnabled = excluded.homeKitEnabled,
                 homeKitAID = excluded.homeKitAID,
-                rtspTLSTrust = excluded.rtspTLSTrust
+                rtspTLSTrust = excluded.rtspTLSTrust,
+                isDoorbell = excluded.isDoorbell
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -810,6 +832,7 @@ public final class AppDatabase: @unchecked Sendable {
                 .int(camera.homeKitEnabled ? 1 : 0),
                 camera.homeKitAID.map { .int($0) } ?? .null,
                 .text(camera.rtspTLSTrust.storedValue),
+                .int(camera.isDoorbell ? 1 : 0),
             ])
     }
 
