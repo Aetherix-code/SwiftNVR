@@ -137,6 +137,13 @@ struct TalkbackTests {
         // 60 ms at 8 kHz is 480 bytes per packet.
         #expect(muLaw.count >= 1_920)
         #expect(muLaw.count <= 3_840)
+
+        // RTP payloads handed to the decoder are Data slices with a non-zero start index.
+        let padded = Data([0x00, 0x00]) + opusPackets[0]
+        let slice = padded[2...]
+        #expect(slice.startIndex == 2)
+        #expect(HAPTalkbackAudio.opusPacketDurationMs(slice) == 60)
+        #expect((talkback.transcode(opusPacket: slice)?.isEmpty ?? true) == false)
     }
 
     // MARK: Backchannel SDP

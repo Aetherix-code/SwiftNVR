@@ -96,8 +96,9 @@ public final class HAPTalkbackAudio: @unchecked Sendable {
         case 1, 2:
             frameCount = 2
         default:
-            guard packet.count >= 2 else { return nil }
-            frameCount = Int(packet[1] & 0x3F)
+            // RTP payloads are Data slices with a non-zero start index; index relative to it.
+            guard packet.count >= 2, let secondByte = packet.dropFirst().first else { return nil }
+            frameCount = Int(secondByte & 0x3F)
             guard frameCount > 0 else { return nil }
         }
         let totalMs = frameMs * Double(frameCount)
