@@ -327,19 +327,24 @@ struct HAPCameraProfileTests {
         #expect(plainAccessory.services.first(where: { $0.type == "121" }) == nil)
         #expect(try triggers(plainAccessory) == Data([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
 
-        // Doorbell: Speaker + Doorbell services last; Doorbell linked to the first stream service.
+        // Doorbell: Speaker + Doorbell services last; Doorbell is the primary service, linked to
+        // the first stream service. Both carry the required Name characteristic.
         let doorbellService = try #require(doorbellAccessory.services.first(where: { $0.type == "121" }))
         #expect(doorbellAccessory.services.last?.type == "121")
         #expect(doorbellAccessory.services[doorbellAccessory.services.count - 2].type == "113")
-        #expect(characteristicTypes(doorbellAccessory, serviceType: "113") == ["11A", "119"])
+        #expect(doorbellService.primary == true)
+        #expect(plainAccessory.services.allSatisfy { $0.primary != true })
+        #expect(characteristicTypes(doorbellAccessory, serviceType: "113") == ["23", "11A", "119"])
+        #expect(characteristic(doorbellAccessory, serviceType: "113", characteristicType: "23")?.value == .string("Doorbell"))
         #expect(characteristic(doorbellAccessory, serviceType: "113", characteristicType: "11A")?.format == .bool)
         #expect(characteristic(doorbellAccessory, serviceType: "113", characteristicType: "11A")?.value == .bool(false))
         #expect(characteristic(doorbellAccessory, serviceType: "113", characteristicType: "119")?.format == .uint8)
         #expect(characteristic(doorbellAccessory, serviceType: "113", characteristicType: "119")?.value == .int(100))
+        #expect(characteristic(doorbellAccessory, serviceType: "121", characteristicType: "23")?.value == .string("Doorbell"))
         #expect(plainAccessory.services.first(where: { $0.type == "113" }) == nil)
         let primaryStream = try #require(doorbellAccessory.services.first(where: { $0.type == "110" }))
         #expect(doorbellService.linkedServices == [primaryStream.iid])
-        #expect(characteristicTypes(doorbellAccessory, serviceType: "121") == ["73"])
+        #expect(characteristicTypes(doorbellAccessory, serviceType: "121") == ["23", "73"])
         let switchEvent = try #require(characteristic(doorbellAccessory, serviceType: "121", characteristicType: "73"))
         #expect(switchEvent.format == .uint8)
         #expect(switchEvent.perms == [.pairedRead, .notify])
@@ -362,9 +367,11 @@ struct HAPCameraProfileTests {
         let servicesJSON = try #require(doorbellJSON["services"] as? [[String: Any]])
         let speakerJSON = try #require(servicesJSON.first(where: { ($0["type"] as? String) == "113" }))
         let speakerCharacteristics = try #require(speakerJSON["characteristics"] as? [[String: Any]])
-        #expect(speakerCharacteristics.map { $0["type"] as? String } == ["11A", "119"])
-        #expect(speakerCharacteristics.allSatisfy { ($0["perms"] as? [String])?.contains("ev") == true })
+        #expect(speakerCharacteristics.map { $0["type"] as? String } == ["23", "11A", "119"])
+        let notifyTypes = speakerCharacteristics.filter { ($0["perms"] as? [String])?.contains("ev") == true }.map { $0["type"] as? String }
+        #expect(notifyTypes == ["11A", "119"])
         let doorbellJSONService = try #require(servicesJSON.first(where: { ($0["type"] as? String) == "121" }))
+        #expect(doorbellJSONService["primary"] as? Bool == true)
         #expect(doorbellJSONService["linked"] as? [Int] == [primaryStream.iid])
     }
 

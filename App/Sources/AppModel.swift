@@ -767,6 +767,14 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v7: Speaker and Doorbell services carry the required Name characteristic and the
+            // Doorbell service is marked primary (Video Doorbell profile), so HomeKit recognises
+            // the two-way audio and doorbell services.
+            if homeKitBridge.liveProfileVersion < 7 {
+                homeKitBridge.liveProfileVersion = 7
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {

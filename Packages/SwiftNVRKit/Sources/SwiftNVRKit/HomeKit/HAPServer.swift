@@ -897,7 +897,10 @@ public actor HAPServer {
             let database = await delegate.accessoryDatabase()
             do {
                 let json = try database.accessoriesJSONData()
-                Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP accessories read accessories=\(database.accessories.count, privacy: .public) bytes=\(json.count, privacy: .public)")
+                let summary = database.accessories.map { accessory in
+                    "\(accessory.aid):[\(accessory.services.map(\.type).joined(separator: ","))]"
+                }.joined(separator: " ")
+                Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP accessories read accessories=\(database.accessories.count, privacy: .public) bytes=\(json.count, privacy: .public) services=\(summary, privacy: .public)")
                 return RouteResult(response: .hapJSON(json))
             } catch {
                 return RouteResult(response: .internalServerError())
@@ -977,6 +980,7 @@ public actor HAPServer {
         let includePerms = parameters["perms"] == "1"
         let includeType = parameters["type"] == "1"
         let includeEventNotifications = parameters["ev"] == "1"
+        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP read ids=\(idList, privacy: .public)")
 
         let database = await delegate.accessoryDatabase()
         let subscribed = subscriptions[context.connectionID] ?? []
@@ -1119,6 +1123,10 @@ public actor HAPServer {
         for item in body.characteristics where item.value == nil && item.ev == nil {
             return RouteResult(response: .hapStatus(.invalidValueInRequest, httpStatus: 400))
         }
+        let writeSummary = body.characteristics.map { item in
+            "\(item.aid).\(item.iid)\(item.ev != nil ? ":ev" : ""):\(item.value.map { String(describing: $0) } ?? "-")"
+        }.joined(separator: " ")
+        Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").notice("HAP write \(writeSummary, privacy: .public)")
 
         let database = await delegate.accessoryDatabase()
         var outcomes: [WriteOutcome] = []

@@ -418,10 +418,12 @@ public enum HAPCameraAccessoryBuilder {
 
         if spec.isDoorbell {
             // Speaker (HAP 113): advertises two-way audio so the Home app shows the Talk control.
-            // Talkback audio arrives on the live RTP session's audio port and is forwarded to the
-            // camera's ONVIF backchannel. Appended before the Doorbell service for stable IIDs.
+            // Name is a required characteristic of the Speaker service. Talkback audio arrives on
+            // the live RTP session's audio port and is forwarded to the camera's ONVIF backchannel.
+            // Appended before the Doorbell service for stable IIDs.
             let speaker = builder.service(HAPServiceType.speaker) { node in
                 [
+                    node.characteristic(HAPCharacteristicType.name, [.pairedRead], .string, value: .string(spec.name)),
                     node.characteristic(HAPCharacteristicType.mute, [.pairedRead, .pairedWrite, .notify], .bool, value: .bool(false)),
                     node.characteristic(
                         HAPCharacteristicType.volume, [.pairedRead, .pairedWrite, .notify], .uint8,
@@ -431,13 +433,17 @@ public enum HAPCameraAccessoryBuilder {
             }
             services.append(speaker)
 
-            // Doorbell (HAP 121): button presses are notified through ProgrammableSwitchEvent.
-            // Linked to the camera stream service as HomeKit expects for a video doorbell.
+            // Doorbell (HAP 121): the primary service of the video doorbell profile. Name and
+            // ProgrammableSwitchEvent are its required characteristics; button presses notify via
+            // ProgrammableSwitchEvent. Linked to the camera stream service as HomeKit expects for
+            // a video doorbell.
             let doorbell = builder.service(
                 HAPServiceType.doorbell,
+                primary: true,
                 linkedServices: [primaryStream.iid]
             ) { node in
                 [
+                    node.characteristic(HAPCharacteristicType.name, [.pairedRead], .string, value: .string(spec.name)),
                     node.characteristic(
                         HAPCharacteristicType.programmableSwitchEvent, [.pairedRead, .notify], .uint8,
                         value: .int(0), minValue: 0, maxValue: 2, minStep: 1
