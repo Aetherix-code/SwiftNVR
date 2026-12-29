@@ -56,7 +56,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") && applied.contains("v25") && applied.contains("v26") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") && applied.contains("v25") && applied.contains("v26") && applied.contains("v27") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -86,6 +86,8 @@ public final class AppDatabase: @unchecked Sendable {
                         recordingMode TEXT NOT NULL DEFAULT 'off',
                         sendToInbox INTEGER NOT NULL DEFAULT 0,
                         useONVIFMotionTrigger INTEGER NOT NULL DEFAULT 0,
+                        detectionTrigger TEXT NOT NULL DEFAULT 'swiftNVR',
+                        onvifConnection TEXT,
                         homeKitEnabled INTEGER NOT NULL DEFAULT 0,
                         homeKitAID INTEGER,
                         rtspTLSTrust TEXT NOT NULL DEFAULT 'system',
@@ -644,6 +646,28 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v27") {
+                try connection.transaction {
+                    // Detection trigger replaces the events-mode-only ONVIF wake switch.
+                    let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                    if !cameraColumns.isEmpty {
+                        if !cameraColumns.contains("detectionTrigger") {
+                            try connection.execute("ALTER TABLE camera ADD COLUMN detectionTrigger TEXT NOT NULL DEFAULT 'swiftNVR'")
+                            if cameraColumns.contains("useONVIFMotionTrigger") {
+                                try connection.execute("UPDATE camera SET detectionTrigger = 'onvif' WHERE useONVIFMotionTrigger = 1 AND recordingMode = 'events'")
+                            }
+                        }
+                        if !cameraColumns.contains("onvifConnection") {
+                            try connection.execute("ALTER TABLE camera ADD COLUMN onvifConnection TEXT")
+                        }
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v27"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -754,8 +778,8 @@ public final class AppDatabase: @unchecked Sendable {
             try connection.query("""
                 SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
                        detectionObjectsOverride, detectionClassConfidences, detectionMinObjectSizeOverride,
-                       detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
-                       homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell
+                       detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, detectionTrigger,
+                       homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell, onvifConnection
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
@@ -781,7 +805,8 @@ public final class AppDatabase: @unchecked Sendable {
                     detectionURL: row.optionalString(13),
                     recordingMode: RecordingMode(rawValue: row.string(14)) ?? .off,
                     sendToInbox: row.bool(15),
-                    useONVIFMotionTrigger: row.bool(16),
+                    detectionTrigger: DetectionTrigger(rawValue: row.string(16)) ?? .swiftNVR,
+                    onvifConnection: row.optionalString(21).flatMap { try? decode(ONVIFConnection.self, from: $0) },
                     homeKitEnabled: row.bool(17),
                     homeKitAID: row.optionalInt(18),
                     rtspTLSTrust: RTSPTLSTrustPolicy.fromStoredValue(row.optionalString(19)),
@@ -795,9 +820,9 @@ public final class AppDatabase: @unchecked Sendable {
         try connection.run("""
             INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
                                detectionObjectsOverride, detectionClassConfidences, detectionMinObjectSizeOverride,
-                               detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, useONVIFMotionTrigger,
-                               homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, detectionTrigger,
+                               homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell, onvifConnection)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
@@ -806,11 +831,12 @@ public final class AppDatabase: @unchecked Sendable {
                 detectionMinObjectSizeOverride = excluded.detectionMinObjectSizeOverride,
                 detectionFPSOverride = excluded.detectionFPSOverride,
                 rtspURL = excluded.rtspURL, detectionURL = excluded.detectionURL, recordingMode = excluded.recordingMode,
-                sendToInbox = excluded.sendToInbox, useONVIFMotionTrigger = excluded.useONVIFMotionTrigger,
+                sendToInbox = excluded.sendToInbox, detectionTrigger = excluded.detectionTrigger,
                 homeKitEnabled = excluded.homeKitEnabled,
                 homeKitAID = excluded.homeKitAID,
                 rtspTLSTrust = excluded.rtspTLSTrust,
-                isDoorbell = excluded.isDoorbell
+                isDoorbell = excluded.isDoorbell,
+                onvifConnection = excluded.onvifConnection
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -828,11 +854,12 @@ public final class AppDatabase: @unchecked Sendable {
                 camera.detectionURL.map { .text($0) } ?? .null,
                 .text(camera.recordingMode.rawValue),
                 .int(camera.sendToInbox ? 1 : 0),
-                .int(camera.useONVIFMotionTrigger ? 1 : 0),
+                .text(camera.detectionTrigger.rawValue),
                 .int(camera.homeKitEnabled ? 1 : 0),
                 camera.homeKitAID.map { .int($0) } ?? .null,
                 .text(camera.rtspTLSTrust.storedValue),
                 .int(camera.isDoorbell ? 1 : 0),
+                camera.onvifConnection.flatMap { try? encode($0) }.map { .text($0) } ?? .null,
             ])
     }
 

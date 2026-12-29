@@ -124,7 +124,7 @@ struct CameraScreen: View {
         var parts = [model.statusText(for: camera)]
         if !camera.resolution.isEmpty { parts.append(camera.resolution) }
         parts.append("H.264")
-        if !camera.isDetecting { parts.append("Detection off") }
+        if !camera.runsDetection { parts.append("Detection off") }
         return parts.joined(separator: " · ")
     }
 
@@ -296,7 +296,7 @@ struct CameraScreen: View {
                 systemImage: "sparkles",
                 title: "Detect objects",
                 isOn: Binding(
-                    get: { model.camera(withID: camera.id)?.isDetecting ?? false },
+                    get: { model.camera(withID: camera.id)?.runsDetection ?? false },
                     set: { model.setCameraDetecting(camera.id, $0) }
                 ),
                 tint: Theme.blue
@@ -339,7 +339,7 @@ struct CameraScreen: View {
             }
             .padding(.horizontal, 2)
 
-            if !camera.isDetecting {
+            if !camera.runsDetection {
                 Text("Detection is off for this camera.")
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.text3)

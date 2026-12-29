@@ -199,6 +199,38 @@ public struct DetectionOverride: Sendable, Hashable {
     }
 }
 
+/// What starts detection and HomeKit motion for a camera.
+public enum DetectionTrigger: String, Codable, Sendable, CaseIterable {
+    /// SwiftNVR watches the stream continuously.
+    case swiftNVR
+    /// The camera's ONVIF motion event wakes detection, or is forwarded to HomeKit when object
+    /// detection is off.
+    case onvif
+    case off
+}
+
+/// Where and how to reach a camera's ONVIF service.
+public struct ONVIFConnection: Codable, Sendable, Hashable {
+    public var host: String
+    /// Nil tries the common ONVIF ports.
+    public var port: Int?
+    public var username: String
+    public var password: String
+
+    public init(host: String, port: Int? = nil, username: String, password: String) {
+        self.host = host
+        self.port = port
+        self.username = username
+        self.password = password
+    }
+
+    /// The host and login of the camera's stream URL.
+    public static func defaults(forRTSPURL string: String) -> ONVIFConnection? {
+        guard let url = try? RTSPURL(string) else { return nil }
+        return ONVIFConnection(host: url.host, username: url.username ?? "", password: url.password ?? "")
+    }
+}
+
 public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var id: String
     public var name: String
@@ -222,9 +254,9 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var recordingMode: RecordingMode
     /// When true, new detections from this camera are also sent to the Inbox.
     public var sendToInbox: Bool
-    /// When true and recording is "When objects are detected" (events mode), the camera's ONVIF
-    /// motion event wakes the detection pipeline instead of running detection continuously.
-    public var useONVIFMotionTrigger: Bool
+    public var detectionTrigger: DetectionTrigger
+    /// Nil follows the host and login of `rtspURL`.
+    public var onvifConnection: ONVIFConnection?
     /// Whether this camera is exposed through SwiftNVR's HomeKit bridge.
     public var homeKitEnabled: Bool
     /// Stable HAP accessory ID (aid) for this camera. Assigned once, never renumbered:
@@ -253,7 +285,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         detectionURL: String? = nil,
         recordingMode: RecordingMode = .off,
         sendToInbox: Bool = false,
-        useONVIFMotionTrigger: Bool = false,
+        detectionTrigger: DetectionTrigger = .swiftNVR,
+        onvifConnection: ONVIFConnection? = nil,
         homeKitEnabled: Bool = false,
         homeKitAID: Int? = nil,
         rtspTLSTrust: RTSPTLSTrustPolicy = .system,
@@ -275,7 +308,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.detectionURL = detectionURL
         self.recordingMode = recordingMode
         self.sendToInbox = sendToInbox
-        self.useONVIFMotionTrigger = useONVIFMotionTrigger
+        self.detectionTrigger = detectionTrigger
+        self.onvifConnection = onvifConnection
         self.homeKitEnabled = homeKitEnabled
         self.homeKitAID = homeKitAID
         self.rtspTLSTrust = rtspTLSTrust
@@ -283,6 +317,15 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }
+
+    public var runsDetection: Bool { isDetecting && detectionTrigger != .off }
+
+    /// True when the camera's own motion event is what HomeKit sees.
+    public var forwardsCameraMotion: Bool { !isDetecting && detectionTrigger == .onvif }
+
+    public var resolvedONVIFConnection: ONVIFConnection? {
+        onvifConnection ?? ONVIFConnection.defaults(forRTSPURL: rtspURL)
+    }
 
     /// True when the main RTSP URL uses the `rtsps://` (TLS) scheme.
     public var usesTLS: Bool {

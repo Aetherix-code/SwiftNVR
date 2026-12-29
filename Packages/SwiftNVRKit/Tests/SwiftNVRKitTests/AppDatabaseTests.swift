@@ -104,6 +104,32 @@ struct AppDatabaseTests {
         #expect(settings.motionSensitivity == .low)
     }
 
+    @Test("upgrading the previous schema turns the ONVIF wake switch into a detection trigger")
+    func migratesONVIFWakeSwitch() throws {
+        let path = FileManager.default.temporaryDirectory
+            .appendingPathComponent("v26-\(UUID().uuidString).sqlite").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        do {
+            let db = try AppDatabase(path: path)
+            try db.saveCamera(Camera(
+                id: "cam-wake", name: "Gate", model: "RTSP", host: "192.168.1.2", codec: "H.264",
+                rtspURL: "rtsp://192.168.1.2/stream", recordingMode: .events
+            ))
+        }
+        do {
+            let connection = try SQLiteConnection(path: path)
+            try connection.execute("""
+                ALTER TABLE camera DROP COLUMN detectionTrigger;
+                ALTER TABLE camera DROP COLUMN onvifConnection;
+                DELETE FROM schema_migrations WHERE version = 'v27';
+                UPDATE camera SET useONVIFMotionTrigger = 1;
+                """)
+        }
+        let camera = try #require(try AppDatabase(path: path).fetchCameras().first)
+        #expect(camera.detectionTrigger == .onvif)
+        #expect(camera.onvifConnection == nil)
+    }
+
     @Test("cameras persist and can be removed")
     func cameraRoundTrip() throws {
         let db = try AppDatabase(inMemory: true)
@@ -121,7 +147,8 @@ struct AppDatabaseTests {
         camera.detectionURL = "rtsp://user:pass@192.168.1.50/sub"
         camera.recordingMode = .events
         camera.sendToInbox = true
-        camera.useONVIFMotionTrigger = true
+        camera.detectionTrigger = .onvif
+        camera.onvifConnection = ONVIFConnection(host: "192.168.1.50", port: 8000, username: "onvif", password: "secret")
         camera.homeKitEnabled = true
         camera.homeKitAID = 7
         camera.isDoorbell = true
@@ -142,7 +169,8 @@ struct AppDatabaseTests {
         #expect(reloaded.hasSeparateDetectionStream)
         #expect(reloaded.recordingMode == .events)
         #expect(reloaded.sendToInbox)
-        #expect(reloaded.useONVIFMotionTrigger)
+        #expect(reloaded.detectionTrigger == .onvif)
+        #expect(reloaded.onvifConnection == camera.onvifConnection)
         #expect(reloaded.homeKitEnabled)
         #expect(reloaded.homeKitAID == 7)
         #expect(reloaded.rtspTLSTrust == .pinnedSHA256(pin))
@@ -583,6 +611,7 @@ struct AppDatabaseTests {
                 VALUES ('cam-off', 'Garage', 'RTSP', '192.168.1.3', 'H.264', '', 1, 1, 'rtsp://192.168.1.3/stream', 'off', 'off');
                 INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder, rtspURL, recordingMode, homeKitMode)
                 VALUES ('cam-v2', 'Mamad', 'RTSP', '192.168.1.4', 'H.264', '', 1, 2, 'rtsp://192.168.1.4/stream', 'off', 'hksv2');
+                UPDATE camera SET useONVIFMotionTrigger = 1 WHERE id IN ('cam-on', 'cam-off');
                 """)
         }
         let db = try AppDatabase(path: path)
@@ -590,6 +619,9 @@ struct AppDatabaseTests {
         #expect(cameras.first(where: { $0.id == "cam-on" })?.homeKitEnabled == true)
         #expect(cameras.first(where: { $0.id == "cam-off" })?.homeKitEnabled == false)
         #expect(cameras.first(where: { $0.id == "cam-v2" })?.homeKitEnabled == true)
+        // The ONVIF wake switch only ever applied to events recording.
+        #expect(cameras.first(where: { $0.id == "cam-on" })?.detectionTrigger == .onvif)
+        #expect(cameras.first(where: { $0.id == "cam-off" })?.detectionTrigger == .swiftNVR)
         #expect(try db.homeKitCameraRecordingStates().isEmpty)
         try db.saveHomeKitCameraRecordingState(HKSVCameraRecordingState(), cameraID: "cam-on")
         #expect(try db.homeKitCameraRecordingStates()["cam-on"] != nil)

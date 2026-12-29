@@ -19,7 +19,14 @@ struct CameraEditorView: View {
     @State private var minObjectSizeOverride = 0.1
     @State private var fpsIndex = 1
     @State private var recordingMode: RecordingMode = .off
-    @State private var useONVIFMotionTrigger = false
+    @State private var detectionTrigger: DetectionTrigger = .swiftNVR
+    @State private var onvifHost = ""
+    @State private var onvifPort = ""
+    @State private var onvifUsername = ""
+    @State private var onvifPassword = ""
+    @State private var onvifTest: ONVIFTestState?
+    @State private var onvifTestMonitor: ONVIFMotionMonitor?
+    @State private var onvifTestTask: Task<Void, Never>?
     @State private var homeKitEnabled: Bool = false
     @State private var isDoorbell = false
     @State private var tlsModeIndex = 0
@@ -46,6 +53,7 @@ struct CameraEditorView: View {
                         }
                         generalCard
                         detectionCard
+                        triggerCard
                         recordingCard
                         homeKitCard
                         if let errorMessage {
@@ -72,6 +80,9 @@ struct CameraEditorView: View {
         .frame(width: 580, height: 900)
         .preferredColorScheme(model.preferredColorScheme)
         .onAppear(perform: load)
+        .onDisappear(perform: stopONVIFTest)
+        .onChange(of: rtspURL) { previous, current in followStreamURL(from: previous, to: current) }
+        .onChange(of: onvifFields) { stopONVIFTest() }
         .confirmationDialog(
             "Remove \(camera?.name ?? "camera")?",
             isPresented: $confirmDelete,
@@ -338,38 +349,205 @@ struct CameraEditorView: View {
         customObjects.sort { (order.firstIndex(of: $0) ?? Int.max) < (order.firstIndex(of: $1) ?? Int.max) }
     }
 
+    // MARK: - Detection trigger
+
+    /// SwiftNVR cannot be the trigger with object detection off.
+    private var shownTrigger: DetectionTrigger {
+        !isDetecting && detectionTrigger == .swiftNVR ? .off : detectionTrigger
+    }
+
+    private var triggerCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                CardHeader(title: "Detection trigger", subtitle: "What starts detection and motion alerts")
+                HStack(spacing: 6) {
+                    triggerButton(.swiftNVR, title: "SwiftNVR")
+                        .disabled(!isDetecting)
+                        .opacity(isDetecting ? 1 : 0.4)
+                    triggerButton(.onvif, title: "ONVIF")
+                    triggerButton(.off, title: "Off")
+                }
+                triggerNote(triggerHelp)
+                if !isDetecting {
+                    triggerNote("Turn on Detect objects to use the SwiftNVR trigger.")
+                }
+                if shownTrigger == .onvif {
+                    if isDetecting, detectionURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        triggerNote("Add a detection stream URL above to start detection only on motion. Without one, detection runs all the time.", color: Theme.amber)
+                    }
+                    onvifSection
+                }
+            }
+        }
+    }
+
+    private var triggerHelp: String {
+        switch shownTrigger {
+        case .swiftNVR:
+            "SwiftNVR watches the stream continuously. Your zones and filters apply."
+        case .onvif:
+            isDetecting
+                ? "Detection starts when the camera reports motion. Your zones and filters apply."
+                : "Camera motion is sent directly to HomeKit. SwiftNVR's zones and filters don't apply, and no events are logged."
+        case .off:
+            "Nothing is detected. HomeKit Secure Video won't record on motion."
+        }
+    }
+
+    private func triggerButton(_ trigger: DetectionTrigger, title: String) -> some View {
+        let selected = shownTrigger == trigger
+        return Button {
+            detectionTrigger = trigger
+        } label: {
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(selected ? Theme.text : Theme.text2)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(Theme.fill(selected ? 0.1 : 0.025), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(selected ? Theme.blue.opacity(0.6) : Theme.line, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func triggerNote(_ text: String, color: Color = Theme.text3) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(color)
+            .lineSpacing(1)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var onvifSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Rectangle().fill(Theme.line).frame(height: 1)
+            HStack(spacing: 8) {
+                labeledField("Host", text: $onvifHost, monospaced: true)
+                labeledField("Port", text: $onvifPort, monospaced: true, prompt: "Auto")
+                    .frame(width: 90)
+            }
+            HStack(spacing: 8) {
+                labeledField("Username", text: $onvifUsername, monospaced: true)
+                labeledField("Password", text: $onvifPassword, secure: true)
+            }
+            triggerNote("Filled in from the RTSP URL. Auto tries ports 80, 8000 and 2020.")
+            HStack(spacing: 8) {
+                Button("Test connection", action: startONVIFTest)
+                    .buttonStyle(ChromeButtonStyle(small: true))
+                    .disabled(formConnection == nil)
+                if let onvifTest {
+                    triggerNote(onvifTest.message, color: onvifTest.color)
+                }
+            }
+            if let status = liveONVIFStatus {
+                triggerNote(status.message, color: status.color)
+            }
+        }
+    }
+
+    /// Connection state of the running trigger, as last saved.
+    private var liveONVIFStatus: ONVIFTestState? {
+        guard let camera, let status = model.onvifTriggerStatuses[camera.id] else { return nil }
+        switch status {
+        case .connecting:
+            return ONVIFTestState(message: "Trigger is connecting…", color: Theme.text2)
+        case .connected:
+            return ONVIFTestState(message: "Trigger is connected.", color: Theme.green)
+        case .unavailable(let reason):
+            let fallback = camera.forwardsCameraMotion
+                ? "HomeKit gets no motion from this camera; retrying every minute."
+                : "Detection is running all the time instead."
+            return ONVIFTestState(message: "\(reason) \(fallback)", color: Theme.amber)
+        }
+    }
+
+    private var onvifFields: [String] {
+        [onvifHost, onvifPort, onvifUsername, onvifPassword]
+    }
+
+    /// Nil while the host or port is not usable.
+    private var formConnection: ONVIFConnection? {
+        let host = onvifHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let portText = onvifPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        let port = Int(portText)
+        guard !host.isEmpty, portText.isEmpty || port.map({ (1...65_535).contains($0) }) == true else { return nil }
+        return ONVIFConnection(host: host, port: port, username: onvifUsername, password: onvifPassword)
+    }
+
+    private func fill(_ connection: ONVIFConnection) {
+        onvifHost = connection.host
+        onvifPort = connection.port.map(String.init) ?? ""
+        onvifUsername = connection.username
+        onvifPassword = connection.password
+    }
+
+    /// Keeps untouched ONVIF fields in step with an edited RTSP URL.
+    private func followStreamURL(from previous: String, to current: String) {
+        guard formConnection == ONVIFConnection.defaults(forRTSPURL: previous),
+              let updated = ONVIFConnection.defaults(forRTSPURL: current) else { return }
+        fill(updated)
+    }
+
+    private func startONVIFTest() {
+        stopONVIFTest()
+        guard let connection = formConnection else { return }
+        onvifTest = ONVIFTestState(message: "Connecting…", color: Theme.text2)
+        let (events, continuation) = AsyncStream<ONVIFTestEvent>.makeStream()
+        let monitor = ONVIFMotionMonitor(
+            connection: connection,
+            onState: { continuation.yield(.state($0)) },
+            onMotion: { if $0 { continuation.yield(.motion) } }
+        )
+        onvifTestMonitor = monitor
+        onvifTestTask = Task {
+            let run = Task { await monitor.run() }
+            let timeout = Task {
+                try? await Task.sleep(for: .seconds(60))
+                continuation.finish()
+            }
+            defer {
+                monitor.stop()
+                run.cancel()
+                timeout.cancel()
+            }
+            var sawMotion = false
+            for await event in events {
+                switch event {
+                case .state(.connected):
+                    let port = monitor.connectedPort.map { " on port \($0)" } ?? ""
+                    onvifTest = ONVIFTestState(message: "Connected\(port). Move in front of the camera to check motion…", color: Theme.green)
+                case .state(.unavailable(let reason)):
+                    onvifTest = ONVIFTestState(message: reason, color: Theme.red)
+                    return
+                case .state(.connecting):
+                    break
+                case .motion:
+                    sawMotion = true
+                    onvifTest = ONVIFTestState(message: "Motion received.", color: Theme.green)
+                    return
+                }
+            }
+            if !sawMotion, !Task.isCancelled {
+                onvifTest = ONVIFTestState(message: "No motion received within 60 seconds.", color: Theme.amber)
+            }
+        }
+    }
+
+    private func stopONVIFTest() {
+        onvifTestTask?.cancel()
+        onvifTestTask = nil
+        onvifTestMonitor?.stop()
+        onvifTestMonitor = nil
+        onvifTest = nil
+    }
+
     private var recordingCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
                 CardHeader(title: "Recording", subtitle: "The H.264 stream is saved as MP4 files without re-encoding")
                 ForEach(RecordingMode.allCases, id: \.self) { option in
                     recordingOption(option)
-                }
-                if recordingMode == .events {
-                    Rectangle().fill(Theme.line).frame(height: 1)
-                    if detectionURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("Add a detection stream URL above to wake detection from the camera's ONVIF motion events.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.text3)
-                            .lineSpacing(1)
-                    } else {
-                        InlineSwitchRow(
-                            label: "Wake detection from camera ONVIF motion",
-                            isOn: $useONVIFMotionTrigger,
-                            tint: Theme.blue,
-                            showsDivider: false
-                        )
-                        Text("Keeps the detection stream stopped while the scene is quiet and starts Vision detection only when the camera reports motion. Falls back to always-on detection if ONVIF is unavailable.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.text3)
-                            .lineSpacing(1)
-                        if let statusText = onvifStatusText {
-                            Text(statusText)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(onvifStatusColor)
-                                .lineSpacing(1)
-                        }
-                    }
                 }
                 Text("Files are kept for \(model.settings.recordingRetentionDays) days (Settings → Recording).")
                     .font(.system(size: 11))
@@ -437,28 +615,6 @@ struct CameraEditorView: View {
                 .lineSpacing(1)
         case nil:
             EmptyView()
-        }
-    }
-
-    private var onvifStatusText: String? {
-        guard let camera, camera.useONVIFMotionTrigger,
-              let status = model.onvifTriggerStatuses[camera.id] else { return nil }
-        switch status {
-        case .connecting:
-            return "Connecting to the camera's ONVIF event service…"
-        case .connected:
-            return "ONVIF connected — detection wakes on camera motion."
-        case .unavailable(let reason):
-            return "\(reason) Falling back to always-on detection."
-        }
-    }
-
-    private var onvifStatusColor: Color {
-        guard let camera, let status = model.onvifTriggerStatuses[camera.id] else { return Theme.text3 }
-        switch status {
-        case .connected: return Theme.green
-        case .connecting: return Theme.text2
-        case .unavailable: return Theme.amber
         }
     }
 
@@ -538,10 +694,22 @@ struct CameraEditorView: View {
         .padding(.vertical, 14)
     }
 
-    private func labeledField(_ title: String, text: Binding<String>, monospaced: Bool = false) -> some View {
+    private func labeledField(
+        _ title: String,
+        text: Binding<String>,
+        monospaced: Bool = false,
+        secure: Bool = false,
+        prompt: String = ""
+    ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text2)
-            TextField("", text: text)
+            Group {
+                if secure {
+                    SecureField("", text: text)
+                } else {
+                    TextField("", text: text, prompt: Text(prompt))
+                }
+            }
                 .textFieldStyle(.plain)
                 .font(.system(size: 12.5, design: monospaced ? .monospaced : .default))
                 .padding(.horizontal, 10)
@@ -561,7 +729,10 @@ struct CameraEditorView: View {
         detectionURL = camera.detectionURL ?? ""
         isDetecting = camera.isDetecting
         recordingMode = camera.recordingMode
-        useONVIFMotionTrigger = camera.useONVIFMotionTrigger
+        detectionTrigger = camera.detectionTrigger
+        if let connection = camera.resolvedONVIFConnection {
+            fill(connection)
+        }
         homeKitEnabled = camera.homeKitEnabled
         isDoorbell = camera.isDoorbell
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
@@ -605,6 +776,13 @@ struct CameraEditorView: View {
         default:
             tlsPolicy = .system
         }
+        // Store a connection only when it differs from what the stream URL already implies.
+        let defaults = ONVIFConnection.defaults(forRTSPURL: rtspURL)
+        let connection = formConnection == defaults ? nil : formConnection
+        if detectionTrigger == .onvif, formConnection == nil {
+            errorMessage = "Enter an ONVIF host, and a port between 1 and 65535 or leave it empty."
+            return
+        }
         do {
             try model.updateCamera(
                 cameraID,
@@ -614,7 +792,8 @@ struct CameraEditorView: View {
                 isDetecting: isDetecting,
                 detectionOverride: override,
                 recordingMode: recordingMode,
-                useONVIFMotionTrigger: useONVIFMotionTrigger,
+                detectionTrigger: detectionTrigger,
+                onvifConnection: connection,
                 homeKitEnabled: homeKitEnabled,
                 rtspTLSTrust: tlsPolicy,
                 isDoorbell: homeKitEnabled && isDoorbell
@@ -624,6 +803,16 @@ struct CameraEditorView: View {
             errorMessage = error.localizedDescription
         }
     }
+}
+
+private struct ONVIFTestState {
+    let message: String
+    let color: Color
+}
+
+private enum ONVIFTestEvent: Sendable {
+    case state(ONVIFTriggerState)
+    case motion
 }
 
 /// Snapshot of the camera being edited with a box whose area equals the chosen

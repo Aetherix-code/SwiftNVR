@@ -298,10 +298,10 @@ struct DetectionSettingsPanel: View {
                 }
                 ForEach(model.cameras) { camera in
                     HStack(spacing: 8) {
-                        StatusDot(color: camera.isDetecting ? Theme.green : Theme.text3)
+                        StatusDot(color: camera.runsDetection ? Theme.green : Theme.text3)
                         Text(camera.name).font(.system(size: 12.5))
                         Spacer(minLength: 8)
-                        if !camera.isDetecting {
+                        if !camera.runsDetection {
                             Tag(text: "Detection off", kind: .calm)
                         } else if camera.hasCustomDetection {
                             let resolved = camera.resolvedDetectionOverride(global: model.settings)
@@ -470,7 +470,7 @@ struct CamerasSettingsPanel: View {
                         if camera.hasCustomDetection {
                             Tag(text: "Custom detection", kind: .blue)
                         }
-                        if !camera.isDetecting {
+                        if !camera.runsDetection {
                             Tag(text: "Detection off", kind: .calm)
                         }
                         Button {

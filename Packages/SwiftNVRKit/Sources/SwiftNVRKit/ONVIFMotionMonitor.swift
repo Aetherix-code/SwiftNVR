@@ -32,6 +32,8 @@ public enum ONVIFError: LocalizedError, Sendable {
 /// `RuleEngine/CellMotionDetector/Motion` and `VideoSource/MotionAlarm`.
 public final class ONVIFMotionMonitor: @unchecked Sendable {
     private let host: String
+    private let port: Int?
+    private var subscribedPort: Int?
     private let username: String
     private let password: String
     private let onState: @Sendable (ONVIFTriggerState) -> Void
@@ -44,6 +46,7 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
 
     public init(
         host: String,
+        port: Int? = nil,
         username: String,
         password: String,
         onState: @escaping @Sendable (ONVIFTriggerState) -> Void,
@@ -51,6 +54,7 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
         onDoorbell: (@Sendable () -> Void)? = nil
     ) {
         self.host = host
+        self.port = port
         self.username = username
         self.password = password
         self.onState = onState
@@ -67,6 +71,36 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
 
     deinit {
         session.invalidateAndCancel()
+    }
+
+    public convenience init(
+        connection: ONVIFConnection,
+        onState: @escaping @Sendable (ONVIFTriggerState) -> Void,
+        onMotion: @escaping @Sendable (Bool) -> Void,
+        onDoorbell: (@Sendable () -> Void)? = nil
+    ) {
+        self.init(
+            host: connection.host,
+            port: connection.port,
+            username: connection.username,
+            password: connection.password,
+            onState: onState,
+            onMotion: onMotion,
+            onDoorbell: onDoorbell
+        )
+    }
+
+    /// Port of the event subscription, once one was opened.
+    public var connectedPort: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return subscribedPort
+    }
+
+    private func setConnectedPort(_ port: Int?) {
+        lock.lock()
+        subscribedPort = port
+        lock.unlock()
     }
 
     public func stop() {
@@ -93,6 +127,7 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
             do {
                 let subscription = try await openSubscription()
                 lastSubscription = subscription
+                setConnectedPort(subscription.port ?? 80)
                 everConnected = true
                 refreshFailures = 0
                 onState(.connected)
@@ -276,19 +311,16 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
 
     private func eventServiceCandidates() async -> [URL] {
         var urls: [URL] = []
-        let deviceURLs = [
-            "http://\(host)/onvif/device_service",
-            "http://\(host):8000/onvif/device_service",
+        let authorities = port.map { ["\(host):\($0)"] }
             // TP-Link Tapo exposes ONVIF (Profile S) on port 2020.
-            "http://\(host):2020/onvif/device_service"
-        ]
-        for urlString in deviceURLs {
-            guard let url = URL(string: urlString) else { continue }
-            guard let data = try? await postSOAP(
-                url: url,
-                body: "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability></tds:GetServices>",
-                timeout: 4
-            ) else { continue }
+            ?? [host, "\(host):8000", "\(host):2020"]
+        for authority in authorities {
+            guard let url = URL(string: "http://\(authority)/onvif/device_service"),
+                  let data = try? await postSOAP(
+                      url: url,
+                      body: "<tds:GetServices><tds:IncludeCapability>false</tds:IncludeCapability></tds:GetServices>",
+                      timeout: 4
+                  ) else { continue }
             let text = String(decoding: data, as: UTF8.self)
             if let xaddr = ONVIFSOAPParser.eventServiceXAddr(in: text),
                let serviceURL = URL(string: xaddr),
@@ -296,12 +328,11 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
                 urls.append(serviceURL)
             }
         }
-        for fallback in [
-            "http://\(host)/onvif/event_service",
-            "http://\(host):8000/onvif/event_service",
-            "http://\(host):2020/onvif/event_service",
-            "http://\(host):2020/onvif/service"
-        ] {
+        let fallbacks = authorities.flatMap { authority in
+            ["http://\(authority)/onvif/event_service"]
+                + (authority.hasSuffix(":2020") || port != nil ? ["http://\(authority)/onvif/service"] : [])
+        }
+        for fallback in fallbacks {
             if let url = URL(string: fallback), !urls.contains(url) {
                 urls.append(url)
             }

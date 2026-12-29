@@ -1662,7 +1662,7 @@ final class AppModel {
         if let fps = camera.detectionFPSOverride {
             effective.detectionFPS = fps
         }
-        if !detecting || !camera.isDetecting {
+        if !detecting || !camera.runsDetection {
             effective.enabledObjects = []
         }
         return effective
@@ -1673,20 +1673,38 @@ final class AppModel {
         camera.hasSeparateDetectionStream && (try? RTSPURL(camera.detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")) != nil
     }
 
-    /// True when the camera's ONVIF motion event should wake detection on demand instead of
-    /// running detection continuously. Only applies to events-mode recording with a separate
-    /// detection stream; continuous recording and cameras without a substream keep detection on.
-    private func shouldUseONVIFMotionTrigger(for camera: Camera) -> Bool {
-        camera.useONVIFMotionTrigger
-            && camera.recordingMode == .events
-            && camera.isDetecting
-            && hasSeparateDetection(for: camera)
-    }
-
     func startLivePipelines() {
         for camera in cameras where camera.isLive {
             startPipeline(for: camera)
         }
+    }
+
+    /// The camera's ONVIF motion events are needed to wake a separate detection stream, or to
+    /// stand in for detection when it is off. Without a separate stream detection runs anyway.
+    private func needsONVIFMonitor(for camera: Camera) -> Bool {
+        camera.detectionTrigger == .onvif && (!camera.isDetecting || hasSeparateDetection(for: camera))
+    }
+
+    /// Starts whatever produces detections and motion for a camera whose main pipeline is running.
+    private func startDetectionTrigger(for camera: Camera) {
+        if needsONVIFMonitor(for: camera) {
+            // A separate detection stream stays stopped until the camera reports motion.
+            startONVIFMonitor(for: camera)
+        } else if camera.runsDetection, hasSeparateDetection(for: camera) {
+            startDetectionPipeline(for: camera)
+        }
+    }
+
+    /// Applies a changed detection setting without reconnecting the main stream.
+    private func restartDetectionTrigger(for camera: Camera) {
+        guard let handle = pipelines[camera.id] else { return }
+        stopONVIFMonitor(for: camera.id)
+        stopDetectionPipeline(for: camera.id, finalize: true)
+        notifyHomeKitMotion(cameraID: camera.id, active: false)
+        let separateDetection = hasSeparateDetection(for: camera)
+        separateDetectionCache[camera.id] = separateDetection
+        handle.pipeline.settings.update(effectiveSettings(for: camera, detecting: !separateDetection))
+        startDetectionTrigger(for: camera)
     }
 
     private func startPipeline(for camera: Camera) {
@@ -1737,14 +1755,7 @@ final class AppModel {
             reconcileHomeKitRecordingPipelines()
         }
 
-        if separateDetection {
-            if shouldUseONVIFMotionTrigger(for: camera) {
-                // Detection stays stopped until the camera's ONVIF motion event wakes it.
-                startONVIFMonitor(for: camera)
-            } else {
-                startDetectionPipeline(for: camera)
-            }
-        }
+        startDetectionTrigger(for: camera)
     }
 
     // MARK: - ONVIF motion trigger
@@ -1756,12 +1767,10 @@ final class AppModel {
     private func startDoorbellMonitor(for camera: Camera) {
         stopDoorbellMonitor(for: camera.id)
         guard camera.isDoorbell,
-              let url = try? RTSPURL(camera.rtspURL) else { return }
+              let connection = camera.resolvedONVIFConnection else { return }
         let cameraID = camera.id
         let monitor = ONVIFMotionMonitor(
-            host: url.host,
-            username: url.username ?? "",
-            password: url.password ?? "",
+            connection: connection,
             onState: { [weak self] state in
                 Task { @MainActor [weak self] in
                     guard let self, self.camera(withID: cameraID) != nil else { return }
@@ -1793,13 +1802,11 @@ final class AppModel {
 
     private func startONVIFMonitor(for camera: Camera) {
         stopONVIFMonitor(for: camera.id)
-        guard shouldUseONVIFMotionTrigger(for: camera),
-              let url = try? RTSPURL(camera.rtspURL) else { return }
+        guard needsONVIFMonitor(for: camera),
+              let connection = camera.resolvedONVIFConnection else { return }
         let cameraID = camera.id
         let monitor = ONVIFMotionMonitor(
-            host: url.host,
-            username: url.username ?? "",
-            password: url.password ?? "",
+            connection: connection,
             onState: { [weak self] state in
                 Task { @MainActor [weak self] in
                     self?.handleONVIFState(state, cameraID: cameraID)
@@ -1828,11 +1835,9 @@ final class AppModel {
     }
 
     private func handleONVIFState(_ state: ONVIFTriggerState, cameraID: String) {
-        guard camera(withID: cameraID) != nil else { return }
+        guard let camera = camera(withID: cameraID) else { return }
         onvifTriggerStatuses[cameraID] = state
         if case .unavailable = state {
-            // Unsupported/unreachable ONVIF must never leave a camera without detection:
-            // fall back to always-on detection for this camera.
             if let handle = onvifMonitors.removeValue(forKey: cameraID) {
                 handle.monitor.stop()
                 handle.task.cancel()
@@ -1840,21 +1845,30 @@ final class AppModel {
             onvifMotionActive[cameraID] = false
             onvifStopTasks[cameraID]?.cancel()
             onvifStopTasks[cameraID] = nil
-            if let camera = camera(withID: cameraID),
-               shouldUseONVIFMotionTrigger(for: camera),
-               detectionPipelines[cameraID] == nil {
+            if camera.forwardsCameraMotion {
+                // Nothing else can trigger HomeKit for this camera, so keep trying.
+                notifyHomeKitMotion(cameraID: cameraID, active: false)
+                onvifStopTasks[cameraID] = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(60))
+                    guard let self, !Task.isCancelled, let camera = self.camera(withID: cameraID) else { return }
+                    self.startONVIFMonitor(for: camera)
+                }
+            } else if camera.runsDetection, detectionPipelines[cameraID] == nil {
+                // Unsupported/unreachable ONVIF must never leave a camera without detection:
+                // fall back to always-on detection for this camera.
                 startDetectionPipeline(for: camera)
             }
         }
     }
 
     private func handleONVIFMotion(_ active: Bool, cameraID: String) {
-        guard let camera = camera(withID: cameraID),
-              shouldUseONVIFMotionTrigger(for: camera) else { return }
+        guard let camera = camera(withID: cameraID), needsONVIFMonitor(for: camera) else { return }
         if active {
             onvifMotionActive[cameraID] = true
             onvifStopTasks[cameraID]?.cancel()
-            if detectionPipelines[cameraID] == nil {
+            if camera.forwardsCameraMotion {
+                notifyHomeKitMotion(cameraID: cameraID, active: true)
+            } else if detectionPipelines[cameraID] == nil {
                 startDetectionPipeline(for: camera)
             }
             // Safety net for cameras that report motion=true without a matching false.
@@ -1862,12 +1876,22 @@ final class AppModel {
                 try? await Task.sleep(for: .seconds(90))
                 guard let self, !Task.isCancelled else { return }
                 self.onvifMotionActive[cameraID] = false
-                self.stopDetectionIfONVIFIdle(cameraID: cameraID)
+                if camera.forwardsCameraMotion {
+                    self.notifyHomeKitMotion(cameraID: cameraID, active: false)
+                } else {
+                    self.stopDetectionIfONVIFIdle(cameraID: cameraID)
+                }
             }
         } else {
             guard onvifMotionActive[cameraID] == true else { return }
             onvifMotionActive[cameraID] = false
-            scheduleONVIFStop(cameraID: cameraID, delay: 10)
+            if camera.forwardsCameraMotion {
+                onvifStopTasks[cameraID]?.cancel()
+                onvifStopTasks[cameraID] = nil
+                notifyHomeKitMotion(cameraID: cameraID, active: false)
+            } else {
+                scheduleONVIFStop(cameraID: cameraID, delay: 10)
+            }
         }
     }
 
@@ -1881,8 +1905,7 @@ final class AppModel {
     }
 
     private func stopDetectionIfONVIFIdle(cameraID: String) {
-        guard let camera = camera(withID: cameraID),
-              shouldUseONVIFMotionTrigger(for: camera) else { return }
+        guard let camera = camera(withID: cameraID), needsONVIFMonitor(for: camera) else { return }
         guard onvifMotionActive[cameraID] != true else { return }
         // Keep detection running while a track/event is still open; check again shortly.
         if !(liveTracks[cameraID] ?? []).isEmpty || !(openEvents[cameraID] ?? [:]).isEmpty {
@@ -1900,7 +1923,7 @@ final class AppModel {
     private func startDetectionPipeline(for camera: Camera) {
         stopDetectionPipeline(for: camera.id, finalize: true)
         pipelines[camera.id]?.pipeline.setExternalObjectsActive(false)
-        guard camera.isDetecting,
+        guard camera.runsDetection,
               let raw = camera.detectionURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               let url = try? RTSPURL(raw) else { return }
 
@@ -2181,7 +2204,10 @@ final class AppModel {
         if liveTracks[cameraID] != visible {
             liveTracks[cameraID] = visible
         }
-        notifyHomeKitMotion(cameraID: cameraID, active: !visible.isEmpty)
+        // Don't let an idle detector overwrite motion forwarded from the camera.
+        if camera(withID: cameraID)?.forwardsCameraMotion != true {
+            notifyHomeKitMotion(cameraID: cameraID, active: !visible.isEmpty)
+        }
     }
 
     /// Reconnects a camera whose stream dropped or failed to connect, with capped backoff.
@@ -2445,30 +2471,16 @@ final class AppModel {
     func setCameraDetecting(_ id: String, _ value: Bool) {
         guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
         cameras[index].isDetecting = value
+        // Turning detection on from the camera page has to actually start it.
+        if value, cameras[index].detectionTrigger == .off {
+            cameras[index].detectionTrigger = .swiftNVR
+        }
         do {
             try database.saveCamera(cameras[index])
         } catch {
             errorMessage = error.localizedDescription
         }
-        let camera = cameras[index]
-        if hasSeparateDetection(for: camera) {
-            if value {
-                if shouldUseONVIFMotionTrigger(for: camera) {
-                    startONVIFMonitor(for: camera)
-                } else {
-                    stopONVIFMonitor(for: id)
-                    startDetectionPipeline(for: camera)
-                }
-            } else {
-                stopONVIFMonitor(for: id)
-                stopDetectionPipeline(for: id, finalize: true)
-            }
-            if let handle = pipelines[id] {
-                handle.pipeline.settings.update(effectiveSettings(for: camera, detecting: false))
-            }
-        } else if let handle = pipelines[id] {
-            handle.pipeline.settings.update(effectiveSettings(for: camera))
-        }
+        restartDetectionTrigger(for: cameras[index])
     }
 
     /// Saves edits to a camera and applies them live. Throws when the name or URL is invalid.
@@ -2480,7 +2492,8 @@ final class AppModel {
         isDetecting: Bool,
         detectionOverride: DetectionOverride?,
         recordingMode: RecordingMode,
-        useONVIFMotionTrigger: Bool,
+        detectionTrigger: DetectionTrigger,
+        onvifConnection: ONVIFConnection?,
         homeKitEnabled: Bool = false,
         rtspTLSTrust: RTSPTLSTrustPolicy = .system,
         isDoorbell: Bool = false
@@ -2514,7 +2527,8 @@ final class AppModel {
         cameras[index].detectionMinObjectSizeOverride = detectionOverride?.minObjectSize
         cameras[index].detectionFPSOverride = detectionOverride?.detectionFPS
         cameras[index].recordingMode = recordingMode
-        cameras[index].useONVIFMotionTrigger = useONVIFMotionTrigger
+        cameras[index].detectionTrigger = detectionTrigger
+        cameras[index].onvifConnection = onvifConnection
         cameras[index].homeKitEnabled = homeKitEnabled
         cameras[index].isDoorbell = isDoorbell
         // Keep system trust unless the camera actually uses TLS, so a stray stored pin cannot
@@ -2533,31 +2547,22 @@ final class AppModel {
 
         if previous.rtspURL != newURL || previous.detectionURL != newDetectionURL
             || previous.recordingMode != recordingMode
-            || previous.useONVIFMotionTrigger != useONVIFMotionTrigger
             || previous.rtspTLSTrust != updated.rtspTLSTrust {
             startPipeline(for: updated)
-        } else if hasSeparateDetection(for: updated) {
-            if previous.isDetecting != updated.isDetecting {
-                if updated.isDetecting {
-                    if shouldUseONVIFMotionTrigger(for: updated) {
-                        startONVIFMonitor(for: updated)
-                    } else {
-                        stopONVIFMonitor(for: id)
-                        startDetectionPipeline(for: updated)
-                    }
-                } else {
-                    stopONVIFMonitor(for: id)
-                    stopDetectionPipeline(for: id, finalize: true)
-                }
+        } else {
+            if previous.isDetecting != updated.isDetecting
+                || previous.detectionTrigger != updated.detectionTrigger
+                || previous.onvifConnection != updated.onvifConnection {
+                restartDetectionTrigger(for: updated)
+            } else if hasSeparateDetection(for: updated) {
+                detectionPipelines[id]?.pipeline.settings.update(effectiveSettings(for: updated, detecting: true))
+                pipelines[id]?.pipeline.settings.update(effectiveSettings(for: updated, detecting: false))
+            } else {
+                pipelines[id]?.pipeline.settings.update(effectiveSettings(for: updated))
             }
-            if let detection = detectionPipelines[id] {
-                detection.pipeline.settings.update(effectiveSettings(for: updated, detecting: true))
+            if previous.onvifConnection != updated.onvifConnection, updated.isDoorbell {
+                startDoorbellMonitor(for: updated)
             }
-            if let handle = pipelines[id] {
-                handle.pipeline.settings.update(effectiveSettings(for: updated, detecting: false))
-            }
-        } else if let handle = pipelines[id] {
-            handle.pipeline.settings.update(effectiveSettings(for: updated))
         }
 
         if previous.homeKitEnabled != homeKitEnabled || previous.name != trimmedName
