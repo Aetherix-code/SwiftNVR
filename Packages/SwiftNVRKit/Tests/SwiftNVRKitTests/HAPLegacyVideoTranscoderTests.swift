@@ -38,7 +38,7 @@ struct HAPLegacyVideoTranscoderTests {
         #expect(configuration.height == 1080)
         #expect(configuration.framesPerSecond == 30)
         #expect(configuration.averageBitRate == 6_220_800)
-        #expect(configuration.minimumBitRate == 1_555_200)
+        #expect(configuration.minimumBitRate == 3_110_400)
         #expect(configuration.profile == .high)
         #expect(configuration.keyFrameIntervalDuration == 4.0)
         #expect(configuration.validationError == nil)
@@ -52,7 +52,7 @@ struct HAPLegacyVideoTranscoderTests {
             selected: selectedVideo(width: 1280, height: 720, bitrateKbps: 802, profileID: 1)
         ))
         #expect(ipad720p.averageBitRate > 2_500_000 && ipad720p.averageBitRate < 3_000_000)
-        #expect(ipad720p.minimumBitRate == 1_000_000)
+        #expect(ipad720p.minimumBitRate == 1_382_400)
         let lowRes = try #require(HAPLegacyVideoTranscodeConfiguration(
             selected: selectedVideo(width: 320, height: 240, frameRate: 15, bitrateKbps: 299)
         ))

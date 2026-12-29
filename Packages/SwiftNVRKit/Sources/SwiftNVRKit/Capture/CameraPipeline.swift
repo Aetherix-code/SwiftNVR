@@ -746,6 +746,9 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Optional stream-copy recorder that receives the compressed H.264 access units.
     public let recorder: StreamRecorder?
     private let externalObjectsActive = ActivityFlag()
+    /// Whether the UI is showing this camera's live audio. Audio is decoded only when a
+    /// recorder, a HomeKit audio tap, or live audio preview consumes it.
+    private let audioPreviewActive = ActivityFlag()
     private let previewSettingsBox = PreviewSettingsBox()
     private let videoTapBox = TapBox<EncodedVideoFrame>()
     private let audioTapBox = TapBox<AudioTapChunk>()
@@ -816,6 +819,12 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Minimum wall-clock interval between UI preview images (0 = every decoded frame).
     public func setPreviewInterval(_ interval: TimeInterval) {
         previewSettingsBox.setInterval(interval)
+    }
+
+    /// Enables or disables live audio preview decoding for this camera. Set by the UI when
+    /// the camera page or fullscreen view opens/closes.
+    public func setAudioPreviewActive(_ active: Bool) {
+        audioPreviewActive.set(active)
     }
 
     /// Maximum pixel dimension of generated UI preview images (clamped to 320...3840).
@@ -973,6 +982,13 @@ public final class CameraPipeline: @unchecked Sendable {
         let detectionTask: Task<Void, Never>? = enableDetection ? Task { [weak self] in
             var lastRun = Date.distantPast
             var motionDetector = MotionDetector()
+            // Vision runs on a downscaled copy of the decoded frame: the models
+            // internally downsample anyway, so full 4K/5 MP passes cost several
+            // times more CPU for no detection gain. Reused across runs, keyed
+            // by source size; the fitted size preserves aspect, so normalized
+            // detection boxes map straight back onto the full frame.
+            var detectionScaler: HKSVFrameScaler?
+            var detectionScalerKey: String?
             for await _ in wakeStream {
                 if Task.isCancelled { break }
                 guard let self else { break }
@@ -992,7 +1008,13 @@ public final class CameraPipeline: @unchecked Sendable {
                     motionDetector.minimumTotalCells = sensitivity.minimumTotalCells
                     rawDetections += motionDetector.detect(in: item.pixelBuffer, minimumAreaPercent: settings.minObjectSize)
                 }
-                let visionDetections = (try? await detector.detect(in: item.pixelBuffer)) ?? []
+                let visionFrame = Self.downscaledForDetection(
+                    item.pixelBuffer,
+                    maxDimension: settings.enabledObjects.contains(.text) ? 1920 : 1280,
+                    scaler: &detectionScaler,
+                    scalerKey: &detectionScalerKey
+                ) ?? item.pixelBuffer
+                let visionDetections = (try? await detector.detect(in: visionFrame)) ?? []
                 // When a person/animal/vehicle explains the movement, don't also emit Motion.
                 let objectDetections = visionDetections.filter { $0.objectClass != .text }
                 let motionDetections = rawDetections.filter { $0.objectClass == .motion }.filter { motion in
@@ -1065,6 +1087,12 @@ public final class CameraPipeline: @unchecked Sendable {
             if Task.isCancelled { break }
 
             if media.channel == 2 {
+                // Skip audio entirely when nothing consumes it: no recorder, no HomeKit
+                // audio tap and no live audio preview (the common case for cameras with
+                // recording off). Depacketizing/decoding 12 idle audio tracks is pure waste.
+                if recorder == nil && audioTapBox.current() == nil && !audioPreviewActive.current {
+                    continue
+                }
                 // G.711 (PCMA/PCMU) audio, used by TP-Link/Tapo: one RTP packet is already a
                 // raw block of 8-bit samples. Decode to Float32 PCM for live playback/recording.
                 if isG711, let g711Decoder, let packet = g711Depacketizer?.push(media.payload) {
@@ -1227,6 +1255,35 @@ public final class CameraPipeline: @unchecked Sendable {
         let finalEvents = trackerBox.finish(at: Date())
         recorder?.finish()
         emit(continuation, status: .idle, active: [], events: finalEvents, index: frameIndex)
+    }
+
+    /// Downscales a decoded frame to `maxDimension` on its longest edge for Vision
+    /// detection, reusing a cached scaler per source size. Returns nil when the
+    /// frame already fits or scaling fails, so callers fall back to the original.
+    private static func downscaledForDetection(
+        _ pixelBuffer: CVPixelBuffer,
+        maxDimension: Int,
+        scaler: inout HKSVFrameScaler?,
+        scalerKey: inout String?
+    ) -> CVPixelBuffer? {
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0, max(width, height) > maxDimension else { return nil }
+        let scale = Double(maxDimension) / Double(max(width, height))
+        let fitWidth = max(2, (Int((Double(width) * scale).rounded(.down)) / 2) * 2)
+        let fitHeight = max(2, (Int((Double(height) * scale).rounded(.down)) / 2) * 2)
+        let key = "\(width)x\(height)->\(fitWidth)x\(fitHeight)"
+        if scalerKey != key {
+            guard let created = try? HKSVFrameScaler(configuration: HKSVFrameScalerConfiguration(
+                width: fitWidth,
+                height: fitHeight,
+                mode: .letterbox
+            )) else { return nil }
+            scaler = created
+            scalerKey = key
+        }
+        guard let scaler else { return nil }
+        return try? scaler.scale(pixelBuffer)
     }
 
     private static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {

@@ -34,7 +34,11 @@ public struct HAPLegacyVideoTranscodeConfiguration: Sendable, Equatable {
         let qualityBps = Int((Double(width * height) * fps * 0.10).rounded())
         let targetBps = min(max(qualityBps, 1_500_000), 10_000_000)
         let bitrate = min(max(targetBps, requestedBps), 12_000_000)
-        let minimumBitRate = min(bitrate, max(1_000_000, qualityBps / 4))
+        // The adaptive floor must scale with resolution: a flat 1 Mbps floor
+        // smears 720p+ motion whenever the box is busy and the controller steps
+        // the bitrate down (and it needs 8 s of stability to ramp back up).
+        // Half the quality target keeps motion readable under congestion.
+        let minimumBitRate = min(bitrate, max(1_000_000, qualityBps / 2))
         let profile: H264Profile
         switch selected.profileID {
         case HAPLegacySelectedVideoParameters.profileBaseline: profile = .baseline
@@ -199,6 +203,9 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
     private var lastVideoPTS: CMTime?
     private var lastKeyFramePTS: CMTime?
     private var hasRequestedInitialKeyFrame = false
+    /// Next presentation time at which a source frame should be encoded, enforcing
+    /// the controller-selected live frame rate as an upper bound.
+    private var nextOutputTarget: CMTime?
     private var cadenceEstimator = FrameCadenceEstimator()
     private var appliedExpectedFrameRate: Double
     private var framesSinceCadenceCheck = 0
@@ -413,6 +420,7 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
                     cadenceEstimator.reset()
                     appliedExpectedFrameRate = configuration.framesPerSecond
                     framesSinceCadenceCheck = 0
+                    nextOutputTarget = nil
                 } else {
                     lock.unlock()
                     return
@@ -424,6 +432,23 @@ public final class HAPLegacyVideoTranscoder: @unchecked Sendable {
         }
         let currentEncoder = encoder
         lock.unlock()
+
+        // Drop frames above the controller-selected live rate (e.g. a 30 fps camera
+        // into a 15 fps session) instead of encoding every source frame.
+        let targetInterval = CMTime(seconds: 1.0 / max(configuration.framesPerSecond, 1), preferredTimescale: 90_000)
+        if let target = nextOutputTarget {
+            if CMTimeCompare(timestamp, target) < 0 { return }
+            var next = target
+            var steps = 0
+            while CMTimeCompare(next, timestamp) <= 0, steps < 120 {
+                next = CMTimeAdd(next, targetInterval)
+                steps += 1
+            }
+            if steps >= 120 { next = CMTimeAdd(timestamp, targetInterval) }
+            nextOutputTarget = next
+        } else {
+            nextOutputTarget = CMTimeAdd(timestamp, targetInterval)
+        }
 
         // Apply an RTCP TMMBR ceiling before encoding this frame so a compounded PLI/FIR
         // refresh keyframe is produced at the newly requested bitrate (HAP 11.4.1).

@@ -1603,6 +1603,7 @@ final class AppModel {
         }
         pipeline.setPreviewInterval(previewInterval(for: camera.id))
         pipeline.setPreviewMaxDimension(previewMaxDimension(for: camera.id))
+        pipeline.setAudioPreviewActive(isAudioPreviewCamera(camera.id))
         pipelines[camera.id] = PipelineHandle(pipeline: pipeline, task: task)
         // A camera that came online after the bridge started (or reconnected) needs its HKSV
         // recording pipeline armed and its decoded frames tapped.
@@ -2936,7 +2937,13 @@ final class AppModel {
         for (id, handle) in pipelines {
             handle.pipeline.setPreviewInterval(previewInterval(for: id))
             handle.pipeline.setPreviewMaxDimension(previewMaxDimension(for: id))
+            handle.pipeline.setAudioPreviewActive(isAudioPreviewCamera(id))
         }
+    }
+
+    /// Live audio preview only plays for the camera page / fullscreen view.
+    private func isAudioPreviewCamera(_ cameraID: String) -> Bool {
+        fullscreenCameraID == cameraID || route == .camera(cameraID)
     }
 
     // MARK: - Live display helpers

@@ -58,9 +58,12 @@ public struct HKSVRecordingPipelineConfiguration: Sendable, Equatable {
               width % 2 == 0, height % 2 == 0 else { return nil }
         let fps = Double(selected.videoFrameRate)
         guard fps.isFinite, fps >= 1, fps <= 120 else { return nil }
-        // Encode at the bitrate the hub selected for this recording configuration. Staying within
-        // the negotiated rate keeps fragments within the hub's recording session budget.
-        let bitrate = min(max(selected.videoBitrateBps, 100_000), 12_000_000)
+        // The hub's selected bitrate is a request, not a cap: it defaults to 2000 kbps
+        // when the accessory does not advertise one, which starves 1080p/1440p@30 and
+        // visibly smears motion. Encode at a quality floor scaled by pixels × frame
+        // rate (same approach as the live transcoder), honouring higher hub requests.
+        let qualityFloor = Int((Double(width * height) * fps * 0.05).rounded())
+        let bitrate = min(max(selected.videoBitrateBps, qualityFloor, 500_000), 12_000_000)
         let fragment = min(max(Double(selected.keyFrameIntervalMs) / 1000.0, 1.0), 10.0)
         let prebuffer = min(max(Double(selected.prebufferLengthMs) / 1000.0, 0.0), 15.0)
         let sampleRate = selected.audioSampleRateHz

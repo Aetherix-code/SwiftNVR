@@ -115,7 +115,9 @@ extension HKSVRecordingTests {
         #expect(configuration.videoWidth == 1920)
         #expect(configuration.videoHeight == 1080)
         #expect(configuration.framesPerSecond == 30)
-        #expect(configuration.videoBitRate == 2_000_000)
+        // The hub's 2000 kbps default is below the quality floor for 1080p30
+        // (1920 × 1080 × 30 × 0.05 ≈ 3.1 Mbps), so the floor wins.
+        #expect(configuration.videoBitRate == 3_110_400)
         #expect(configuration.videoProfile == .high)
         #expect(configuration.fragmentDuration == 4)
         #expect(configuration.prebufferDuration == 4)
