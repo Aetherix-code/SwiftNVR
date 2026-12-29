@@ -22,6 +22,9 @@ public struct HAPCharacteristicReadRequest: Sendable, Equatable {
 /// Result returned by ``HAPAccessoryDelegate/readCharacteristic(_:)``.
 public enum HAPCharacteristicReadResult: Sendable, Equatable {
     case success(HAPCharacteristicValue)
+    /// A successful read whose JSON value is `null` (event-only characteristics such as
+    /// ProgrammableSwitchEvent on IP accessories).
+    case successNull
     case failure(HAPStatus)
 }
 
@@ -990,6 +993,7 @@ public actor HAPServer {
             let characteristic: HAPCharacteristic?
             let status: HAPStatus
             let value: HAPCharacteristicValue?
+            var isNull = false
         }
 
         var outcomes: [Outcome] = []
@@ -1009,6 +1013,8 @@ public actor HAPServer {
             switch result {
             case .success(let value):
                 outcomes.append(Outcome(reference: reference, characteristic: characteristic, status: .success, value: value))
+            case .successNull:
+                outcomes.append(Outcome(reference: reference, characteristic: characteristic, status: .success, value: nil, isNull: true))
             case .failure(let status):
                 let reported = status == .success ? HAPStatus.unableToCommunicate : status
                 outcomes.append(Outcome(reference: reference, characteristic: characteristic, status: reported, value: nil))
@@ -1026,8 +1032,12 @@ public actor HAPServer {
             if anyFailure {
                 object["status"] = .int(Int64(outcome.status.rawValue))
             }
-            if outcome.status == .success, let value = outcome.value {
-                object["value"] = value.jsonValue
+            if outcome.status == .success {
+                if outcome.isNull {
+                    object["value"] = .null
+                } else if let value = outcome.value {
+                    object["value"] = value.jsonValue
+                }
             }
             if includeType, let characteristic = outcome.characteristic {
                 object["type"] = .string(HAPUUID.canonical(characteristic.type))

@@ -342,13 +342,13 @@ struct HAPCameraProfileTests {
         #expect(characteristic(doorbellAccessory, serviceType: "113", characteristicType: "119")?.value == .int(100))
         #expect(characteristic(doorbellAccessory, serviceType: "121", characteristicType: "23")?.value == .string("Doorbell"))
         #expect(plainAccessory.services.first(where: { $0.type == "113" }) == nil)
-        let primaryStream = try #require(doorbellAccessory.services.first(where: { $0.type == "110" }))
-        #expect(doorbellService.linkedServices == [primaryStream.iid])
+        #expect(doorbellService.linkedServices.isEmpty)
         #expect(characteristicTypes(doorbellAccessory, serviceType: "121") == ["23", "73"])
         let switchEvent = try #require(characteristic(doorbellAccessory, serviceType: "121", characteristicType: "73"))
         #expect(switchEvent.format == .uint8)
         #expect(switchEvent.perms == [.pairedRead, .notify])
-        #expect(switchEvent.value == .int(0))
+        // HAP 9.75: value-less in the attribute database for IP accessories.
+        #expect(switchEvent.value == nil)
         #expect(try triggers(doorbellAccessory) == Data([0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]))
 
         // Adding the Doorbell service does not shift existing camera IIDs.
@@ -372,7 +372,10 @@ struct HAPCameraProfileTests {
         #expect(notifyTypes == ["11A", "119"])
         let doorbellJSONService = try #require(servicesJSON.first(where: { ($0["type"] as? String) == "121" }))
         #expect(doorbellJSONService["primary"] as? Bool == true)
-        #expect(doorbellJSONService["linked"] as? [Int] == [primaryStream.iid])
+        #expect(doorbellJSONService["linked"] == nil)
+        let doorbellChars = try #require(doorbellJSONService["characteristics"] as? [[String: Any]])
+        let pse = try #require(doorbellChars.first(where: { ($0["type"] as? String) == "73" }))
+        #expect(pse["value"] is NSNull)
     }
 
     @Test("camera services expose the expected characteristics, formats and permissions")

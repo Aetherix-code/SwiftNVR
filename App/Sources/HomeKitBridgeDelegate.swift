@@ -123,6 +123,10 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     }
 
     func readCharacteristic(_ request: HAPCharacteristicReadRequest) async -> HAPCharacteristicReadResult {
+        // HAP 9.75: event-only ProgrammableSwitchEvent reads always return null for IP accessories.
+        if request.characteristic.type == HAPCharacteristicType.programmableSwitchEvent {
+            return .successNull
+        }
         let key = Self.key(aid: request.aid, iid: request.iid)
         if let override = overrides[key] {
             return .success(override)

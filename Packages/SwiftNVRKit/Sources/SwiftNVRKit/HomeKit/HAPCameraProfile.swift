@@ -313,8 +313,7 @@ public enum HAPCameraAccessoryBuilder {
         // motion sensor, HDS transport and recording services remain stable for controllers that
         // cached the earlier single-stream accessory database. Extra simultaneous stream slots
         // are appended after the recording service.
-        let primaryStream = makeRTPStreamService()
-        services.append(primaryStream)
+        services.append(makeRTPStreamService())
 
         // Microphone (HAP cameras expose audio input; live audio is carried in the RTP stream).
         let microphone = builder.service(HAPServiceType.microphone) { node in
@@ -434,19 +433,18 @@ public enum HAPCameraAccessoryBuilder {
             services.append(speaker)
 
             // Doorbell (HAP 121): the primary service of the video doorbell profile. Name and
-            // ProgrammableSwitchEvent are its required characteristics; button presses notify via
-            // ProgrammableSwitchEvent. Linked to the camera stream service as HomeKit expects for
-            // a video doorbell.
+            // ProgrammableSwitchEvent are its required characteristics. HAP 9.75 requires the
+            // event-only ProgrammableSwitchEvent to have no value (null) in the attribute
+            // database for IP accessories; presses are delivered as notifications only.
             let doorbell = builder.service(
                 HAPServiceType.doorbell,
-                primary: true,
-                linkedServices: [primaryStream.iid]
+                primary: true
             ) { node in
                 [
                     node.characteristic(HAPCharacteristicType.name, [.pairedRead], .string, value: .string(spec.name)),
                     node.characteristic(
                         HAPCharacteristicType.programmableSwitchEvent, [.pairedRead, .notify], .uint8,
-                        value: .int(0), minValue: 0, maxValue: 2, minStep: 1
+                        minValue: 0, maxValue: 2, minStep: 1
                     ),
                 ]
             }

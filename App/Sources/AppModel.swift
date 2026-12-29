@@ -775,6 +775,14 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v8: Doorbell ProgrammableSwitchEvent is null in the attribute database (HAP 9.75)
+            // and the Doorbell service is no longer linked to the stream service, so HomeKit can
+            // save accessory settings (rename/room) for doorbell cameras.
+            if homeKitBridge.liveProfileVersion < 8 {
+                homeKitBridge.liveProfileVersion = 8
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {
@@ -1259,7 +1267,6 @@ final class AppModel {
         guard let server = homeKitServer,
               let target = homeKitDoorbellIIDs[cameraID] else { return }
         homeKitLog.notice("doorbell notify camera=\(cameraID, privacy: .public) aid=\(target.aid, privacy: .public) iid=\(target.iid, privacy: .public)")
-        homeKitDelegate?.setValue(.int(0), aid: target.aid, iid: target.iid)
         Task {
             await server.notify(aid: target.aid, iid: target.iid, value: .int(0))
         }
