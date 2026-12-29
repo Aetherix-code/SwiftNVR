@@ -5,24 +5,34 @@ import Foundation
 public struct CameraBrandPreset: Identifiable, Sendable, Hashable {
     public let id: String
     public let name: String
+    public let scheme: String
     public let defaultPort: Int
     public let mainPath: String
+    /// Substram path: replaces ``mainPath`` when it starts with `/`, or is appended as a
+    /// suffix when it starts with `?` (e.g. UniFi Protect's `?videoQuality=medium`).
     public let subPath: String?
+    /// When non-nil, onboarding shows an extra field with this label whose value becomes the
+    /// stream path (e.g. UniFi Protect's per-camera ID).
+    public let pathLabel: String?
     public let notes: String
 
     public init(
         id: String,
         name: String,
+        scheme: String = "rtsp",
         defaultPort: Int = 554,
         mainPath: String,
         subPath: String? = nil,
+        pathLabel: String? = nil,
         notes: String
     ) {
         self.id = id
         self.name = name
+        self.scheme = scheme
         self.defaultPort = defaultPort
         self.mainPath = mainPath
         self.subPath = subPath
+        self.pathLabel = pathLabel
         self.notes = notes
     }
 
@@ -74,25 +84,39 @@ public struct CameraBrandPreset: Identifiable, Sendable, Hashable {
         notes: "Main (/stream1) and substream (/stream2). Needs a Camera Account created in the Tapo app. Wired Tapo cameras also expose ONVIF Profile S on port 2020 (dual-lens telephoto uses /stream6 and /stream7)."
     )
 
+    public static let unifi = CameraBrandPreset(
+        id: "unifi",
+        name: "UniFi Protect",
+        scheme: "rtsps",
+        defaultPort: 7441,
+        mainPath: "",
+        subPath: "?videoQuality=medium",
+        pathLabel: "Camera ID (MAC)",
+        notes: "Protect streams through the console (UDM/UNVR/Cloud Key), not the camera. Enter the console's IP, a local Protect user, and the camera's ID (the MAC suffix shown in Protect). The console uses a self-signed certificate: after adding the camera, set its TLS pin in the camera editor."
+    )
+
     public static let all: [CameraBrandPreset] = [
-        .reolink, .hikvision, .dahua, .axis, .uniview, .tapo,
+        .reolink, .hikvision, .dahua, .axis, .uniview, .tapo, .unifi,
     ]
 
     public static func preset(id: String) -> CameraBrandPreset? {
         all.first { $0.id == id }
     }
 
-    /// Builds an RTSP URL for this brand. Credentials are percent-encoded.
+    /// Builds a URL for this brand. Credentials are percent-encoded. `pathOverride` supplies the
+    /// per-camera path for presets with a ``pathLabel`` (e.g. UniFi Protect's camera ID).
     public func rtspURL(
         host: String,
         username: String,
         password: String,
         port: Int? = nil,
-        useSubstream: Bool = false
+        useSubstream: Bool = false,
+        pathOverride: String? = nil
     ) -> String {
         let rawHost = Self.cleanedHost(host)
         let effectivePort = port ?? defaultPort
-        var url = "rtsp://"
+        let effectiveScheme = scheme.isEmpty ? "rtsp" : scheme
+        var url = "\(effectiveScheme)://"
         if !username.isEmpty {
             url += Self.encodeUserInfo(username)
             if !password.isEmpty {
@@ -101,10 +125,23 @@ public struct CameraBrandPreset: Identifiable, Sendable, Hashable {
             url += "@"
         }
         url += rawHost
-        if effectivePort != 554 {
+        // Omit the port only when it is the scheme's default (554 for rtsp, 322 for rtsps).
+        let defaultSchemePort = effectiveScheme == "rtsps" ? 322 : 554
+        if effectivePort != defaultSchemePort {
             url += ":\(effectivePort)"
         }
-        url += useSubstream ? (subPath ?? mainPath) : mainPath
+        var path = mainPath
+        if let pathOverride {
+            var value = pathOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty && !value.hasPrefix("/") {
+                value = "/" + value
+            }
+            path = value
+        }
+        if useSubstream, let subPath {
+            path = subPath.hasPrefix("?") ? path + subPath : subPath
+        }
+        url += path
         return url
     }
 
@@ -169,6 +206,20 @@ public struct CameraBrandPreset: Identifiable, Sendable, Hashable {
         }
         if lower.contains("axis") {
             return .axis
+        }
+        if lower.contains("unifi") || lower.contains("protect") {
+            return .unifi
+        }
+        return nil
+    }
+
+    /// Best-effort brand guess from a pasted RTSP URL. UniFi Protect is the one brand that is
+    /// reliably identifiable this way: `rtsps://` on port 7441 is Protect's dedicated stream
+    /// port and is not used by other cameras.
+    public static func guessBrand(fromURL url: String) -> CameraBrandPreset? {
+        guard let parsed = try? RTSPURL(url) else { return nil }
+        if parsed.isTLS, parsed.port == 7441 {
+            return .unifi
         }
         return nil
     }

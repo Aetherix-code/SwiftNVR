@@ -619,6 +619,25 @@ struct CaptureTests {
         let dahua = try #require(CameraBrandPreset.preset(id: "dahua"))
         #expect(dahua.rtspURL(host: "cam.local", username: "", password: "") == "rtsp://cam.local/cam/realmonitor?channel=1&subtype=0")
 
+        let unifi = try #require(CameraBrandPreset.preset(id: "unifi"))
+        #expect(unifi.scheme == "rtsps")
+        #expect(unifi.defaultPort == 7441)
+        let protectMain = unifi.rtspURL(
+            host: "192.168.1.1",
+            username: "admin",
+            password: "pw",
+            pathOverride: "A1B2C3D4E5F6"
+        )
+        #expect(protectMain == "rtsps://admin:pw@192.168.1.1:7441/A1B2C3D4E5F6")
+        let protectSub = unifi.rtspURL(
+            host: "192.168.1.1",
+            username: "admin",
+            password: "pw",
+            useSubstream: true,
+            pathOverride: "/A1B2C3D4E5F6"
+        )
+        #expect(protectSub == "rtsps://admin:pw@192.168.1.1:7441/A1B2C3D4E5F6?videoQuality=medium")
+
         #expect(CameraBrandPreset.cleanedHost("rtsp://admin:pw@192.168.1.50:554/stream") == "192.168.1.50")
         #expect(CameraBrandPreset.guessBrand(from: "Reolink RLC-810A")?.id == "reolink")
         #expect(CameraBrandPreset.guessBrand(from: "CX810")?.id == "reolink")
@@ -628,7 +647,14 @@ struct CaptureTests {
         #expect(CameraBrandPreset.guessBrand(from: "C320WS")?.id == "tapo")
         #expect(CameraBrandPreset.guessBrand(from: "HIKVISION DS-2CD")?.id == "hikvision")
         #expect(CameraBrandPreset.guessBrand(from: "IPC-HDW2431T")?.id == "dahua")
+        #expect(CameraBrandPreset.guessBrand(from: "UniFi Protect G4 Pro")?.id == "unifi")
         #expect(CameraBrandPreset.guessBrand(from: "Some Camera") == nil)
+
+        #expect(CameraBrandPreset.guessBrand(fromURL: "rtsps://admin:pw@192.168.1.1:7441/A1B2C3D4E5F6?enableSrtp")?.id == "unifi")
+        #expect(CameraBrandPreset.guessBrand(fromURL: "rtsps://192.168.1.1:7441/A1B2C3D4E5F6")?.id == "unifi")
+        #expect(CameraBrandPreset.guessBrand(fromURL: "rtsp://192.168.1.50/stream1") == nil)
+        #expect(CameraBrandPreset.guessBrand(fromURL: "rtsps://192.168.1.1:7442/other") == nil)
+        #expect(CameraBrandPreset.guessBrand(fromURL: "not a url") == nil)
     }
 
     @Test("RTSP control URL resolution handles Content-Base, query strings and absolute controls")

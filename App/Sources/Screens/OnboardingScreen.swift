@@ -10,6 +10,7 @@ struct OnboardingScreen: View {
     @State private var rtspURL = ""
     @State private var host = ""
     @State private var port = ""
+    @State private var streamPath = ""
     @State private var username = ""
     @State private var password = ""
     @State private var useSubstreamForDetection = true
@@ -30,7 +31,8 @@ struct OnboardingScreen: View {
             username: username,
             password: password,
             port: Int(port.trimmingCharacters(in: .whitespacesAndNewlines)),
-            useSubstream: false
+            useSubstream: false,
+            pathOverride: preset.pathLabel != nil ? streamPath : nil
         )
     }
 
@@ -43,7 +45,8 @@ struct OnboardingScreen: View {
             username: username,
             password: password,
             port: Int(port.trimmingCharacters(in: .whitespacesAndNewlines)),
-            useSubstream: true
+            useSubstream: true,
+            pathOverride: preset.pathLabel != nil ? streamPath : nil
         )
     }
 
@@ -110,6 +113,9 @@ struct OnboardingScreen: View {
                                 presetFields(preset)
                             } else {
                                 labeledField("RTSP URL", text: $rtspURL, placeholder: "rtsp://user:password@192.168.1.50/stream1", monospaced: true)
+                                    .onChange(of: rtspURL) { _, newValue in
+                                        autoDetectBrand(from: newValue)
+                                    }
                                 Text("Percent-encode special characters in the password (for example @ → %40).")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(Theme.text3)
@@ -167,7 +173,7 @@ struct OnboardingScreen: View {
             labeledField("Host / IP", text: $host, placeholder: "192.168.1.50", monospaced: true)
             VStack(alignment: .leading, spacing: 5) {
                 Text("Port").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text2)
-                TextField("554", text: $port)
+                TextField("\(preset.defaultPort)", text: $port)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5, design: .monospaced))
                     .padding(.horizontal, 10)
@@ -175,6 +181,9 @@ struct OnboardingScreen: View {
                     .background(Theme.fill(0.04), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.line, lineWidth: 1))
             }
+        }
+        if let pathLabel = preset.pathLabel {
+            labeledField(pathLabel, text: $streamPath, placeholder: "A1B2C3D4E5F6", monospaced: true)
         }
         HStack(alignment: .top, spacing: 10) {
             labeledField("Username", text: $username, placeholder: "admin", monospaced: false)
@@ -336,6 +345,25 @@ struct OnboardingScreen: View {
         errorMessage = nil
     }
 
+    /// When a pasted custom URL matches a known brand pattern (currently UniFi Protect's
+    /// rtsps:// on port 7441), switches to that preset and pre-fills its fields.
+    private func autoDetectBrand(from rawURL: String) {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard brandID == "custom",
+              let detected = CameraBrandPreset.guessBrand(fromURL: trimmed),
+              let parsed = try? RTSPURL(trimmed) else { return }
+        brandID = detected.id
+        host = parsed.host
+        port = parsed.port == detected.defaultPort ? "" : String(parsed.port)
+        username = parsed.username ?? ""
+        password = parsed.password ?? ""
+        // The path is the per-camera ID; drop any query (e.g. ?enableSrtp, which the preset
+        // replaces with the detection-stream quality parameter).
+        streamPath = parsed.path.split(separator: "?", maxSplits: 1).first
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "/")) } ?? ""
+        errorMessage = nil
+    }
+
     // MARK: - Fields
 
     private func labeledField(_ title: String, text: Binding<String>, placeholder: String, monospaced: Bool) -> some View {
@@ -380,13 +408,19 @@ struct OnboardingScreen: View {
                     errorMessage = "Enter the camera's IP address or hostname."
                     return
                 }
+                if let pathLabel = preset.pathLabel,
+                   streamPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    errorMessage = "Enter the \(pathLabel)."
+                    return
+                }
                 host = trimmedHost
                 let url = preset.rtspURL(
                     host: trimmedHost,
                     username: username,
                     password: password,
                     port: Int(port.trimmingCharacters(in: .whitespacesAndNewlines)),
-                    useSubstream: false
+                    useSubstream: false,
+                    pathOverride: preset.pathLabel != nil ? streamPath : nil
                 )
                 let detection = detectionURL
                 let finalName = name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? preset.name : name
@@ -403,6 +437,7 @@ struct OnboardingScreen: View {
             rtspURL = ""
             host = ""
             port = ""
+            streamPath = ""
             username = ""
             password = ""
             model.openCamera(camera.id)
