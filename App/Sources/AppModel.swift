@@ -821,6 +821,13 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v9: HKSV prebuffer is advertised as 15 s instead of 4 s, so HomeKit
+            // can include motion that began before SwiftNVR detection confirmed it.
+            if homeKitBridge.liveProfileVersion < 9 {
+                homeKitBridge.liveProfileVersion = 9
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {
@@ -1874,9 +1881,12 @@ final class AppModel {
         if active {
             onvifMotionActive[cameraID] = true
             onvifStopTasks[cameraID]?.cancel()
-            if camera.forwardsCameraMotion {
-                notifyHomeKitMotion(cameraID: cameraID, active: true)
-            } else if detectionPipelines[cameraID] == nil {
+            // Tell HomeKit straight away, like Scrypted does: waiting for the
+            // detection pipeline to connect and confirm an object meant HKSV
+            // started seconds after the motion (or missed short events). SwiftNVR
+            // events still only come from confirmed detections below.
+            notifyHomeKitMotion(cameraID: cameraID, active: true)
+            if !camera.forwardsCameraMotion, detectionPipelines[cameraID] == nil {
                 startDetectionPipeline(for: camera)
             }
             // Safety net for cameras that report motion=true without a matching false.
@@ -2213,8 +2223,10 @@ final class AppModel {
             liveTracks[cameraID] = visible
         }
         // Don't let an idle detector overwrite motion forwarded from the camera.
+        // While the camera itself reports motion, keep HomeKit active even if
+        // detection hasn't confirmed an object yet (see handleONVIFMotion).
         if camera(withID: cameraID)?.forwardsCameraMotion != true {
-            notifyHomeKitMotion(cameraID: cameraID, active: !visible.isEmpty)
+            notifyHomeKitMotion(cameraID: cameraID, active: !visible.isEmpty || onvifMotionActive[cameraID] == true)
         }
     }
 

@@ -393,6 +393,7 @@ public enum HAPCameraAccessoryBuilder {
                 node.characteristic(
                     HAPCharacteristicType.supportedCameraRecordingConfiguration, [.pairedRead, .notify], .tlv8,
                     value: .string(HKSVRecordingCapabilities.supportedCameraRecordingConfiguration(
+                        prebufferMs: 15_000,
                         eventTriggerOptions: spec.isDoorbell ? 0x03 : 0x01
                     ).base64EncodedString())
                 ),
