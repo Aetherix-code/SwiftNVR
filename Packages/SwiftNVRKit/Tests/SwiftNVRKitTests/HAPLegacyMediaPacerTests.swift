@@ -30,6 +30,56 @@ struct HAPLegacyMediaPacerTests {
         #expect(state.count == 0)
     }
 
+    @Test("pacing still spaces frames after the first minute")
+    func pacingStateSpacesLateBurst() {
+        var state = HAPLegacyMediaPacingState()
+        let start: TimeInterval = 1_000
+        for second in 0...60 {
+            let now = start + Double(second)
+            state.enqueue(sample(milliseconds: second * 1_000), mediaSeconds: Double(second), now: now)
+            _ = state.takeDue(now: now)
+        }
+
+        let burstArrival = start + 61
+        state.enqueue(sample(milliseconds: 61_000), mediaSeconds: 61, now: burstArrival)
+        state.enqueue(sample(milliseconds: 61_050), mediaSeconds: 61.05, now: burstArrival)
+        #expect(state.takeDue(now: burstArrival).count == 1)
+        #expect(state.takeDue(now: burstArrival + 0.049).isEmpty)
+        #expect(state.takeDue(now: burstArrival + 0.051).count == 1)
+    }
+
+    @Test("late audio does not discard queued video or reset the shared clock")
+    func pacingStateKeepsInterleavedTracks() {
+        var state = HAPLegacyMediaPacingState()
+        let start: TimeInterval = 100
+        state.enqueue(sample(milliseconds: 0), mediaSeconds: 0, now: start)
+        state.enqueue(sample(milliseconds: 500), mediaSeconds: 0.5, now: start)
+
+        let audio = HAPLegacyMediaSample.audio(HAPLegacyAudioFrame(
+            opusFrame: Data([0]), timestamp: CMTime(value: 1, timescale: 10)
+        ))
+        let audioDue = state.enqueue(audio, mediaSeconds: 0.1, now: start + 0.05)
+        #expect(audioDue == start + 0.1)
+        #expect(state.count == 3)
+        #expect(state.takeDue(now: start + 0.2).count == 2)
+        #expect(state.takeDue(now: start + 0.5).count == 1)
+    }
+
+    @Test("playout delay preserves spacing across a late video burst")
+    func pacingStateAbsorbsLateBurst() {
+        var state = HAPLegacyMediaPacingState(playoutDelay: 0.12)
+        let start: TimeInterval = 100
+        state.enqueue(sample(milliseconds: 0), mediaSeconds: 0, now: start)
+        #expect(state.takeDue(now: start + 0.11).isEmpty)
+        #expect(state.takeDue(now: start + 0.13).count == 1)
+
+        state.enqueue(sample(milliseconds: 50), mediaSeconds: 0.05, now: start + 0.15)
+        state.enqueue(sample(milliseconds: 100), mediaSeconds: 0.1, now: start + 0.15)
+        #expect(state.takeDue(now: start + 0.18).count == 1)
+        #expect(state.takeDue(now: start + 0.21).isEmpty)
+        #expect(state.takeDue(now: start + 0.23).count == 1)
+    }
+
     @Test("pacing state reanchors on timeline restart and drops stale queued samples")
     func pacingStateReanchors() {
         var state = HAPLegacyMediaPacingState()

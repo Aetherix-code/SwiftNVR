@@ -2,6 +2,9 @@ import CoreMedia
 import Darwin
 import Dispatch
 import Foundation
+import OSLog
+
+private let liveMediaLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKitLiveMedia")
 
 // MARK: - Transport
 
@@ -139,7 +142,7 @@ public final class HAPUDPRTPTransport: HAPRTPDatagramTransport, @unchecked Senda
         let destination = channel == .video ? videoDestination : audioDestination
         let length = channel == .video ? videoDestinationLength : audioDestinationLength
         guard let fd, fd >= 0 else { return }
-        _ = datagram.withUnsafeBytes { raw in
+        let sent = datagram.withUnsafeBytes { raw in
             withUnsafePointer(to: destination) { destinationPointer in
                 destinationPointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
                     while true {
@@ -149,6 +152,9 @@ public final class HAPUDPRTPTransport: HAPRTPDatagramTransport, @unchecked Senda
                     }
                 }
             }
+        }
+        if sent < 0 {
+            liveMediaLog.debug("UDP send failed channel=\(String(describing: channel), privacy: .public) port=\(channel == .video ? self.localVideoPort : self.localAudioPort, privacy: .public) errno=\(errno, privacy: .public)")
         }
     }
 
@@ -526,6 +532,10 @@ public struct HAPLegacyStreamerStatistics: Sendable, Equatable {
     public var droppedSamples: Int = 0
     /// Packets that could not be protected (for example a repeated sequence number).
     public var protectionFailures: Int = 0
+    public var videoGapsOver100ms: Int = 0
+    public var audioGapsOver100ms: Int = 0
+    public var rtcpDatagramsReceived: Int = 0
+    public var rtcpDatagramsRejected: Int = 0
     public var lastVideoRTPTimestamp: UInt32?
     public var lastAudioRTPTimestamp: UInt32?
 
@@ -595,6 +605,13 @@ public actor HAPLegacyStreamer {
         var lastNTPFraction: UInt32 = 0
         var hasSentPackets = false
         var lastReportTime: TimeInterval = 0
+        var lastMediaSendTime: TimeInterval?
+
+        mutating func recordMediaSend(at now: TimeInterval) -> Bool {
+            defer { lastMediaSendTime = now }
+            guard let lastMediaSendTime else { return false }
+            return now - lastMediaSendTime > 0.1
+        }
     }
     private var videoReportState = SenderReportState()
     private var audioReportState = SenderReportState()
@@ -705,6 +722,8 @@ public actor HAPLegacyStreamer {
         statistics.videoPacketsSent += sent
         statistics.lastVideoRTPTimestamp = rtpTimestamp
         if sent > 0 {
+            let now = ProcessInfo.processInfo.systemUptime
+            if videoReportState.recordMediaSend(at: now) { statistics.videoGapsOver100ms += 1 }
             let wasFirst = !videoReportState.hasSentPackets
             videoReportState.packetCount &+= UInt32(sent)
             videoReportState.octetCount &+= UInt32(payloadBytes)
@@ -714,7 +733,6 @@ public actor HAPLegacyStreamer {
             videoReportState.lastNTPFraction = ntp.fraction
             videoReportState.hasSentPackets = true
             if configuration.sendRTCPReports {
-                let now = ProcessInfo.processInfo.systemUptime
                 if wasFirst || now - videoReportState.lastReportTime >= configuration.videoRTCPInterval {
                     sendSenderReport(channel: .video, time: now)
                 }
@@ -767,6 +785,8 @@ public actor HAPLegacyStreamer {
             return 0
         }
         transport.send(protected, channel: .audio)
+        let now = ProcessInfo.processInfo.systemUptime
+        if audioReportState.recordMediaSend(at: now) { statistics.audioGapsOver100ms += 1 }
         audioMarkerPending = false
         statistics.audioFramesSent += 1
         statistics.audioPacketsSent += 1
@@ -781,7 +801,6 @@ public actor HAPLegacyStreamer {
         audioReportState.lastNTPFraction = ntp.fraction
         audioReportState.hasSentPackets = true
         if configuration.sendRTCPReports {
-            let now = ProcessInfo.processInfo.systemUptime
             if wasFirst || now - audioReportState.lastReportTime >= configuration.audioRTCPInterval {
                 sendSenderReport(channel: .audio, time: now)
             }
@@ -823,6 +842,7 @@ public actor HAPLegacyStreamer {
     /// RTP/RTCP port.
     public func handleRTCP(_ datagram: Data, channel: HAPRTPChannel) {
         guard !stopped else { return }
+        statistics.rtcpDatagramsReceived += 1
         let plaintext: Data
         do {
             if channel == .video {
@@ -831,6 +851,7 @@ public actor HAPLegacyStreamer {
                 plaintext = try audioSRTP.unprotectRTCP(datagram)
             }
         } catch {
+            statistics.rtcpDatagramsRejected += 1
             return
         }
         let expectedSSRC = channel == .video ? videoSSRC : audioSSRC
@@ -867,9 +888,11 @@ public actor HAPLegacyStreamer {
                     }
                 }
             case .receiverReport(_, let reports):
-                if let report = reports.first(where: { $0.ssrc == expectedSSRC }) ?? reports.first,
-                   report.fractionLost > 0.01 {
-                    feedbackHandler?(.packetLoss(channel: channel, fractionLost: report.fractionLost))
+                if let report = reports.first(where: { $0.ssrc == expectedSSRC }) ?? reports.first {
+                    liveMediaLog.debug("Receiver report channel=\(String(describing: channel), privacy: .public) ssrc=\(report.ssrc, privacy: .public) lossFraction=\(report.fractionLost, privacy: .public) totalLost=\(report.cumulativePacketsLost, privacy: .public) jitterTicks=\(report.interarrivalJitter, privacy: .public)")
+                    if report.fractionLost > 0.01 {
+                        feedbackHandler?(.packetLoss(channel: channel, fractionLost: report.fractionLost))
+                    }
                 }
             case .pictureLossIndication(_, let mediaSSRC):
                 if mediaSSRC == 0 || mediaSSRC == expectedSSRC {

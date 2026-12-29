@@ -365,16 +365,6 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
               let audioKeys = pending.response.audioSRTP?.srtpKeys else {
             return .failure(.unableToCommunicate)
         }
-        let transport = pending.transport
-        // The controller started the stream; keep the pending transport for the session's
-        // lifetime instead of letting the setup timeout close it.
-        pendingSetupTimeouts.removeValue(forKey: slot.key)?.cancel()
-
-        stopActiveStream(slotKey: slot.key, notifyAvailable: false)
-        // Prefer native H.264 pass-through on local high-bandwidth sessions (as Scrypted does
-        // for HomeKit live view) so a 4K/1440p camera keeps its full resolution and avoids a
-        // decode/re-encode generation loss. Smaller/remote requests are transcoded to the
-        // controller's selected resolution and bitrate.
         let cachedParameterSets = mediaRouter.cachedParameterSets(for: cameraID)
         let nativeSize = nativeVideoSize(cameraID)
         let passThroughNative = Self.canPassThroughNative(
@@ -386,19 +376,25 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         let videoTranscoder: HAPLegacyVideoTranscoder?
         if passThroughNative {
             videoTranscoder = nil
-            // Pass-through forwards the camera's own H.264, so the first picture waits for the
-            // camera's next key frame (2–8 s GOPs are common). Ask for an IDR immediately.
-            keyFrameRequest(cameraID)
-        } else if let transcodeConfiguration = HAPLegacyVideoTranscodeConfiguration(selected: video) {
-            videoTranscoder = try? HAPLegacyVideoTranscoder(configuration: transcodeConfiguration)
         } else {
-            videoTranscoder = nil
+            guard let transcodeConfiguration = HAPLegacyVideoTranscodeConfiguration(selected: video) else {
+                return .failure(.invalidValueInRequest)
+            }
+            do {
+                videoTranscoder = try HAPLegacyVideoTranscoder(configuration: transcodeConfiguration)
+            } catch {
+                homeKitDelegateLog.error("Live video encoder unavailable camera=\(cameraID, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                return .failure(.unableToCommunicate)
+            }
         }
-        let parameterSets = videoTranscoder == nil ? cachedParameterSets : nil
+        let transport = pending.transport
+        // Keep the pending transport for the lifetime of the stream.
+        pendingSetupTimeouts.removeValue(forKey: slot.key)?.cancel()
+        stopActiveStream(slotKey: slot.key, notifyAvailable: false)
         var configuration = HAPLegacyStreamerConfiguration.make(
             selected: selected,
             setupResponse: pending.response,
-            parameterSets: parameterSets
+            parameterSets: passThroughNative ? cachedParameterSets : nil
         )
         // The pending-setup session owns the bound UDP sockets so a restarted RTP stream can
         // reuse the same local ports; they are closed when the HAP session ends.
@@ -444,27 +440,26 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             videoTranscoder: videoTranscoder,
             audioPacketTime: selected.audio?.packetTime
         )
-        homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) slot=\(slot.serviceIID, privacy: .public) selected=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) profile=\(video.profileID, privacy: .public) level=\(video.level, privacy: .public) maxKbps=\(video.rtp.maximumBitrate, privacy: .public) mtu=\(video.rtp.maximumMTU ?? 0, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) native=\(nativeSize?.width ?? 0, privacy: .public)x\(nativeSize?.height ?? 0, privacy: .public) mode=\(videoTranscoder == nil ? (passThroughNative ? "passthrough" : "raw") : "transcode", privacy: .public)")
+        homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) slot=\(slot.serviceIID, privacy: .public) selected=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) profile=\(video.profileID, privacy: .public) level=\(video.level, privacy: .public) maxKbps=\(video.rtp.maximumBitrate, privacy: .public) mtu=\(video.rtp.maximumMTU ?? 0, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) native=\(nativeSize?.width ?? 0, privacy: .public)x\(nativeSize?.height ?? 0, privacy: .public) mode=\(passThroughNative ? "passthrough" : "transcode", privacy: .public)")
         mediaRouter.setSink(sink, id: slot.key, for: cameraID)
         activeStreams[slot.key] = ActiveStream(slot: slot, sessionID: sessionID, sink: sink)
+        if passThroughNative {
+            keyFrameRequest(cameraID)
+        }
         setStreamingStatus(slot, state: .inUse)
         return .success()
     }
 
-    /// Whether the controller's selected live video can be served by forwarding the camera's own
-    /// H.264 access units. Scrypted's HomeKit integration forwards the camera's native stream in
-    /// copy mode for local sessions regardless of the resolution Home requested (Home often asks
-    /// for a lower tier such as 480p/1080p even when a 4K stream is available). We do the same:
-    /// preserving the native 4K/1440p stream avoids decode/re-encode loss and matches Scrypted's
-    /// quality. Apple Watch/small requests (<640 px wide) and remote sessions (60 ms audio packet
-    /// time) still transcode to the selected resolution with adaptive bitrate.
+    /// Forward native H.264 only at the selected size. Smaller or remote sessions use the
+    /// transcoder to control their bandwidth and resolution.
     private static func canPassThroughNative(
         video: HAPLegacySelectedVideoParameters,
         nativeSize: (width: Int, height: Int)?,
         audioPacketTime: UInt8?,
         hasParameterSets: Bool
     ) -> Bool {
-        guard nativeSize != nil, hasParameterSets,
+        guard let nativeSize, hasParameterSets,
+              nativeSize.width == Int(video.width), nativeSize.height == Int(video.height),
               video.codecType == HAPLegacySelectedVideoParameters.codecH264,
               video.width >= 640,
               (audioPacketTime ?? 20) < 60 else { return false }
@@ -481,6 +476,9 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         if let sessionID, active.sessionID != sessionID { return false }
         activeStreams.removeValue(forKey: slotKey)
         mediaRouter.setSink(nil, id: slotKey, for: active.slot.cameraID)
+        if let stats = active.sink.videoStatistics {
+            homeKitDelegateLog.notice("Live video stats camera=\(active.slot.cameraID, privacy: .public) slot=\(active.slot.serviceIID, privacy: .public) enqueued=\(stats.enqueuedFrames, privacy: .public) encoded=\(stats.encodedFrames, privacy: .public) queueDropped=\(stats.droppedFrames, privacy: .public) bitrate=\(stats.currentBitRate, privacy: .public)")
+        }
         active.sink.stop()
         if notifyAvailable {
             setStreamingStatus(active.slot, state: .available)

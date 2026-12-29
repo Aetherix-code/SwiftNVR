@@ -1,6 +1,9 @@
 import CoreMedia
 import Foundation
+import OSLog
 import SwiftNVRKit
+
+private let liveMediaLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKitLiveMedia")
 
 /// Thread-safe fan-out from the camera pipelines' encoded video/audio taps to all currently
 /// active HomeKit legacy RTP stream sessions for each camera (multiple CameraRTPStreamManagement
@@ -270,6 +273,10 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         return (configuration.width, configuration.height)
     }
 
+    var videoStatistics: HAPLegacyVideoTranscoderStatistics? {
+        videoTranscoder?.currentStatistics()
+    }
+
     init(
         streamer: HAPLegacyStreamer,
         audioEncoder: HAPAudioEncoder?,
@@ -282,7 +289,8 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         if let audioEncoder, audioEncoder.codec == .opus, audioPacketTime == 30 {
             self.opusRepacketizer = HAPOpusPacketRepacketizer(framesPerPacket: 3)
         }
-        let pacer = HAPLegacyMediaPacer()
+        // Leave room for brief decode/encode bursts while pacing both tracks on the same clock.
+        let pacer = HAPLegacyMediaPacer(playoutDelay: 0.12)
         self.pacer = pacer
         let streamer = streamer
         self.runTask = Task {
@@ -294,8 +302,7 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         stop()
     }
 
-    /// Pass-through path: sends the camera's own H.264 access units unchanged (used only when no
-    /// transcoder could be created, for example if the controller selected an invalid size).
+    /// Pass-through path: sends the camera's own H.264 access units unchanged.
     func pushVideo(_ frame: EncodedVideoFrame) {
         guard videoTranscoder == nil else { return }
         pacer.enqueue(.video(HAPLegacyVideoAccessUnit(
@@ -361,6 +368,10 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         videoTranscoder?.stop()
         pacer.stop()
         runTask.cancel()
-        Task { await streamer.stop() }
+        Task {
+            await streamer.stop()
+            let stats = await streamer.currentStatistics()
+            liveMediaLog.notice("Live RTP stats videoFrames=\(stats.videoAccessUnitsSent, privacy: .public) keyframes=\(stats.videoKeyframesSent, privacy: .public) audioPackets=\(stats.audioPacketsSent, privacy: .public) videoGapsOver100ms=\(stats.videoGapsOver100ms, privacy: .public) audioGapsOver100ms=\(stats.audioGapsOver100ms, privacy: .public) rtcpDatagrams=\(stats.rtcpDatagramsReceived, privacy: .public) rtcpRejected=\(stats.rtcpDatagramsRejected, privacy: .public) protectionFailures=\(stats.protectionFailures, privacy: .public)")
+        }
     }
 }

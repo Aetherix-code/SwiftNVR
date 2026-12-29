@@ -12,14 +12,17 @@ struct HAPLegacyMediaPacingState: Sendable {
     }
 
     private let maximumPendingSamples: Int
+    private let playoutDelay: TimeInterval
     private var entries: [Entry] = []
     private var sequence: UInt64 = 0
     private var anchorMediaSeconds: Double?
     private var anchorWallSeconds: TimeInterval?
-    private var lastMediaSeconds: Double?
+    private var lastVideoSeconds: Double?
+    private var lastAudioSeconds: Double?
 
-    init(maximumPendingSamples: Int = 240) {
+    init(maximumPendingSamples: Int = 240, playoutDelay: TimeInterval = 0) {
         self.maximumPendingSamples = max(8, maximumPendingSamples)
+        self.playoutDelay = playoutDelay.isFinite ? max(0, playoutDelay) : 0
     }
 
     var count: Int { entries.count }
@@ -34,24 +37,31 @@ struct HAPLegacyMediaPacingState: Sendable {
     ) -> TimeInterval {
         let due: TimeInterval
         if let mediaSeconds {
+            let isVideo: Bool
+            if case .video = sample { isVideo = true } else { isVideo = false }
+            let previous = isVideo ? lastVideoSeconds : lastAudioSeconds
+            // Audio and video share a clock anchor, but arrive from different queues. Only
+            // compare successive timestamps from the same track to detect a restart.
+            let restarted = previous.map { mediaSeconds < $0 - 0.3 || mediaSeconds > $0 + 2.0 } ?? false
+            if restarted {
+                entries.removeAll(keepingCapacity: true)
+                anchorMediaSeconds = nil
+                lastVideoSeconds = nil
+                lastAudioSeconds = nil
+            }
             if anchorMediaSeconds == nil {
                 anchorMediaSeconds = mediaSeconds
-                anchorWallSeconds = now
-                lastMediaSeconds = mediaSeconds
-            } else if let last = lastMediaSeconds,
-                      mediaSeconds < last - 0.3 || mediaSeconds > last + 2.0 {
-                // Camera reconnect/restart: drop stale queued samples and restart the anchor.
-                entries.removeAll(keepingCapacity: true)
-                anchorMediaSeconds = mediaSeconds
-                anchorWallSeconds = now
-                lastMediaSeconds = mediaSeconds
-            } else if let last = lastMediaSeconds {
-                lastMediaSeconds = max(last, mediaSeconds)
+                anchorWallSeconds = now + playoutDelay
+            }
+            if isVideo {
+                lastVideoSeconds = max(lastVideoSeconds ?? mediaSeconds, mediaSeconds)
+            } else {
+                lastAudioSeconds = max(lastAudioSeconds ?? mediaSeconds, mediaSeconds)
             }
             let anchorMedia = anchorMediaSeconds ?? mediaSeconds
             let anchorWall = anchorWallSeconds ?? now
             let offset = max(0, mediaSeconds - anchorMedia)
-            due = anchorWall + min(offset, 60)
+            due = anchorWall + offset
         } else {
             due = now
         }
@@ -102,8 +112,11 @@ public final class HAPLegacyMediaPacer: @unchecked Sendable {
     private var finished = false
     private var task: Task<Void, Never>?
 
-    public init(maximumPendingSamples: Int = 240) {
-        self.state = HAPLegacyMediaPacingState(maximumPendingSamples: maximumPendingSamples)
+    public init(maximumPendingSamples: Int = 240, playoutDelay: TimeInterval = 0) {
+        self.state = HAPLegacyMediaPacingState(
+            maximumPendingSamples: maximumPendingSamples,
+            playoutDelay: playoutDelay
+        )
         let (stream, continuation) = AsyncStream.makeStream(
             of: HAPLegacyMediaSample.self,
             bufferingPolicy: .bufferingNewest(max(8, maximumPendingSamples))
