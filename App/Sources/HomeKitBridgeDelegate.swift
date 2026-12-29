@@ -484,16 +484,16 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         return .success()
     }
 
-    /// Forward native H.264 only at the selected size. Smaller or remote sessions use the
-    /// transcoder to control their bandwidth and resolution.
+    /// Forward native H.264 without re-encoding, even when the Home app selected a lower
+    /// resolution (Scrypted's HomeKit plugin does the same). Remote sessions (60 ms audio
+    /// packets) and Apple Watch-sized requests still transcode to bound bandwidth.
     private static func canPassThroughNative(
         video: HAPLegacySelectedVideoParameters,
         nativeSize: (width: Int, height: Int)?,
         audioPacketTime: UInt8?,
         hasParameterSets: Bool
     ) -> Bool {
-        guard let nativeSize, hasParameterSets,
-              nativeSize.width == Int(video.width), nativeSize.height == Int(video.height),
+        guard nativeSize != nil, hasParameterSets,
               video.codecType == HAPLegacySelectedVideoParameters.codecH264,
               video.width >= 640,
               (audioPacketTime ?? 20) < 60 else { return false }

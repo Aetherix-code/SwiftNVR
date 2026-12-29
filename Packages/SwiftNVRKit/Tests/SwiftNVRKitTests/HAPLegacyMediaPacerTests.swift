@@ -65,6 +65,27 @@ struct HAPLegacyMediaPacerTests {
         #expect(state.takeDue(now: start + 0.5).count == 1)
     }
 
+    @Test("audio running ahead of video does not starve either track")
+    func pacingStateSurvivesDriftedClocks() {
+        var state = HAPLegacyMediaPacingState()
+        var videoSent = 0
+        var audioSent = 0
+        for index in 0..<500 {
+            let elapsed = Double(index) * 0.02
+            let now = 100 + elapsed
+            state.enqueue(sample(milliseconds: index * 20), mediaSeconds: elapsed, now: now)
+            let audio = HAPLegacyMediaSample.audio(HAPLegacyAudioFrame(
+                opusFrame: Data([0]), timestamp: CMTime(seconds: elapsed + 25, preferredTimescale: 1_000)
+            ))
+            state.enqueue(audio, mediaSeconds: elapsed + 25, now: now)
+            for ready in state.takeDue(now: now) {
+                if case .video = ready { videoSent += 1 } else { audioSent += 1 }
+            }
+        }
+        #expect(videoSent >= 498)
+        #expect(audioSent >= 498)
+    }
+
     @Test("playout delay preserves spacing across a late video burst")
     func pacingStateAbsorbsLateBurst() {
         var state = HAPLegacyMediaPacingState(playoutDelay: 0.12)

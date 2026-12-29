@@ -15,8 +15,10 @@ struct HAPLegacyMediaPacingState: Sendable {
     private let playoutDelay: TimeInterval
     private var entries: [Entry] = []
     private var sequence: UInt64 = 0
-    private var anchorMediaSeconds: Double?
-    private var anchorWallSeconds: TimeInterval?
+    private var videoAnchor: (media: Double, wall: TimeInterval)?
+    private var audioAnchor: (media: Double, wall: TimeInterval)?
+    /// How far ahead of its arrival a sample may be scheduled before its track is re-anchored.
+    private static let maximumLead: TimeInterval = 1
     private var lastVideoSeconds: Double?
     private var lastAudioSeconds: Double?
 
@@ -45,23 +47,30 @@ struct HAPLegacyMediaPacingState: Sendable {
             let restarted = previous.map { mediaSeconds < $0 - 0.3 || mediaSeconds > $0 + 2.0 } ?? false
             if restarted {
                 entries.removeAll(keepingCapacity: true)
-                anchorMediaSeconds = nil
+                videoAnchor = nil
+                audioAnchor = nil
                 lastVideoSeconds = nil
                 lastAudioSeconds = nil
             }
-            if anchorMediaSeconds == nil {
-                anchorMediaSeconds = mediaSeconds
-                anchorWallSeconds = now + playoutDelay
+            // Both tracks normally share the first sample's anchor.
+            var anchor = (isVideo ? videoAnchor : audioAnchor)
+                ?? (isVideo ? audioAnchor : videoAnchor)
+                ?? (media: mediaSeconds, wall: now + playoutDelay)
+            var scheduled = anchor.wall + max(0, mediaSeconds - anchor.media)
+            // A track whose clock runs ahead of the other would otherwise wait forever, fill the
+            // queue and push out every sample of the other track.
+            if scheduled - now > playoutDelay + Self.maximumLead {
+                anchor = (media: mediaSeconds, wall: now + playoutDelay)
+                scheduled = anchor.wall
             }
             if isVideo {
+                videoAnchor = anchor
                 lastVideoSeconds = max(lastVideoSeconds ?? mediaSeconds, mediaSeconds)
             } else {
+                audioAnchor = anchor
                 lastAudioSeconds = max(lastAudioSeconds ?? mediaSeconds, mediaSeconds)
             }
-            let anchorMedia = anchorMediaSeconds ?? mediaSeconds
-            let anchorWall = anchorWallSeconds ?? now
-            let offset = max(0, mediaSeconds - anchorMedia)
-            due = anchorWall + offset
+            due = scheduled
         } else {
             due = now
         }

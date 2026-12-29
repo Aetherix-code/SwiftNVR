@@ -45,4 +45,23 @@ struct VideoTimestampSmootherTests {
         let expectedSeconds = Double(600) * nominal
         #expect(abs(endSeconds - expectedSeconds) < 0.1)
     }
+
+    @Test func unevenAndBackwardTimestampsKeepRealTime() {
+        // Median interval (2_970) is well below the mean (3_600), with backward steps.
+        let rawDeltas: [Int32] = [
+            2_970, 6_030, 2_970, 0, 6_030, 2_970, 0, 9_000, 0, 6_030,
+            2_970, 0, 37_800, -30_870, 2_970, 0, 6_030, 2_970, 0, 2_160,
+        ]
+        let meanTicks = Double(rawDeltas.reduce(0, +)) / Double(rawDeltas.count)
+        var smoother = VideoTimestampSmoother()
+        var raw: UInt32 = 90_000
+        var end = CMTime.zero
+        for index in 0..<4_000 {
+            let time = smoother.next(timestamp: raw)
+            #expect(CMTimeCompare(time, end) >= 0)
+            end = time
+            raw &+= UInt32(bitPattern: rawDeltas[index % rawDeltas.count])
+        }
+        #expect(abs(CMTimeGetSeconds(end) - 4_000 * meanTicks / 90_000) < 1.1)
+    }
 }

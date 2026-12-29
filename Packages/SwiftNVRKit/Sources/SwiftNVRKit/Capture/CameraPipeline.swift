@@ -699,15 +699,16 @@ private final class StatusBox: @unchecked Sendable {
 /// Many cameras assign RTP timestamps in bursts (several frames a few milliseconds apart followed
 /// by a long gap) even though capture is at a steady rate. Passing those raw deltas to a live RTP
 /// sender or fragmented-MP4 writer makes playback visibly stutter. This smoother advances a
-/// paced clock by the camera's recent median frame interval while phase-locking it to the raw
+/// paced clock by the camera's recent mean frame interval while phase-locking it to the raw
 /// RTP clock (bounded correction per frame), so motion plays evenly and stays aligned to the
 /// camera's long-term clock/audio without drifting.
 struct VideoTimestampSmoother: Sendable {
     private static let clockRate = 90_000.0
-    private static let windowSize = 31
+    private static let windowSize = 61
     private static let phaseGain = 0.05
     private static let maxCorrectionFraction = 0.03
     private static let nominalSlewFraction = 0.05
+    private static let maxLagTicks = 90_000.0
 
     private var lastRTPTimestamp: UInt32?
     private var rawElapsedTicks: Double = 0
@@ -718,26 +719,30 @@ struct VideoTimestampSmoother: Sendable {
     mutating func next(timestamp: UInt32) -> CMTime {
         if let last = lastRTPTimestamp {
             let maxDelta = Int64(Self.clockRate) * 10
-            var delta = Int64(timestamp &- last)
-            if delta <= 0 || delta > maxDelta {
-                delta = recentDeltas.last ?? 3_000
+            // Signed, so a timestamp that steps backwards is subtracted again instead of
+            // inflating the elapsed time.
+            var delta = Int64(Int32(bitPattern: timestamp &- last))
+            if delta < -maxDelta || delta > maxDelta {
+                delta = Int64(nominalTicks ?? 3_000)
             }
             recentDeltas.append(delta)
             if recentDeltas.count > Self.windowSize {
                 recentDeltas.removeFirst(recentDeltas.count - Self.windowSize)
             }
             rawElapsedTicks += Double(delta)
-            let median = Self.median(recentDeltas)
+            // The mean, not the median: uneven frame intervals put the median well off the
+            // real frame rate, and the bounded phase correction cannot make up the difference.
+            let mean = Double(recentDeltas.reduce(0, +)) / Double(recentDeltas.count)
             let nominal: Double
             if let current = nominalTicks {
                 let slew = current * Self.nominalSlewFraction
-                let updated = current + min(max(median - current, -slew), slew)
+                let updated = max(current + min(max(mean - current, -slew), slew), 750)
                 nominalTicks = updated
                 nominal = updated
             } else {
                 // Start from the first measured interval (bounded to 90...11 fps) and slew toward
-                // the recent median; uniform camera timestamps therefore stay exact from frame 1.
-                let initial = min(max(median, 1_000), 9_000)
+                // the recent mean; uniform camera timestamps therefore stay exact from frame 1.
+                let initial = min(max(mean, 1_000), 9_000)
                 nominalTicks = initial
                 nominal = initial
             }
@@ -746,19 +751,13 @@ struct VideoTimestampSmoother: Sendable {
             let correction = min(max(phaseError * Self.phaseGain, -maxCorrection), maxCorrection)
             let step = min(max(nominal + correction, nominal - maxCorrection), nominal + maxCorrection)
             smoothedTicks += step
+            // Audio stays on the camera's clock, so never let video fall far behind it.
+            if rawElapsedTicks - smoothedTicks > Self.maxLagTicks {
+                smoothedTicks = rawElapsedTicks
+            }
         }
         lastRTPTimestamp = timestamp
         return CMTime(value: Int64(smoothedTicks.rounded()), timescale: CMTimeScale(Self.clockRate))
-    }
-
-    private static func median(_ values: [Int64]) -> Double {
-        guard !values.isEmpty else { return 3_000 }
-        let sorted = values.sorted()
-        let middle = sorted.count / 2
-        if sorted.count % 2 == 1 {
-            return Double(sorted[middle])
-        }
-        return (Double(sorted[middle - 1]) + Double(sorted[middle])) / 2
     }
 }
 
