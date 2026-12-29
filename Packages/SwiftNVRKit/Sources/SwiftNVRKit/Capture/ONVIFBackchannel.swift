@@ -845,6 +845,7 @@ public actor ONVIFTalkbackBridge {
     private var starting = false
     private var stopped = false
     private var idleTask: Task<Void, Never>?
+    private var packetsSeen = 0
     private var packetsForwarded = 0
 
     /// True when the HomeKit Opus format could be decoded on this machine.
@@ -865,7 +866,16 @@ public actor ONVIFTalkbackBridge {
     /// Handles one Opus packet received from the HomeKit controller on the live audio port.
     public func handleOpusPacket(_ packet: Data) async {
         guard !stopped, let audio, !packet.isEmpty else { return }
-        guard let payload = audio.transcode(opusPacket: packet), !payload.isEmpty else { return }
+        packetsSeen += 1
+        if packetsSeen == 1 || packetsSeen % 250 == 0 {
+            talkbackLog.notice("Talkback packets received=\(self.packetsSeen, privacy: .public) bytes=\(packet.count, privacy: .public)")
+        }
+        guard let payload = audio.transcode(opusPacket: packet), !payload.isEmpty else {
+            if packetsSeen <= 3 || packetsSeen % 250 == 0 {
+                talkbackLog.error("Talkback Opus decode failed packets=\(self.packetsSeen, privacy: .public) bytes=\(packet.count, privacy: .public)")
+            }
+            return
+        }
         scheduleIdleStop()
         if session == nil {
             if starting { return }

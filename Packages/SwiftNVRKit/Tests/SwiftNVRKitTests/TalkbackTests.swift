@@ -187,6 +187,43 @@ struct TalkbackTests {
         #expect(stats.rtcpDatagramsReceived == 0)
     }
 
+    @Test("streamer decrypts controller talkback and RTCP with the controller's SetupEndpoints keys")
+    func streamerUsesControllerKeysForInboundTraffic() async throws {
+        let accessoryVideoKeys = try hapStreamingTestKeys(1)
+        let accessoryAudioKeys = try hapStreamingTestKeys(2)
+        let controllerVideoKeys = try hapStreamingTestKeys(3)
+        let controllerAudioKeys = try hapStreamingTestKeys(4)
+        let transport = HAPStreamingRecordingTransport()
+        let streamer = HAPLegacyStreamer(
+            configuration: HAPLegacyStreamerConfiguration(videoSSRC: 0x1111_1111, audioSSRC: 0x2222_2222),
+            videoSRTPKeys: accessoryVideoKeys,
+            audioSRTPKeys: accessoryAudioKeys,
+            transport: transport,
+            controllerVideoSRTPKeys: controllerVideoKeys,
+            controllerAudioSRTPKeys: controllerAudioKeys
+        )
+        let received = TalkbackBox()
+        await streamer.setTalkbackHandler { payload in received.append(payload) }
+
+        // Talkback encrypted with the controller's request keys (as HomeKit does).
+        var talkbackSender = HAPSRTPContext(keys: controllerAudioKeys)
+        let opus = Data([0xF8, 0xA0, 0x21, 0x22, 0x33, 0x44])
+        let protected = try talkbackSender.protect(talkbackRTP(ssrc: 0x0A0B_0C0D, sequence: 7, timestamp: 480, payload: opus))
+        await streamer.handleRTCP(protected, channel: .audio)
+        #expect(received.items == [opus])
+
+        // Controller RTCP receiver report, also under the controller's keys.
+        var rtcpSender = HAPSRTPContext(keys: controllerVideoKeys)
+        let report = Data([0x80, 0xC9, 0x00, 0x01, 0x0A, 0x0B, 0x0C, 0x0D])
+        let protectedRTCP = try rtcpSender.protectRTCP(report)
+        await streamer.handleRTCP(protectedRTCP, channel: .video)
+
+        let stats = await streamer.currentStatistics()
+        #expect(stats.talkbackPacketsReceived == 1)
+        #expect(stats.rtcpDatagramsReceived == 1)
+        #expect(stats.rtcpDatagramsRejected == 0)
+    }
+
     // MARK: ONVIF backchannel session
 
     @Test("backchannel session negotiates an ONVIF audio backchannel and sends RTP PCMU")

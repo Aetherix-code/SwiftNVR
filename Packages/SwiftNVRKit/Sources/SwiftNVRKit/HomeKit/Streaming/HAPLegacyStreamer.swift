@@ -592,8 +592,16 @@ public actor HAPLegacyStreamer {
     private var audioPacketizer: HAPOpusRTPPacketizer
     private var videoSRTP: HAPSRTPContext
     private var audioSRTP: HAPSRTPContext
-    /// Separate SRTP receiver for controller talkback packets arriving on the audio port.
+    /// SRTP receivers for inbound controller traffic (talkback and RTCP). Controllers protect
+    /// packets they send to the accessory with the SRTP keys they supplied in SetupEndpoints
+    /// (the controller's request keys), not the accessory's response keys.
+    private var controllerVideoSRTP: HAPSRTPContext?
+    private var controllerAudioSRTP: HAPSRTPContext?
+    /// Talkback SRTP receiver: controller keys when provided, else the accessory keys.
     private var talkbackSRTP: HAPSRTPContext
+    /// Fallback talkback receiver using the accessory's own keys, for controllers that encrypt
+    /// talkback with the keys from the SetupEndpoints response.
+    private var accessoryTalkbackSRTP: HAPSRTPContext?
     private var talkbackHandler: (@Sendable (Data) -> Void)?
     private let videoTimestampBase: UInt32
     private let audioTimestampBase: UInt32
@@ -631,7 +639,9 @@ public actor HAPLegacyStreamer {
         videoSRTPKeys: HAPSRTPKeys,
         audioSRTPKeys: HAPSRTPKeys,
         transport: any HAPRTPDatagramTransport,
-        feedbackHandler: (@Sendable (HAPRTCPFeedback) -> Void)? = nil
+        feedbackHandler: (@Sendable (HAPRTCPFeedback) -> Void)? = nil,
+        controllerVideoSRTPKeys: HAPSRTPKeys? = nil,
+        controllerAudioSRTPKeys: HAPSRTPKeys? = nil
     ) {
         self.configuration = configuration
         self.transport = transport
@@ -661,7 +671,17 @@ public actor HAPLegacyStreamer {
         )
         self.videoSRTP = HAPSRTPContext(keys: videoSRTPKeys)
         self.audioSRTP = HAPSRTPContext(keys: audioSRTPKeys)
-        self.talkbackSRTP = HAPSRTPContext(keys: audioSRTPKeys)
+        self.controllerVideoSRTP = controllerVideoSRTPKeys.map { HAPSRTPContext(keys: $0) }
+        self.controllerAudioSRTP = controllerAudioSRTPKeys.map { HAPSRTPContext(keys: $0) }
+        if let controllerAudioSRTPKeys {
+            self.talkbackSRTP = HAPSRTPContext(keys: controllerAudioSRTPKeys)
+            self.accessoryTalkbackSRTP = controllerAudioSRTPKeys == audioSRTPKeys
+                ? nil
+                : HAPSRTPContext(keys: audioSRTPKeys)
+        } else {
+            self.talkbackSRTP = HAPSRTPContext(keys: audioSRTPKeys)
+            self.accessoryTalkbackSRTP = nil
+        }
     }
 
     public var isStopped: Bool { stopped }
@@ -855,8 +875,9 @@ public actor HAPLegacyStreamer {
     public func handleRTCP(_ datagram: Data, channel: HAPRTPChannel) {
         guard !stopped else { return }
         if channel == .audio, let talkbackHandler {
-            // Talkback from the controller is SRTP (not SRTCP) on the multiplexed audio port.
-            if let plain = try? talkbackSRTP.unprotect(datagram), let rtp = RTPParser.parse(plain), !rtp.payload.isEmpty {
+            // Talkback from the controller is SRTP (not SRTCP) on the multiplexed audio port,
+            // protected with the controller's SetupEndpoints audio keys.
+            if let plain = decryptTalkback(datagram), let rtp = RTPParser.parse(plain), !rtp.payload.isEmpty {
                 statistics.talkbackPacketsReceived += 1
                 talkbackHandler(rtp.payload)
                 return
@@ -865,11 +886,7 @@ public actor HAPLegacyStreamer {
         statistics.rtcpDatagramsReceived += 1
         let plaintext: Data
         do {
-            if channel == .video {
-                plaintext = try videoSRTP.unprotectRTCP(datagram)
-            } else {
-                plaintext = try audioSRTP.unprotectRTCP(datagram)
-            }
+            plaintext = try decryptRTCP(datagram, channel: channel)
         } catch {
             statistics.rtcpDatagramsRejected += 1
             return
@@ -929,6 +946,40 @@ public actor HAPLegacyStreamer {
         if keyFrameRequested {
             feedbackHandler?(.keyFrameRequested(channel: channel))
         }
+    }
+
+    /// Decrypts controller talkback: controller (SetupEndpoints request) keys first, then the
+    /// accessory's response keys as a fallback.
+    private func decryptTalkback(_ datagram: Data) -> Data? {
+        var primary = talkbackSRTP
+        if let plain = try? primary.unprotect(datagram) {
+            talkbackSRTP = primary
+            return plain
+        }
+        if var fallback = accessoryTalkbackSRTP {
+            if let plain = try? fallback.unprotect(datagram) {
+                accessoryTalkbackSRTP = fallback
+                return plain
+            }
+        }
+        return nil
+    }
+
+    /// Decrypts inbound RTCP using the controller's SetupEndpoints keys when available, falling
+    /// back to the accessory keys (some controllers echo the same key material in both directions).
+    private func decryptRTCP(_ datagram: Data, channel: HAPRTPChannel) throws -> Data {
+        if channel == .video {
+            if var context = controllerVideoSRTP, let plain = try? context.unprotectRTCP(datagram) {
+                controllerVideoSRTP = context
+                return plain
+            }
+            return try videoSRTP.unprotectRTCP(datagram)
+        }
+        if var context = controllerAudioSRTP, let plain = try? context.unprotectRTCP(datagram) {
+            controllerAudioSRTP = context
+            return plain
+        }
+        return try audioSRTP.unprotectRTCP(datagram)
     }
 
     // MARK: Lifecycle

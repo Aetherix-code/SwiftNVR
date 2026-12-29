@@ -428,7 +428,9 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             videoSRTPKeys: videoKeys,
             audioSRTPKeys: audioKeys,
             transport: transport,
-            feedbackHandler: feedbackHandler
+            feedbackHandler: feedbackHandler,
+            controllerVideoSRTPKeys: pending.request.videoSRTP.srtpKeys,
+            controllerAudioSRTPKeys: pending.request.audioSRTP.srtpKeys
         )
         transport.setRTCPHandler { [weak streamer] datagram, channel in
             guard let streamer else { return }
