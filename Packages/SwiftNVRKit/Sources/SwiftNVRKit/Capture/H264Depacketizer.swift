@@ -141,7 +141,23 @@ public struct H264Depacketizer: Sendable {
             break
         }
 
-        return Result(nalUnits: output, endOfAccessUnit: rtp.marker, timestamp: rtp.timestamp)
+        return Result(
+            nalUnits: output.flatMap(Self.splitAtStartCodes),
+            endOfAccessUnit: rtp.marker,
+            timestamp: rtp.timestamp
+        )
+    }
+
+    private static let startCode = Data([0, 0, 1])
+
+    /// Splits a unit at Annex B start codes.
+    ///
+    /// Cameras behind a eufy HomeBase send a whole keyframe as one unit: SPS, start code, PPS,
+    /// start code, IDR. A valid NAL unit never contains a start code, so every other unit is
+    /// returned as it is, without a copy.
+    private static func splitAtStartCodes(_ unit: Data) -> [Data] {
+        guard unit.range(of: startCode) != nil else { return [unit] }
+        return MP4NALUnits.splitAnnexB(startCode + unit)
     }
 
     /// Discards any partial fragment (e.g. after a dropped packet).

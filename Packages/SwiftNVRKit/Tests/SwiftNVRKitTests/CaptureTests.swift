@@ -1108,6 +1108,35 @@ struct CaptureTests {
         #expect(depacketizer.push(Data([0x00, 0x01, 0x02])) == nil) // not RTP
     }
 
+    /// A eufy HomeBase sends each keyframe as one FU-A unit whose header says SPS.
+    @Test("depacketizer splits a keyframe that arrives as one unit", arguments: [[0, 0, 0, 1], [0, 0, 1]] as [[UInt8]])
+    func depacketizesCombinedKeyframe(startCode: [UInt8]) throws {
+        let stream = try H264TestEncoder.makeStream(width: 1920, height: 1080, frameCount: 1, drawText: true)
+        let keyframe = [stream.sps, stream.pps] + stream.accessUnits[0]
+        let combined = Data(keyframe.joined(separator: startCode))
+
+        var sequence: UInt16 = 1
+        let packets = RTPTestPacketizer.packets(for: [combined], timestamp: 100, sequenceStart: &sequence)
+        #expect(packets.count > 1)
+        var depacketizer = H264Depacketizer()
+        let nalUnits = packets.flatMap { depacketizer.push($0)?.nalUnits ?? [] }
+        #expect(nalUnits == keyframe)
+
+        let decoder = H264Decoder()
+        #expect(try decoder.decode(accessUnit: nalUnits).count == 1)
+        #expect(decoder.dimensions?.width == 1920)
+    }
+
+    @Test("depacketizer keeps units without a start code as they are")
+    func depacketizerKeepsEscapedUnits() {
+        // The encoder escapes 00 00 01 inside a unit as 00 00 03 01.
+        let slice = Data([0x65, 0x00, 0x00, 0x03, 0x01, 0x00, 0x01, 0x00, 0x02, 0x01, 0x80, 0x00, 0x00, 0x03])
+        var depacketizer = H264Depacketizer()
+        let packet = RTPTestPacketizer.packet(payload: slice, marker: true, timestamp: 100, sequence: 1)
+        let result = depacketizer.push(packet)
+        #expect(result?.nalUnits == [slice])
+    }
+
     @Test("VideoToolbox decoder turns an encoded H.264 stream into pixel buffers")
     func videoToolboxRoundTrip() throws {
         let stream = try H264TestEncoder.makeStream()
