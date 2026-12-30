@@ -27,11 +27,19 @@ struct DecodeBacklog {
     }
 }
 
+/// The VideoToolbox decoders used by `CameraPipeline` (H.264 and HEVC).
+protocol VideoDecoderProtocol: AnyObject {
+    func decode(accessUnit: [Data]) throws -> [CVPixelBuffer]
+}
+
+extension H264Decoder: VideoDecoderProtocol {}
+extension HEVCDecoder: VideoDecoderProtocol {}
+
 /// Decodes one camera's access units on its own queue. VideoToolbox decoding blocks its thread,
 /// so it must not hold up packet reading, recording or live forwarding.
 final class VideoDecodeWorker: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.swiftnvr.video-decode", qos: .userInitiated)
-    private let decoder: H264Decoder
+    private let decoder: any VideoDecoderProtocol
     private let output: @Sendable (CVPixelBuffer, CMTime, Int) -> Void
     private let lock = NSLock()
     private var backlog = DecodeBacklog(limit: 30)
@@ -43,7 +51,7 @@ final class VideoDecodeWorker: @unchecked Sendable {
     /// Only touched on `queue`.
     private var consecutiveFailures = 0
 
-    init(decoder: H264Decoder, output: @escaping @Sendable (CVPixelBuffer, CMTime, Int) -> Void) {
+    init(decoder: any VideoDecoderProtocol, output: @escaping @Sendable (CVPixelBuffer, CMTime, Int) -> Void) {
         self.decoder = decoder
         self.output = output
     }

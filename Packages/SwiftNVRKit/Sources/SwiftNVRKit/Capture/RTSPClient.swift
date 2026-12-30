@@ -40,7 +40,7 @@ public enum RTSPTLSTrustPolicy: Sendable, Hashable, Codable {
     }
 }
 
-/// Minimal RTSP client for H.264 cameras over TCP-interleaved RTP.
+/// Minimal RTSP client for H.264/H.265 cameras over TCP-interleaved RTP.
 /// Uses Network.framework directly — no ffmpeg, go2rtc or other helpers.
 ///
 /// Typical use:
@@ -266,7 +266,7 @@ public final class RTSPClient: @unchecked Sendable {
             )
         }
         guard var info = SDPParser.parse(sdpText) else {
-            throw CaptureError.unsupportedStream("The camera's SDP has no H.264 video track.")
+            throw CaptureError.unsupportedStream("The camera's SDP has no H.264 or H.265 video track.")
         }
 
         let setup = try await request("SETUP", url: resolveControl(info.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=0-1"])

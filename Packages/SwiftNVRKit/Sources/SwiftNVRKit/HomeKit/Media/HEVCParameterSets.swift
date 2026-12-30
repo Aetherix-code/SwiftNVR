@@ -15,6 +15,32 @@ public struct HEVCParameterSets: Sendable, Equatable {
         self.pps = pps
     }
 
+    /// Collects VPS (type 32), SPS (type 33) and PPS (type 34) NAL units from a list of raw
+    /// NAL units (for example the `nalUnits` of a camera pipeline `EncodedVideoFrame` or the
+    /// parameter sets parsed from an SDP `sprop-parameter-sets-inline`). NAL units are
+    /// identified by the 6-bit type in the first byte, `(byte0 >> 1) & 0x3F`; the first
+    /// occurrence of each type wins and unrelated NAL units are ignored. Throws
+    /// `FragmentedMP4MuxerError.incompleteParameterSets` when any of the three is missing,
+    /// mirroring `H264ParameterSets.init(nalUnits:)`.
+    public init(nalUnits: [Data]) throws {
+        var vps: Data?
+        var sps: Data?
+        var pps: Data?
+        for nal in nalUnits {
+            guard let first = nal.first else { continue }
+            switch (first >> 1) & 0x3F {
+            case 32 where vps == nil: vps = nal
+            case 33 where sps == nil: sps = nal
+            case 34 where pps == nil: pps = nal
+            default: break
+            }
+        }
+        guard let vps, let sps, let pps else {
+            throw FragmentedMP4MuxerError.incompleteParameterSets("No HEVC VPS/SPS/PPS NAL units found")
+        }
+        self.init(vps: vps, sps: sps, pps: pps)
+    }
+
     public init(formatDescription: CMVideoFormatDescription) throws {
         var count = 0
         let countStatus = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(

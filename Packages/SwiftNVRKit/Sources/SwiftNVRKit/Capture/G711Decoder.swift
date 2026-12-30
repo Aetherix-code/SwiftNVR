@@ -113,7 +113,7 @@ public struct G711Decoder: Sendable {
             t <<= (u & 0x70) >> 4
             let sample = sign ? (0x84 - t) : (t - 0x84)
             return Int16(clamping: sample)
-        case .aac:
+        case .aac, .opus:
             return 0
         }
     }
