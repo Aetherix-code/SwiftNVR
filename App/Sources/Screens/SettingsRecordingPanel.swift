@@ -349,31 +349,59 @@ extension InfoRow where Content == EmptyView {
 
 private struct StorageLimitStepper: View {
     @Binding var gigabytes: Int
+    /// Typed text, applied only on Save or Enter: applying each keystroke would pass through
+    /// tiny limits ("5" on the way to "500") and delete recordings.
+    @State private var draft = ""
 
     private let step = 5
     private let minGB = 5
-    private let maxGB = 2000
+    private let maxGB = 16384
 
     private var clamped: Int { min(max(gigabytes, minGB), maxGB) }
+    private var typed: Int? { Int(draft.filter(\.isNumber)) }
+    private var hasUnsavedValue: Bool { typed != nil && typed != clamped }
 
     var body: some View {
-        HStack(spacing: 2) {
-            stepButton(systemImage: "minus", enabled: clamped > minGB) {
-                gigabytes = max(clamped - step, minGB)
+        HStack(spacing: 8) {
+            if hasUnsavedValue {
+                Button("Save") { save() }
+                    .buttonStyle(ChromeButtonStyle(small: true))
             }
-            Text("\(clamped) GB")
+            HStack(spacing: 2) {
+                stepButton(systemImage: "minus", enabled: clamped > minGB) {
+                    set(clamped - step)
+                }
+                HStack(spacing: 3) {
+                    TextField("", text: $draft)
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 52)
+                        .onSubmit { save() }
+                    Text("GB")
+                }
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundStyle(Theme.text)
                 .frame(minWidth: 76)
-                .multilineTextAlignment(.center)
-                .contentTransition(.numericText())
-            stepButton(systemImage: "plus", enabled: clamped < maxGB) {
-                gigabytes = min(clamped + step, maxGB)
+                stepButton(systemImage: "plus", enabled: clamped < maxGB) {
+                    set(clamped + step)
+                }
             }
+            .padding(2)
+            .background(Theme.fill(0.05), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line, lineWidth: 1))
         }
-        .padding(2)
-        .background(Theme.fill(0.05), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.line, lineWidth: 1))
+        .onAppear { draft = "\(clamped)" }
+        .onChange(of: gigabytes) { _, _ in draft = "\(clamped)" }
+    }
+
+    private func save() {
+        set(typed ?? clamped)
+    }
+
+    private func set(_ value: Int) {
+        let newValue = min(max(value, minGB), maxGB)
+        draft = "\(newValue)"
+        if newValue != gigabytes { gigabytes = newValue }
     }
 
     private func stepButton(systemImage: String, enabled: Bool, action: @escaping () -> Void) -> some View {
