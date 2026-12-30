@@ -18,6 +18,7 @@ final class HomeKitMediaRouter: @unchecked Sendable {
     private var pumps: [String: HomeKitFrameDeliveryPump] = [:]
     private var sps: [String: Data] = [:]
     private var pps: [String: Data] = [:]
+    private var gopCaches: [String: HAPLiveGOPCache] = [:]
 
     /// Installs, replaces or removes the stream sink identified by `id` (the HAP stream slot) for
     /// one camera. Multiple slots for the same camera stream concurrently.
@@ -36,6 +37,17 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Installs a pass-through sink and replays the camera's current GOP to it, atomically so
+    /// no live frame can get ahead of the replay. Returns the number of frames replayed.
+    func setPassThroughSink(_ sink: HomeKitCameraStreamSink, id: String, for cameraID: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        sinks[cameraID, default: [:]][id] = sink
+        let replay = gopCaches[cameraID]?.replayFrames(now: ProcessInfo.processInfo.systemUptime) ?? []
+        sink.replayVideo(replay)
+        return replay.count
+    }
+
     func cachedParameterSets(for cameraID: String) -> HAPLegacyH264ParameterSets? {
         lock.lock()
         defer { lock.unlock() }
@@ -51,6 +63,7 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         pumps.removeAll()
         sps.removeAll()
         pps.removeAll()
+        gopCaches.removeAll()
         lock.unlock()
         for pump in activePumps { pump.stop() }
         for sink in active { sink.stop() }
@@ -74,6 +87,14 @@ final class HomeKitMediaRouter: @unchecked Sendable {
             if let updatedSPS { sps[cameraID] = updatedSPS }
             if let updatedPPS { pps[cameraID] = updatedPPS }
         }
+        gopCaches[cameraID, default: HAPLiveGOPCache()].append(
+            HAPLegacyVideoAccessUnit(
+                nalUnits: frame.nalUnits,
+                timestamp: frame.timestamp,
+                isKeyframe: frame.isKeyframe
+            ),
+            now: ProcessInfo.processInfo.systemUptime
+        )
         let currentSinks = sinks[cameraID].map { Array($0.values) } ?? []
         lock.unlock()
         for sink in currentSinks {
@@ -330,8 +351,28 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
         let pacer = HAPLegacyMediaPacer(playoutDelay: 0.12)
         self.pacer = pacer
         let streamer = streamer
+        let startedAt = ContinuousClock.now
         self.runTask = Task {
-            await streamer.run(pacer.samples)
+            var sentVideo = false
+            var sentAudio = false
+            for await sample in pacer.samples {
+                if Task.isCancelled { break }
+                switch sample {
+                case .video(let accessUnit):
+                    let packets = await streamer.sendVideo(accessUnit)
+                    if !sentVideo, packets > 0 {
+                        sentVideo = true
+                        liveMediaLog.notice("First video sent after \(String(describing: ContinuousClock.now - startedAt), privacy: .public) keyframe=\(accessUnit.isKeyframe, privacy: .public)")
+                    }
+                case .audio(let audioFrame):
+                    let packets = await streamer.sendAudio(audioFrame)
+                    if !sentAudio, packets > 0 {
+                        sentAudio = true
+                        liveMediaLog.notice("First audio sent after \(String(describing: ContinuousClock.now - startedAt), privacy: .public)")
+                    }
+                }
+            }
+            await streamer.stop()
         }
     }
 
@@ -347,6 +388,11 @@ final class HomeKitCameraStreamSink: @unchecked Sendable {
             timestamp: frame.timestamp,
             isKeyframe: frame.isKeyframe
         )))
+    }
+
+    func replayVideo(_ frames: [HAPLegacyVideoAccessUnit]) {
+        guard videoTranscoder == nil, !frames.isEmpty else { return }
+        pacer.enqueueBacklog(frames)
     }
 
     /// Transcode path: scales/re-encodes the decoded frame to the controller's selected live

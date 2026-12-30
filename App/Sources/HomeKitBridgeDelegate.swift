@@ -475,10 +475,15 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             talkback: talkbackBridge
         )
         homeKitDelegateLog.notice("StartStream camera=\(cameraID, privacy: .public) slot=\(slot.serviceIID, privacy: .public) selected=\(video.width, privacy: .public)x\(video.height, privacy: .public)@\(video.frameRate, privacy: .public) profile=\(video.profileID, privacy: .public) level=\(video.level, privacy: .public) maxKbps=\(video.rtp.maximumBitrate, privacy: .public) mtu=\(video.rtp.maximumMTU ?? 0, privacy: .public) audioPacketTime=\(selected.audio?.packetTime ?? 0, privacy: .public) native=\(nativeSize?.width ?? 0, privacy: .public)x\(nativeSize?.height ?? 0, privacy: .public) mode=\(passThroughNative ? "passthrough" : "transcode", privacy: .public)")
-        mediaRouter.setSink(sink, id: slot.key, for: cameraID)
         activeStreams[slot.key] = ActiveStream(slot: slot, sessionID: sessionID, sink: sink)
         if passThroughNative {
-            keyFrameRequest(cameraID)
+            let replayed = mediaRouter.setPassThroughSink(sink, id: slot.key, for: cameraID)
+            homeKitDelegateLog.notice("Replayed cached GOP camera=\(cameraID, privacy: .public) frames=\(replayed, privacy: .public)")
+            if replayed == 0 {
+                keyFrameRequest(cameraID)
+            }
+        } else {
+            mediaRouter.setSink(sink, id: slot.key, for: cameraID)
         }
         setStreamingStatus(slot, state: .inUse)
         return .success()

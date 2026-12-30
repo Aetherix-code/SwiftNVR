@@ -5,6 +5,7 @@ import CoreVideo
 import Foundation
 import IOSurface
 import VideoToolbox
+import os
 
 // MARK: - Public types
 
@@ -671,6 +672,18 @@ private final class TrackerBox: @unchecked Sendable {
 }
 
 /// Pipeline status shared between the reader loop and the detection task.
+/// Preview and status state of one stream, touched only on its decode queue.
+private final class DecodedOutputState: @unchecked Sendable {
+    var width: Int
+    var height: Int
+    var lastPreviewDate = Date.distantPast
+
+    init(width: Int, height: Int) {
+        self.width = width
+        self.height = height
+    }
+}
+
 private final class StatusBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value: PipelineStatus
@@ -988,8 +1001,8 @@ public final class CameraPipeline: @unchecked Sendable {
                 : audio.clockRate
             recorder?.configureAudio(sampleRate: Double(audioRate), channels: audio.channels)
         }
-        var width = info.width ?? 0
-        var height = info.height ?? 0
+        let width = info.width ?? 0
+        let height = info.height ?? 0
         let statusBox = StatusBox(.streaming(width: width, height: height))
         emit(continuation, status: statusBox.current)
 
@@ -1021,13 +1034,25 @@ public final class CameraPipeline: @unchecked Sendable {
         // loop through a bounded drop-oldest stream. It touches the liveness clock the moment a
         // video packet arrives, decoupled from decoding/preview/detection, and its buffer keeps
         // memory bounded if the decode loop ever falls behind.
-        let (packetStream, packetContinuation) = AsyncStream<RTSPMediaPacket>.makeStream(bufferingPolicy: .bufferingNewest(64))
+        let (packetStream, packetContinuation) = AsyncStream<RTSPMediaPacket>.makeStream(bufferingPolicy: .bufferingNewest(512))
+        let cameraHost = url.host
         let receiverTask = Task { [weak client] in
+            let ingestLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "Ingest")
+            var dropped = 0
+            var received = 0
+            var lastReport = Date()
             while !Task.isCancelled, let client {
+                if Date().timeIntervalSince(lastReport) >= 10 {
+                    ingestLog.notice("DROPCOUNT host=\(cameraHost, privacy: .public) received=\(received, privacy: .public) dropped=\(dropped, privacy: .public)")
+                    dropped = 0
+                    received = 0
+                    lastReport = Date()
+                }
                 do {
                     guard let packet = try await client.nextMediaPacket() else { break }
                     if packet.channel == 0 { activity.touch() }
-                    packetContinuation.yield(packet)
+                    received += 1
+                    if case .dropped = packetContinuation.yield(packet) { dropped += 1 }
                 } catch {
                     break
                 }
@@ -1171,8 +1196,6 @@ public final class CameraPipeline: @unchecked Sendable {
         } : nil
         var accessUnit: [Data] = []
 
-        var frameIndex = 0
-        var lastPreviewDate = Date.distantPast
         // Monotonic presentation clock derived from RTP timestamps (handles 32-bit wrap-around).
         var videoClock = VideoTimestampSmoother()
         // Audio clock mapped onto the same presentation timeline as video (for recordings).
@@ -1186,10 +1209,61 @@ public final class CameraPipeline: @unchecked Sendable {
         // Freshest SPS/PPS seen on the stream itself, used to re-seed the decoder after a
         // transient VideoToolbox failure instead of tearing the whole stream down.
         var latestParameterSets: [Data] = []
-        var consecutiveDecodeFailures = 0
+
+        // Everything that needs decoded pixels runs here, on the worker's queue.
+        let output = DecodedOutputState(width: width, height: height)
+        let worker = VideoDecodeWorker(decoder: decoder) { [weak self] pixelBuffer, presentationTime, frameIndex in
+            guard let self else { return }
+            // The SDP does not always carry frame dimensions; use the decoded frame size.
+            let frameWidth = CVPixelBufferGetWidth(pixelBuffer)
+            let frameHeight = CVPixelBufferGetHeight(pixelBuffer)
+            if frameWidth > 0, frameHeight > 0, frameWidth != output.width || frameHeight != output.height {
+                output.width = frameWidth
+                output.height = frameHeight
+                statusBox.set(.streaming(width: frameWidth, height: frameHeight))
+            }
+
+            // Decoded-frame tap (HKSV recording): every decoded frame on the recording timeline,
+            // before preview throttling and independently of detection/preview generation.
+            if let decodedTap = self.decodedFrameTapBox.current() {
+                decodedTap(DecodedVideoFrame(pixelBuffer: pixelBuffer, timestamp: presentationTime))
+            }
+
+            if self.enableDetection {
+                mailbox.put(DetectionMailbox.Item(pixelBuffer: pixelBuffer, presentationTime: presentationTime, frameIndex: frameIndex))
+                wakeContinuation.yield()
+            }
+
+            // Emit preview frames according to the current consumer (every frame on the camera
+            // page / fullscreen, ~3 fps on the Live wall, ~1 fps for background thumbnails).
+            let previewSettings = self.previewSettingsBox.current
+            let previewNow = Date()
+            if self.generatePreview,
+               previewSettings.interval == 0 || previewNow.timeIntervalSince(output.lastPreviewDate) >= previewSettings.interval,
+               let preview = Self.makePreview(from: pixelBuffer, maxDimension: previewSettings.maxDimension, scaler: previewFrameScaler) {
+                output.lastPreviewDate = previewNow
+                self.emit(
+                    continuation,
+                    status: statusBox.current,
+                    frame: VideoFrame(image: preview.image, surface: preview.surface, timestamp: previewNow),
+                    active: trackerBox.active,
+                    events: [],
+                    index: frameIndex,
+                    latency: nil
+                )
+            }
+        }
+
+        // Covers the throwing exits; the normal exit also waits for the decode in progress.
+        defer { worker.cancel() }
+        var lastSkipReport = Date()
 
         for await media in packetStream {
             if Task.isCancelled { break }
+            if Date().timeIntervalSince(lastSkipReport) >= 10 {
+                lastSkipReport = Date()
+                Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "Ingest").notice("SKIPCOUNT host=\(cameraHost, privacy: .public) skipped=\(worker.takeSkippedCount(), privacy: .public)")
+            }
 
             if media.channel == 2 {
                 // Skip audio entirely when nothing consumes it: no recorder, no HomeKit
@@ -1224,7 +1298,7 @@ public final class CameraPipeline: @unchecked Sendable {
                         // active; otherwise every audio frame of every camera crossed to the
                         // MainActor just to be dropped.
                         if audioPreviewActive.current {
-                            emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                            emit(continuation, status: statusBox.current, index: worker.frameIndex, audio: chunk)
                         }
                     }
                     continue
@@ -1256,7 +1330,7 @@ public final class CameraPipeline: @unchecked Sendable {
                             }
                             audioTapBox.current()?(AudioTapChunk(chunk: chunk, timestamp: audioTimestamp))
                             if audioPreviewActive.current {
-                                emit(continuation, status: statusBox.current, index: frameIndex, audio: chunk)
+                                emit(continuation, status: statusBox.current, index: worker.frameIndex, audio: chunk)
                             }
                             frameOffsetTicks += Int64(Double(chunk.frameCount) * Double(audioClockRate) / max(chunk.sampleRate, 1))
                         }
@@ -1322,76 +1396,29 @@ public final class CameraPipeline: @unchecked Sendable {
                 videoTap(EncodedVideoFrame(nalUnits: streamUnit, timestamp: presentationTime, isKeyframe: isKeyframe))
             }
 
-            // Transient VideoToolbox failures (common under memory/CPU pressure with many
-            // cameras) must not kill the connection: re-seed the decoder with the freshest
-            // parameter sets and drop the offending access unit. Only sustained failures —
-            // 5 consecutive — take the stream down and trigger a reconnect.
-            let decoded: [CVPixelBuffer]
-            do {
-                decoded = try decoder.decode(accessUnit: accessUnit)
-                consecutiveDecodeFailures = 0
-            } catch {
-                consecutiveDecodeFailures += 1
-                let seed = latestParameterSets.isEmpty ? (info.sps + info.pps) : latestParameterSets
-                if !seed.isEmpty {
-                    _ = try? decoder.decode(accessUnit: seed)
-                }
-                accessUnit.removeAll(keepingCapacity: true)
-                if consecutiveDecodeFailures >= 5 {
-                    throw error
-                }
-                continue
+            let isKeyframe = accessUnit.contains { nal in
+                guard let first = nal.first else { return false }
+                return (first & 0x1F) == 5 || (first & 0x1F) == 7
             }
+            worker.submit(
+                accessUnit: accessUnit,
+                presentationTime: presentationTime,
+                parameterSets: latestParameterSets.isEmpty ? (info.sps + info.pps) : latestParameterSets,
+                hasPicture: hasPicture,
+                isKeyframe: isKeyframe
+            )
             accessUnit.removeAll(keepingCapacity: true)
-            guard let pixelBuffer = decoded.last else { continue }
-
-            // The SDP does not always carry frame dimensions; use the decoded frame size.
-            let frameWidth = CVPixelBufferGetWidth(pixelBuffer)
-            let frameHeight = CVPixelBufferGetHeight(pixelBuffer)
-            if frameWidth > 0, frameHeight > 0, frameWidth != width || frameHeight != height {
-                width = frameWidth
-                height = frameHeight
-                statusBox.set(.streaming(width: width, height: height))
-            }
-
-            frameIndex += 1
-
-            // Decoded-frame tap (HKSV recording): every decoded frame on the recording timeline,
-            // before preview throttling and independently of detection/preview generation.
-            if let decodedTap = decodedFrameTapBox.current() {
-                decodedTap(DecodedVideoFrame(pixelBuffer: pixelBuffer, timestamp: presentationTime))
-            }
-
-            if enableDetection {
-                mailbox.put(DetectionMailbox.Item(pixelBuffer: pixelBuffer, presentationTime: presentationTime, frameIndex: frameIndex))
-                wakeContinuation.yield()
-            }
-
-            // Emit preview frames according to the current consumer (every frame on the camera
-            // page / fullscreen, ~3 fps on the Live wall, ~1 fps for background thumbnails).
-            let previewSettings = previewSettingsBox.current
-            let previewNow = Date()
-            if generatePreview,
-               previewSettings.interval == 0 || previewNow.timeIntervalSince(lastPreviewDate) >= previewSettings.interval,
-               let preview = Self.makePreview(from: pixelBuffer, maxDimension: previewSettings.maxDimension, scaler: previewFrameScaler) {
-                lastPreviewDate = previewNow
-                emit(
-                    continuation,
-                    status: statusBox.current,
-                    frame: VideoFrame(image: preview.image, surface: preview.surface, timestamp: previewNow),
-                    active: trackerBox.active,
-                    events: [],
-                    index: frameIndex,
-                    latency: nil
-                )
+            if let error = worker.decodeFailure {
+                throw error
             }
         }
 
+        await worker.stop()
         wakeContinuation.finish()
         await detectionTask?.value
         let finalEvents = trackerBox.finish(at: Date())
         recorder?.finish()
-        emit(continuation, status: .idle, active: [], events: finalEvents, index: frameIndex)
+        emit(continuation, status: .idle, active: [], events: finalEvents, index: worker.frameIndex)
     }
 
     /// Downscales a decoded frame to `maxDimension` on its longest edge for Vision

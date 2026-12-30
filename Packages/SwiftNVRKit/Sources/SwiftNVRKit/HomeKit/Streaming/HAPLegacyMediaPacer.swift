@@ -88,6 +88,27 @@ struct HAPLegacyMediaPacingState: Sendable {
         return due
     }
 
+    /// Schedules a cached video backlog `spacing` apart regardless of its media timestamps,
+    /// then anchors the timeline at its end so following live samples stay behind it.
+    mutating func enqueueBacklog(
+        _ backlog: [HAPLegacyVideoAccessUnit],
+        spacing: TimeInterval,
+        now: TimeInterval
+    ) {
+        var due = now
+        for accessUnit in backlog {
+            sequence &+= 1
+            entries.append(Entry(due: due, sequence: sequence, sample: .video(accessUnit)))
+            due += spacing
+        }
+        entries.sort { ($0.due, $0.sequence) < ($1.due, $1.sequence) }
+        guard let last = backlog.last, last.timestamp.isNumeric else { return }
+        let seconds = CMTimeGetSeconds(last.timestamp)
+        videoAnchor = (media: seconds, wall: due)
+        audioAnchor = nil
+        lastVideoSeconds = seconds
+    }
+
     /// Removes and returns every sample due at or before `now`, in due-time order.
     mutating func takeDue(now: TimeInterval) -> [HAPLegacyMediaSample] {
         var ready: [HAPLegacyMediaSample] = []
@@ -157,6 +178,16 @@ public final class HAPLegacyMediaPacer: @unchecked Sendable {
         }
         _ = state.enqueue(sample, mediaSeconds: mediaSeconds, now: now)
         lock.unlock()
+    }
+
+    /// Releases a cached GOP quickly, ahead of any live sample enqueued afterwards. The small
+    /// spacing keeps the burst from overrunning the UDP socket.
+    public func enqueueBacklog(_ backlog: [HAPLegacyVideoAccessUnit], spacing: TimeInterval = 0.004) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return }
+        state.enqueueBacklog(backlog, spacing: spacing, now: now)
     }
 
     /// Stops accepting samples; already queued samples are still released at their due times,

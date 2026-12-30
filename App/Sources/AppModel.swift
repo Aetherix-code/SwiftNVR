@@ -346,7 +346,11 @@ final class AppModel {
     @ObservationIgnored private var smoothedDetectionLatencyMs: Double?
     @ObservationIgnored private var lastLatencyPublish = Date.distantPast
     @ObservationIgnored private var eventIndexByID: [String: Int] = [:]
-    @ObservationIgnored private var homeKitSnapshotCache: [String: (timestamp: Date, maxPixelSize: Int, data: Data)] = [:]
+    /// Last JPEG per camera and requested size. Thumbnails are insensitive to a
+    /// second of staleness, so entries live for a short TTL instead of being tied
+    /// to one preview frame (which replaced them every ~333 ms).
+    @ObservationIgnored private var homeKitSnapshotCache: [String: [Int: (generatedAt: Date, data: Data)]] = [:]
+    private static let homeKitSnapshotCacheTTL: TimeInterval = 1.0
     @ObservationIgnored private var recordingScanTick = 0
     @ObservationIgnored private var snapshotRepairUnavailable: Set<String> = []
     @ObservationIgnored private var homeKitResolutionRestartTask: Task<Void, Never>?
@@ -1195,9 +1199,8 @@ final class AppModel {
         guard let frame = frameStore.latestFrame(for: cameraID) else { return nil }
         let requested = max(width, height)
         let maxPixelSize = min(max(requested, 320), 1920)
-        if let cached = homeKitSnapshotCache[cameraID],
-           cached.maxPixelSize == maxPixelSize,
-           cached.timestamp == frame.timestamp {
+        if let cached = homeKitSnapshotCache[cameraID]?[maxPixelSize],
+           Date().timeIntervalSince(cached.generatedAt) < Self.homeKitSnapshotCacheTTL {
             return cached.data
         }
         let image = frame.image
@@ -1207,7 +1210,13 @@ final class AppModel {
             SnapshotStore.jpegData(from: image, maxPixelSize: maxPixelSize, quality: 0.8)
         }.value
         if let data {
-            homeKitSnapshotCache[cameraID] = (frame.timestamp, maxPixelSize, data)
+            var bySize = homeKitSnapshotCache[cameraID] ?? [:]
+            bySize[maxPixelSize] = (generatedAt: Date(), data: data)
+            // Keep at most three sizes per camera; drop the stalest.
+            while bySize.count > 3, let stalest = bySize.min(by: { $0.value.generatedAt < $1.value.generatedAt })?.key {
+                bySize.removeValue(forKey: stalest)
+            }
+            homeKitSnapshotCache[cameraID] = bySize
         }
         return data
     }
