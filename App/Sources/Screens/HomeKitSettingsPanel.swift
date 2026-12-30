@@ -236,7 +236,7 @@ struct HomeKitSettingsPanel: View {
                 Text(camera.name)
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
-                Text(camera.homeKitEnabled ? "Live view, snapshots, motion and HKSV recording (up to 1080p)" : "Not exposed to Apple Home")
+                Text(camera.homeKitEnabled ? (camera.hksvVersion == .classic ? "Live view, snapshots, motion and HKSV recording (up to 1080p)" : "Live view, snapshots, motion and \(camera.hksvVersion.title)") : "Not exposed to Apple Home")
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.text3)
                     .lineLimit(1)

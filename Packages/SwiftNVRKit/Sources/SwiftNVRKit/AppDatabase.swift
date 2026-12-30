@@ -56,7 +56,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") && applied.contains("v25") && applied.contains("v26") && applied.contains("v27") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") && applied.contains("v25") && applied.contains("v26") && applied.contains("v27") && applied.contains("v28") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -91,7 +91,8 @@ public final class AppDatabase: @unchecked Sendable {
                         homeKitEnabled INTEGER NOT NULL DEFAULT 0,
                         homeKitAID INTEGER,
                         rtspTLSTrust TEXT NOT NULL DEFAULT 'system',
-                        isDoorbell INTEGER NOT NULL DEFAULT 0
+                        isDoorbell INTEGER NOT NULL DEFAULT 0,
+                        hksvVersion TEXT NOT NULL DEFAULT 'classic'
                     );
                     CREATE TABLE event (
                         id TEXT PRIMARY KEY,
@@ -668,6 +669,33 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v28") {
+                try connection.transaction {
+                    // Per-camera HKSV model selection plus the 17.99 ingest credential store.
+                    let cameraColumns = try connection.query("PRAGMA table_info(camera)") { $0.string(1) }
+                    if !cameraColumns.isEmpty, !cameraColumns.contains("hksvVersion") {
+                        try connection.execute("ALTER TABLE camera ADD COLUMN hksvVersion TEXT NOT NULL DEFAULT 'classic'")
+                    }
+                    try connection.execute("""
+                        CREATE TABLE IF NOT EXISTS hksv_ingest (
+                            cameraID TEXT PRIMARY KEY,
+                            privateKeyDER BLOB NOT NULL,
+                            publicKeySPKIDER BLOB NOT NULL,
+                            clientCertificateDER BLOB,
+                            caDER BLOB,
+                            publishingPointURL TEXT,
+                            publishingPointServerCACertificates TEXT NOT NULL DEFAULT '[]',
+                            keys TEXT NOT NULL DEFAULT '{}',
+                            currentKeyID INTEGER
+                        )
+                        """)
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v28"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -779,7 +807,7 @@ public final class AppDatabase: @unchecked Sendable {
                 SELECT id, name, model, host, codec, resolution, isDetecting, sortOrder,
                        detectionObjectsOverride, detectionClassConfidences, detectionMinObjectSizeOverride,
                        detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, detectionTrigger,
-                       homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell, onvifConnection
+                       homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell, onvifConnection, hksvVersion
                 FROM camera ORDER BY sortOrder
                 """) { row in
                 let objectsOverride: [ObjectClass]? = try row.optionalString(8).map {
@@ -810,7 +838,8 @@ public final class AppDatabase: @unchecked Sendable {
                     homeKitEnabled: row.bool(17),
                     homeKitAID: row.optionalInt(18),
                     rtspTLSTrust: RTSPTLSTrustPolicy.fromStoredValue(row.optionalString(19)),
-                    isDoorbell: row.bool(20)
+                    isDoorbell: row.bool(20),
+                    hksvVersion: HKSVVersion(rawValue: row.optionalString(22) ?? "") ?? .classic
                 )
             }
         }
@@ -821,8 +850,8 @@ public final class AppDatabase: @unchecked Sendable {
             INSERT INTO camera (id, name, model, host, codec, resolution, isDetecting, sortOrder,
                                detectionObjectsOverride, detectionClassConfidences, detectionMinObjectSizeOverride,
                                detectionFPSOverride, rtspURL, detectionURL, recordingMode, sendToInbox, detectionTrigger,
-                               homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell, onvifConnection)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               homeKitEnabled, homeKitAID, rtspTLSTrust, isDoorbell, onvifConnection, hksvVersion)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name, model = excluded.model, host = excluded.host, codec = excluded.codec,
                 resolution = excluded.resolution, isDetecting = excluded.isDetecting, sortOrder = excluded.sortOrder,
@@ -836,7 +865,8 @@ public final class AppDatabase: @unchecked Sendable {
                 homeKitAID = excluded.homeKitAID,
                 rtspTLSTrust = excluded.rtspTLSTrust,
                 isDoorbell = excluded.isDoorbell,
-                onvifConnection = excluded.onvifConnection
+                onvifConnection = excluded.onvifConnection,
+                hksvVersion = excluded.hksvVersion
             """, [
                 .text(camera.id),
                 .text(camera.name),
@@ -860,6 +890,7 @@ public final class AppDatabase: @unchecked Sendable {
                 .text(camera.rtspTLSTrust.storedValue),
                 .int(camera.isDoorbell ? 1 : 0),
                 camera.onvifConnection.flatMap { try? encode($0) }.map { .text($0) } ?? .null,
+                .text(camera.hksvVersion.rawValue),
             ])
     }
 
@@ -872,6 +903,72 @@ public final class AppDatabase: @unchecked Sendable {
     public func deleteCamera(id: String) throws {
         try withLock {
             try connection.run("DELETE FROM camera WHERE id = ?", [.text(id)])
+        }
+    }
+
+    // MARK: - HKSV 17.99 ingest credentials
+
+    /// Loads the persisted 17.99 ingest credentials for a camera, if any.
+    public func fetchHKSVIngestCredentials(cameraID: String) throws -> HKSVIngestCredentialRecord? {
+        try withLock {
+            let rows = try connection.query("""
+                SELECT privateKeyDER, publicKeySPKIDER, clientCertificateDER, caDER,
+                       publishingPointURL, publishingPointServerCACertificates, keys, currentKeyID
+                FROM hksv_ingest WHERE cameraID = ?
+                """, [.text(cameraID)]) { row in
+                let serverCACertificates: [String] = (try? decode([String].self, from: row.string(5))) ?? []
+                let keyStrings: [String: String] = (try? decode([String: String].self, from: row.string(6))) ?? [:]
+                let keys: [UInt64: Data] = Dictionary(uniqueKeysWithValues: keyStrings.compactMap { entry in
+                    guard let number = UInt64(entry.key), let data = Data(base64Encoded: entry.value) else { return nil }
+                    return (number, data)
+                })
+                return HKSVIngestCredentialRecord(
+                    privateKeyDER: row.blob(0),
+                    publicKeySPKIDER: row.blob(1),
+                    clientCertificateDER: row.optionalBlob(2),
+                    caDER: row.optionalBlob(3),
+                    publishingPointURL: row.optionalString(4),
+                    publishingPointServerCACertificates: serverCACertificates.compactMap { Data(base64Encoded: $0) },
+                    keys: keys,
+                    currentKeyID: row.optionalInt(7).flatMap { UInt64(exactly: $0) }
+                )
+            }
+            return rows.first
+        }
+    }
+
+    public func saveHKSVIngestCredentials(cameraID: String, record: HKSVIngestCredentialRecord) throws {
+        try withLock {
+            try connection.run("""
+                INSERT INTO hksv_ingest (cameraID, privateKeyDER, publicKeySPKIDER, clientCertificateDER,
+                    caDER, publishingPointURL, publishingPointServerCACertificates, keys, currentKeyID)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cameraID) DO UPDATE SET
+                    privateKeyDER = excluded.privateKeyDER,
+                    publicKeySPKIDER = excluded.publicKeySPKIDER,
+                    clientCertificateDER = excluded.clientCertificateDER,
+                    caDER = excluded.caDER,
+                    publishingPointURL = excluded.publishingPointURL,
+                    publishingPointServerCACertificates = excluded.publishingPointServerCACertificates,
+                    keys = excluded.keys,
+                    currentKeyID = excluded.currentKeyID
+                """, [
+                .text(cameraID),
+                .blob(record.privateKeyDER),
+                .blob(record.publicKeySPKIDER),
+                record.clientCertificateDER.map { .blob($0) } ?? .null,
+                record.caDER.map { .blob($0) } ?? .null,
+                record.publishingPointURL.map { .text($0) } ?? .null,
+                .text((try? encode(record.publishingPointServerCACertificates.map { $0.base64EncodedString() })) ?? "[]"),
+                .text((try? encode(Dictionary(uniqueKeysWithValues: record.keys.map { (String($0.key), $0.value.base64EncodedString()) }))) ?? "{}"),
+                record.currentKeyID.map { .int(Int($0)) } ?? .null,
+            ])
+        }
+    }
+
+    public func deleteHKSVIngestCredentials(cameraID: String) throws {
+        try withLock {
+            try connection.run("DELETE FROM hksv_ingest WHERE cameraID = ?", [.text(cameraID)])
         }
     }
 

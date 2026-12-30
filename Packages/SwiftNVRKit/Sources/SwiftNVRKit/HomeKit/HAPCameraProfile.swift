@@ -167,6 +167,10 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
     /// When true the accessory also exposes the HomeKit Doorbell service (button press events)
     /// and advertises the doorbell recording trigger.
     public var isDoorbell: Bool
+    /// HomeKit Secure Video model: classic (HDS) or 17.99 (buffer/CMAF).
+    public var hksvVersion: HKSVVersion
+    /// Camera codec string (for example "H.264" or "H.265"); selects the 17.99 tier codec.
+    public var codec: String
 
     public static let defaultStreamCount = 8
 
@@ -180,7 +184,9 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
         streaming: HAPLegacyStreamingProfile = .default,
         aid: Int? = nil,
         streamCount: Int = HAPCameraAccessorySpec.defaultStreamCount,
-        isDoorbell: Bool = false
+        isDoorbell: Bool = false,
+        hksvVersion: HKSVVersion = .classic,
+        codec: String = ""
     ) {
         self.id = id
         self.name = name
@@ -192,6 +198,8 @@ public struct HAPCameraAccessorySpec: Sendable, Equatable {
         self.aid = aid
         self.streamCount = streamCount
         self.isDoorbell = isDoorbell
+        self.hksvVersion = hksvVersion
+        self.codec = codec
     }
 }
 
@@ -267,8 +275,116 @@ public enum HAPCameraAccessoryBuilder {
         return result.isEmpty ? HKSVRecordingCapabilities.defaultResolutions : result
     }
 
+    // MARK: - HKSV 17.99 profile
+
+    /// Deterministic UUID derived from a string (FNV-1a, two 64-bit lanes). Used for the
+    /// 17.99 sensor UUID and per-tier stream identifiers so the accessory database is
+    /// stable across bridge restarts without extra persisted state.
+    public static func deterministicUUID(for key: String) -> UUID {
+        func lane(_ seed: UInt64) -> UInt64 {
+            var hash = seed
+            for byte in key.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 0x100_0000_01B3
+            }
+            return hash
+        }
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for (index, value) in [lane(0xCBF2_9CE4_8422_2325), lane(0x9E37_79B9_7F4A_7C15)].enumerated() {
+            for shift in stride(from: 0, to: 64, by: 8) {
+                bytes[index * 8 + shift / 8] = UInt8(truncatingIfNeeded: value >> shift)
+            }
+        }
+        return UUID(uuidString: String(format: "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+                                       bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5],
+                                       bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11],
+                                       bytes[12], bytes[13], bytes[14], bytes[15]))!
+    }
+
+    public static func sensorUUID(forCameraID id: String) -> UUID {
+        deterministicUUID(for: "hksv1799-sensor-\(id)")
+    }
+
+    /// One advertised 17.99 video tier.
+    public struct HKSV1799VideoTier: Sendable, Equatable {
+        public let quality: HKSV1799Quality
+        public let width: UInt16
+        public let height: UInt16
+        public let frameRate: UInt8
+        public let averageBitrateKbps: UInt32
+        public let peakBitrateKbps: UInt32
+    }
+
+    /// Guide bitrate ladder by height (average/peak kbps).
+    private static func hksv1799Bitrates(forHeight height: Int) -> (average: UInt32, peak: UInt32) {
+        switch height {
+        case 2160...: (4500, 5000)
+        case 1440..<2160: (2800, 3000)
+        case 1080..<1440: (1700, 1800)
+        case 720..<1080: (768, 800)
+        default: (180, 190)
+        }
+    }
+
+    private static func aspectWidth(forHeight height: Int, nativeWidth: Int, nativeHeight: Int) -> Int {
+        max(16, Int((Double(nativeWidth) * Double(height) / Double(max(1, nativeHeight))).rounded()) & ~1)
+    }
+
+    /// Tiers derived from the camera's native resolution (first streaming resolution):
+    /// High = native, Medium = 1080p when native is taller than 1080p else 720p,
+    /// Low = 360p, preserving aspect and deduplicated against the native size.
+    public static func hksv1799VideoTiers(from streaming: HAPLegacyStreamingProfile) -> [HKSV1799VideoTier] {
+        let native = streaming.resolutions.first ?? HAPVideoResolution.hd1080p30
+        var candidates: [(HKSV1799Quality, Int, Int, UInt8)] = [(.high, Int(native.width), Int(native.height), 30)]
+        let mediumHeight = native.height > 1080 ? 1080 : min(720, Int(native.height))
+        if mediumHeight < Int(native.height) {
+            candidates.append((.medium, aspectWidth(forHeight: mediumHeight, nativeWidth: Int(native.width), nativeHeight: Int(native.height)), mediumHeight, 30))
+        }
+        let lowHeight = min(360, Int(native.height))
+        if lowHeight < Int(native.height) {
+            candidates.append((.low, aspectWidth(forHeight: lowHeight, nativeWidth: Int(native.width), nativeHeight: Int(native.height)), lowHeight, 15))
+        }
+        var seen = Set<String>()
+        return candidates.compactMap { quality, width, height, frameRate in
+            guard width <= Int(native.width), height <= Int(native.height), seen.insert("\(width)x\(height)").inserted else { return nil }
+            let bitrates = hksv1799Bitrates(forHeight: height)
+            return HKSV1799VideoTier(quality: quality, width: UInt16(width), height: UInt16(height),
+                                     frameRate: frameRate, averageBitrateKbps: bitrates.average, peakBitrateKbps: bitrates.peak)
+        }
+    }
+
+    /// Camera Capabilities TLV8 for a 17.99 camera: one primary sensor with one video
+    /// stream per derived tier.
+    public static func hksv1799Capabilities(spec: HAPCameraAccessorySpec) -> Data {
+        let sensor = sensorUUID(forCameraID: spec.id)
+        let native = spec.streaming.resolutions.first ?? HAPVideoResolution.hd1080p30
+        let streams = hksv1799VideoTiers(from: spec.streaming).map { tier in
+            HKSV1799VideoStreamCapability(
+                identifier: deterministicUUID(for: "hksv1799-stream-\(spec.id)-\(tier.quality.rawValue)"),
+                quality: tier.quality,
+                width: tier.width,
+                height: tier.height,
+                frameRate: tier.frameRate,
+                averageBitrateKbps: tier.averageBitrateKbps,
+                peakBitrateKbps: tier.peakBitrateKbps
+            )
+        }
+        return HKSV1799CameraCapabilities(sensors: [
+            HKSV1799SensorCapability(
+                dimensions: HKSV1799SensorDimensions(width: native.width, height: native.height),
+                sensorUUID: sensor,
+                sensorType: .primary,
+                intent: .main,
+                videoStreams: streams
+            ),
+        ]).encoded
+    }
+
     /// Builds one bridged camera accessory with live RTP and classic HomeKit Secure Video services.
     public static func cameraAccessory(aid: Int, spec: HAPCameraAccessorySpec) -> HAPAccessory {
+        if spec.hksvVersion == .new17_99 {
+            return cameraAccessory1799(aid: aid, spec: spec)
+        }
         let builder = NodeBuilder()
         var services: [HAPService] = []
 
@@ -441,6 +557,203 @@ public enum HAPCameraAccessoryBuilder {
                 HAPServiceType.doorbell,
                 primary: true
             ) { node in
+                [
+                    node.characteristic(HAPCharacteristicType.name, [.pairedRead], .string, value: .string(spec.name)),
+                    node.characteristic(
+                        HAPCharacteristicType.programmableSwitchEvent, [.pairedRead, .notify], .uint8,
+                        minValue: 0, maxValue: 2, minStep: 1
+                    ),
+                ]
+            }
+            services.append(doorbell)
+        }
+
+        return HAPAccessory(aid: aid, services: services)
+    }
+
+    /// Builds one bridged camera accessory for HKSV 17.99: classic RTP live view kept,
+    /// recording replaced by the CMAF buffer/publishing model. Multi-tier RTP (8031)
+    /// and WebRTC (8033) services are deliberately not advertised until their
+    /// handlers exist.
+    public static func cameraAccessory1799(aid: Int, spec: HAPCameraAccessorySpec) -> HAPAccessory {
+        let builder = NodeBuilder()
+        var services: [HAPService] = []
+
+        let information = builder.service(HAPServiceType.accessoryInformation) { node in
+            [
+                node.characteristic(HAPCharacteristicType.identify, [.pairedWrite], .bool),
+                node.characteristic(HAPCharacteristicType.name, [.pairedRead], .string, value: .string(spec.name)),
+                node.characteristic(HAPCharacteristicType.manufacturer, [.pairedRead], .string, value: .string(spec.manufacturer)),
+                node.characteristic(HAPCharacteristicType.model, [.pairedRead], .string, value: .string(spec.model)),
+                node.characteristic(HAPCharacteristicType.serialNumber, [.pairedRead], .string, value: .string(spec.serialNumber ?? spec.id)),
+                node.characteristic(HAPCharacteristicType.firmwareRevision, [.pairedRead], .string, value: .string(spec.firmwareRevision)),
+            ]
+        }
+        services.append(information)
+
+        // Classic RTP live view, identical slots to the classic profile.
+        let streamingStatus = TLV8([TLV8.Item(type: 0x01, value: Data([0x00]))]).encoded
+        let streamingStatusValue = streamingStatus.base64EncodedString()
+        let videoConfigurationValue = supportedVideoStreamConfiguration(spec.streaming).base64EncodedString()
+        let audioConfigurationValue = supportedAudioStreamConfiguration(spec.streaming).base64EncodedString()
+        let rtpConfigurationValue = supportedRTPConfiguration(cryptoSuites: spec.streaming.srtpCryptoSuites).base64EncodedString()
+        let streamCount = max(1, min(spec.streamCount, 16))
+        func makeRTPStreamService() -> HAPService {
+            builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
+                [
+                    node.characteristic(
+                        HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
+                        value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                    ),
+                    node.characteristic(HAPCharacteristicType.streamingStatus, [.pairedRead, .notify], .tlv8, value: .string(streamingStatusValue)),
+                    node.characteristic(HAPCharacteristicType.supportedVideoStreamConfiguration, [.pairedRead], .tlv8, value: .string(videoConfigurationValue)),
+                    node.characteristic(HAPCharacteristicType.supportedAudioStreamConfiguration, [.pairedRead], .tlv8, value: .string(audioConfigurationValue)),
+                    node.characteristic(HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8, value: .string(rtpConfigurationValue)),
+                    node.characteristic(HAPCharacteristicType.selectedRTPStreamConfiguration, [.pairedRead, .pairedWrite], .tlv8),
+                    node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite], .tlv8),
+                ]
+            }
+        }
+        services.append(makeRTPStreamService())
+
+        let microphone = builder.service(HAPServiceType.microphone) { node in
+            [
+                node.characteristic(HAPCharacteristicType.mute, [.pairedRead, .pairedWrite, .notify], .bool, value: .bool(false)),
+                node.characteristic(
+                    HAPCharacteristicType.volume, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(100), unit: "percentage", minValue: 0, maxValue: 100, minStep: 1
+                ),
+            ]
+        }
+        services.append(microphone)
+
+        // Camera Global Operating Mode (8032, guide §3.2): HomeKitCameraActive,
+        // StreamingEnabled and the operating-mode indicator. HomeKitCameraActive
+        // and StreamingEnabled are admin-only + timed-write on 17.99.
+        let operatingMode = builder.service(HAPServiceType.cameraGlobalOperatingMode) { node in
+            [
+                node.characteristic(
+                    HAPCharacteristicType.homeKitCameraActive, [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .uint8,
+                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.cameraOperatingModeIndicator, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
+                    value: .int(0), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.manuallyDisabled, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
+                    value: .int(0), minValue: 0, maxValue: 1, minStep: 1
+                ),
+            ]
+        }
+        services.append(operatingMode)
+
+        // Camera Capabilities (8010): version string + one-sensor TLV8.
+        let capabilities = builder.service(HAPUUID.full("8010")) { node in
+            [
+                node.characteristic(HAPUUID.full("8011"), [.pairedRead], .tlv8,
+                                    value: .string(hksv1799Capabilities(spec: spec).base64EncodedString())),
+                node.characteristic(HAPCharacteristicType.version, [.pairedRead], .string, value: .string(HKSV1799Identifiers.versionString)),
+            ]
+        }
+        services.append(capabilities)
+
+        // Motion Sensor (85) with Contributing Sensors + Motion Enabled.
+        let sensor = sensorUUID(forCameraID: spec.id)
+        let motion = builder.service(HAPServiceType.motionSensor) { node in
+            [
+                node.characteristic(HAPCharacteristicType.motionDetected, [.pairedRead, .notify], .bool, value: .bool(false)),
+                node.characteristic(HAPCharacteristicType.statusActive, [.pairedRead, .notify], .bool, value: .bool(true)),
+                node.characteristic(HAPUUID.full("8086"), [.pairedRead], .tlv8,
+                                    value: .string(HKSV1799ContributingSensor.encodeList([HKSV1799ContributingSensor(sensorUUID: sensor)]).base64EncodedString())),
+                node.characteristic(HAPUUID.full("8087"), [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)),
+            ]
+        }
+        services.append(motion)
+
+        // Camera Motion Zones (8021), version 2, initially empty.
+        let zones = builder.service(HAPUUID.full("8021")) { node in
+            [
+                node.characteristic(HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
+                                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1),
+                node.characteristic(HAPUUID.full("8022"), [.pairedRead, .pairedWrite, .notify], .tlv8,
+                                    value: .string(HKSV1799CameraZones(zones: []).encoded.base64EncodedString())),
+            ]
+        }
+        services.append(zones)
+
+        // Camera Recording Management (204), reduced 17.99 form: Active + Recording Audio Active.
+        let recording = builder.service(
+            HAPServiceType.cameraRecordingManagement,
+            linkedServices: [motion.iid]
+        ) { node in
+            [
+                node.characteristic(
+                    HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(0), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.recordingAudioActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
+                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                ),
+            ]
+        }
+        services.append(recording)
+
+        // Camera Buffer Management (8000): buffer upload/activity/events + publishing point.
+        let bufferManagement = builder.service(HAPUUID.full("8000")) { node in
+            [
+                node.characteristic(HAPUUID.full("8013"), [.pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8014"), [.pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8015"), [.pairedRead, .notify], .uint32, value: .uint(0)),
+                node.characteristic(HAPUUID.full("8016"), [.pairedRead, .pairedWrite], .tlv8),
+                node.characteristic(HAPUUID.full("8017"), [.pairedWrite], .tlv8),
+            ]
+        }
+        services.append(bufferManagement)
+
+        // Camera Key Management (8050): key install (write-response) + current key ID.
+        let keyManagement = builder.service(HAPUUID.full("8050")) { node in
+            [
+                node.characteristic(HAPUUID.full("8051"), [.pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8052"), [.pairedRead, .notify], .tlv8),
+            ]
+        }
+        services.append(keyManagement)
+
+        // Camera Client Certificate Management (8080): CSR + certificate install, status.
+        let certificateManagement = builder.service(HAPUUID.full("8080")) { node in
+            [
+                node.characteristic(HAPUUID.full("8081"), [.pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8082"), [.pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8083"), [.pairedRead, .notify], .tlv8,
+                                    value: .string(HKSV1799CameraClientCertificateStatus(needsUpdate: true).encoded.base64EncodedString())),
+            ]
+        }
+        services.append(certificateManagement)
+
+        if streamCount > 1 {
+            for _ in 1..<streamCount {
+                services.append(makeRTPStreamService())
+            }
+        }
+
+        if spec.isDoorbell {
+            let speaker = builder.service(HAPServiceType.speaker) { node in
+                [
+                    node.characteristic(HAPCharacteristicType.name, [.pairedRead], .string, value: .string(spec.name)),
+                    node.characteristic(HAPCharacteristicType.mute, [.pairedRead, .pairedWrite, .notify], .bool, value: .bool(false)),
+                    node.characteristic(
+                        HAPCharacteristicType.volume, [.pairedRead, .pairedWrite, .notify], .uint8,
+                        value: .int(100), unit: "percentage", minValue: 0, maxValue: 100, minStep: 1
+                    ),
+                ]
+            }
+            services.append(speaker)
+            let doorbell = builder.service(HAPServiceType.doorbell, primary: true) { node in
                 [
                     node.characteristic(HAPCharacteristicType.name, [.pairedRead], .string, value: .string(spec.name)),
                     node.characteristic(

@@ -28,6 +28,7 @@ struct CameraEditorView: View {
     @State private var onvifTestMonitor: ONVIFMotionMonitor?
     @State private var onvifTestTask: Task<Void, Never>?
     @State private var homeKitEnabled: Bool = false
+    @State private var hksvVersion: HKSVVersion = .classic
     @State private var isDoorbell = false
     @State private var tlsModeIndex = 0
     @State private var tlsPin = ""
@@ -576,6 +577,22 @@ struct CameraEditorView: View {
                     .lineSpacing(1)
                 if homeKitEnabled {
                     Rectangle().fill(Theme.line).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("HomeKit Secure Video version")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.text2)
+                        Picker("HomeKit Secure Video version", selection: $hksvVersion) {
+                            ForEach(HKSVVersion.allCases, id: \.self) { version in
+                                Text(version.title).tag(version)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                    }
+                    Text("Classic uses HDS recording up to 1080p. New (17.99) uses CMAF buffer publishing and keeps classic live view.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                        .lineSpacing(1)
                     InlineSwitchRow(
                         label: "Video doorbell (ring button)",
                         isOn: $isDoorbell,
@@ -734,6 +751,7 @@ struct CameraEditorView: View {
             fill(connection)
         }
         homeKitEnabled = camera.homeKitEnabled
+        hksvVersion = camera.hksvVersion
         isDoorbell = camera.isDoorbell
         let resolved = camera.resolvedDetectionOverride(global: model.settings)
         useCustomDetection = camera.hasCustomDetection
@@ -796,7 +814,8 @@ struct CameraEditorView: View {
                 onvifConnection: connection,
                 homeKitEnabled: homeKitEnabled,
                 rtspTLSTrust: tlsPolicy,
-                isDoorbell: homeKitEnabled && isDoorbell
+                isDoorbell: homeKitEnabled && isDoorbell,
+                hksvVersion: homeKitEnabled ? hksvVersion : .classic
             )
             dismiss()
         } catch {

@@ -972,6 +972,17 @@ final class AppModel {
 
             let accessoryDatabase = makeHomeKitAccessoryDatabase(identity: identity)
             let cameraIDs = Self.cameraIDByAID(in: accessoryDatabase)
+            let hksv1799Handlers: [String: HKSV1799RecordingHandler] = Dictionary(uniqueKeysWithValues: cameras.compactMap { camera in
+                guard camera.homeKitEnabled, camera.hksvVersion == .new17_99 else { return nil }
+                let size = HAPLegacyStreamingProfile.parseResolution(camera.resolution)
+                return (camera.id, HKSV1799RecordingHandler(
+                    cameraID: camera.id,
+                    credentials: SQLiteHKSVIngestCredentialsStore(database: database),
+                    sensorUUID: HAPCameraAccessoryBuilder.sensorUUID(forCameraID: camera.id),
+                    videoWidth: size?.width ?? 1920,
+                    videoHeight: size?.height ?? 1080
+                ))
+            })
             let mediaRouter = homeKitMediaRouter
             let hdsServer = HAPDataStreamServer()
             let dataStreamHandler = HKSVRecordingDataStreamHandler()
@@ -1031,7 +1042,8 @@ final class AppModel {
                           camera.isDoorbell,
                           let url = try? RTSPURL(camera.rtspURL) else { return nil }
                     return url
-                }
+                },
+                hksv1799Handlers: hksv1799Handlers
             )
             let port = UInt16(clamping: homeKitBridge.port)
             let configuration = HAPServerConfiguration(name: homeKitBridge.name, port: port, maxPairings: 16)
@@ -1133,7 +1145,9 @@ final class AppModel {
                 serialNumber: camera.id,
                 streaming: .live(resolution: camera.resolution),
                 aid: camera.homeKitAID,
-                isDoorbell: camera.isDoorbell
+                isDoorbell: camera.isDoorbell,
+                hksvVersion: camera.hksvVersion,
+                codec: camera.codec
             )
         }
         return HAPCameraAccessoryBuilder.bridgeDatabase(
@@ -1232,7 +1246,9 @@ final class AppModel {
     }
 
     private func reconcileHomeKitRecordingPipelines() {
-        let exposed = Set(cameras.filter { $0.homeKitEnabled && $0.isLive }.map(\.id))
+        // 17.99 cameras record through their HKSV1799RecordingHandler's CMAF buffer,
+        // never through the classic HKSVRecordingPipeline.
+        let exposed = Set(cameras.filter { $0.homeKitEnabled && $0.isLive && $0.hksvVersion == .classic }.map(\.id))
         var desired: [String: HKSVRecordingPipelineConfiguration] = [:]
         if homeKitBridge.enabled, let delegate = homeKitDelegate {
             for cameraID in exposed {
@@ -1290,6 +1306,7 @@ final class AppModel {
 
     private func installHomeKitTaps(on pipeline: CameraPipeline, cameraID: String) {
         let router = homeKitMediaRouter
+        let delegate = homeKitDelegate
         let recorder = homeKitRecordingPipelines[cameraID]?.pipeline
         let exposed = homeKitBridge.enabled && (cameras.first(where: { $0.id == cameraID })?.homeKitEnabled ?? false)
         guard exposed || recorder != nil else {
@@ -1300,6 +1317,7 @@ final class AppModel {
         }
         pipeline.setVideoTap { frame in
             router.handleVideo(cameraID: cameraID, frame: frame)
+            delegate?.feed1799Video(cameraID: cameraID, frame: frame)
         }
         // Decoded frames feed the live-view transcoder (when a HomeKit live stream is active)
         // and the HKSV recording pipeline (when recording is armed), sharing one scaled frame
@@ -1315,10 +1333,15 @@ final class AppModel {
         pipeline.setAudioTap { tap in
             router.handleAudio(cameraID: cameraID, tap: tap)
             recorder?.feed(audio: tap.chunk, timestamp: tap.timestamp)
+            delegate?.feed1799Audio(cameraID: cameraID, tap: tap)
         }
     }
 
     private func notifyHomeKitMotion(cameraID: String, active: Bool) {
+        if let delegate = homeKitDelegate, delegate.has1799Handler(cameraID: cameraID) {
+            Task { await delegate.setMotion1799(cameraID: cameraID, active: active) }
+            return
+        }
         guard let server = homeKitServer,
               let target = homeKitMotionIIDs[cameraID],
               homeKitMotionState[cameraID] != active else { return }
@@ -2525,7 +2548,8 @@ final class AppModel {
         onvifConnection: ONVIFConnection?,
         homeKitEnabled: Bool = false,
         rtspTLSTrust: RTSPTLSTrustPolicy = .system,
-        isDoorbell: Bool = false
+        isDoorbell: Bool = false,
+        hksvVersion: HKSVVersion = .classic
     ) throws {
         guard let index = cameras.firstIndex(where: { $0.id == id }) else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2560,6 +2584,7 @@ final class AppModel {
         cameras[index].onvifConnection = onvifConnection
         cameras[index].homeKitEnabled = homeKitEnabled
         cameras[index].isDoorbell = isDoorbell
+        cameras[index].hksvVersion = hksvVersion
         // Keep system trust unless the camera actually uses TLS, so a stray stored pin cannot
         // weaken an unencrypted stream's (non-existent) verification.
         cameras[index].rtspTLSTrust = cameras[index].usesTLS ? rtspTLSTrust : .system
@@ -2595,7 +2620,7 @@ final class AppModel {
         }
 
         if previous.homeKitEnabled != homeKitEnabled || previous.name != trimmedName
-            || previous.isDoorbell != updated.isDoorbell {
+            || previous.isDoorbell != updated.isDoorbell || previous.hksvVersion != hksvVersion {
             homeKitBridge.configNumber += 1
             persistHomeKitBridge()
             applyHomeKitBridge()
@@ -2635,6 +2660,7 @@ final class AppModel {
         events.removeAll { $0.cameraID == id }
         regions.removeAll { $0.cameraID == id }
         try? database.deleteCamera(id: id)
+        try? database.deleteHKSVIngestCredentials(cameraID: id)
         try? database.deleteEvents(cameraID: id)
         try? database.deleteRegions(cameraID: id)
         try? FileManager.default.removeItem(at: recordingsDirectory.appendingPathComponent(id))

@@ -21,6 +21,7 @@ enum SQLiteValue {
     case text(String)
     case int(Int)
     case double(Double)
+    case blob(Data)
     case null
 }
 
@@ -136,6 +137,8 @@ final class SQLiteConnection {
                 sqlite3_bind_int64(statement, position, Int64(int))
             case .double(let double):
                 sqlite3_bind_double(statement, position, double)
+            case .blob(let data):
+                sqlite3_bind_blob(statement, position, [UInt8](data), Int32(data.count), sqliteTransient)
             case .null:
                 sqlite3_bind_null(statement, position)
             }
@@ -174,5 +177,15 @@ struct SQLiteRow {
 
     func optionalString(_ index: Int32) -> String? {
         sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : string(index)
+    }
+
+    func blob(_ index: Int32) -> Data {
+        guard let bytes = sqlite3_column_blob(statement, index) else { return Data() }
+        let count = Int(sqlite3_column_bytes(statement, index))
+        return Data(bytes: bytes, count: count)
+    }
+
+    func optionalBlob(_ index: Int32) -> Data? {
+        sqlite3_column_type(statement, index) == SQLITE_NULL ? nil : blob(index)
     }
 }

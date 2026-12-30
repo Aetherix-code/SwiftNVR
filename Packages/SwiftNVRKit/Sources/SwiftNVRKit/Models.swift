@@ -231,6 +231,20 @@ public struct ONVIFConnection: Codable, Sendable, Hashable {
     }
 }
 
+/// HomeKit Secure Video model advertised for a camera. `.classic` is the HDS-based
+/// recording model; `.new17_99` is the 17.99 buffer/CMAF publishing model.
+public enum HKSVVersion: String, Codable, Sendable, CaseIterable {
+    case classic
+    case new17_99
+
+    public var title: String {
+        switch self {
+        case .classic: "Classic (HDS)"
+        case .new17_99: "New (17.99, CMAF)"
+        }
+    }
+}
+
 public struct Camera: Identifiable, Codable, Sendable, Hashable {
     public var id: String
     public var name: String
@@ -267,6 +281,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
     /// and exposes button presses to HomeKit). The button event source is an ONVIF doorbell
     /// event on the camera.
     public var isDoorbell: Bool
+    /// HomeKit Secure Video model for this camera; defaults to classic for existing cameras.
+    public var hksvVersion: HKSVVersion
 
     public init(
         id: String,
@@ -290,7 +306,8 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         homeKitEnabled: Bool = false,
         homeKitAID: Int? = nil,
         rtspTLSTrust: RTSPTLSTrustPolicy = .system,
-        isDoorbell: Bool = false
+        isDoorbell: Bool = false,
+        hksvVersion: HKSVVersion = .classic
     ) {
         self.id = id
         self.name = name
@@ -314,6 +331,7 @@ public struct Camera: Identifiable, Codable, Sendable, Hashable {
         self.homeKitAID = homeKitAID
         self.rtspTLSTrust = rtspTLSTrust
         self.isDoorbell = isDoorbell
+        self.hksvVersion = hksvVersion
     }
 
     public var isLive: Bool { !rtspURL.isEmpty }

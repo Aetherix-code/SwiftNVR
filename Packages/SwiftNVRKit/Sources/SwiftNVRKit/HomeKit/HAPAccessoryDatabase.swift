@@ -45,6 +45,8 @@ public enum HAPServiceType {
     public static let cameraRTPStreamManagement = "110"
     public static let cameraRecordingManagement = "204"
     public static let cameraOperatingMode = "21A"
+    /// HKSV 17.99 Camera Global Operating Mode (guide §3.2).
+    public static let cameraGlobalOperatingMode = "8032"
     public static let dataStreamTransportManagement = "129"
     public static let motionSensor = "85"
     public static let microphone = "112"

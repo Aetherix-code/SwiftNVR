@@ -55,6 +55,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private var pendingSetupTimeouts: [String: Task<Void, Never>] = [:]
     private var activeStreams: [String: ActiveStream] = [:]
     private var hksvStates: [String: HKSVCameraRecordingState] = [:]
+    private let hksv1799Handlers: [String: HKSV1799RecordingHandler]
 
     init(
         database: HAPAccessoryDatabase,
@@ -67,7 +68,8 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         notifyCallback: @escaping @MainActor (Int, Int, HAPCharacteristicValue) -> Void,
         onHKSVStateChange: @escaping @MainActor (String, HKSVCameraRecordingState) -> Void,
         keyFrameRequest: @escaping @MainActor (String) -> Void,
-        talkbackURL: @escaping @MainActor (String) -> RTSPURL? = { _ in nil }
+        talkbackURL: @escaping @MainActor (String) -> RTSPURL? = { _ in nil },
+        hksv1799Handlers: [String: HKSV1799RecordingHandler] = [:]
     ) {
         self.database = database
         self.cameraIDByAID = cameraIDByAID
@@ -102,6 +104,39 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         self.onHKSVStateChange = onHKSVStateChange
         self.keyFrameRequest = keyFrameRequest
         self.talkbackURL = talkbackURL
+        self.hksv1799Handlers = hksv1799Handlers
+    }
+
+    // MARK: - HKSV 17.99 handlers
+
+    func has1799Handler(cameraID: String) -> Bool {
+        hksv1799Handlers[cameraID] != nil
+    }
+
+    nonisolated func feed1799Video(cameraID: String, frame: EncodedVideoFrame) {
+        guard let handler = hksv1799Handlers[cameraID] else { return }
+        Task { await handler.feedVideo(frame) }
+    }
+
+    nonisolated func feed1799Audio(cameraID: String, tap: AudioTapChunk) {
+        guard let handler = hksv1799Handlers[cameraID] else { return }
+        Task { await handler.feedAudio(tap) }
+    }
+
+    func setMotion1799(cameraID: String, active: Bool) async {
+        guard let handler = hksv1799Handlers[cameraID] else { return }
+        apply1799Notifications(await handler.setMotion(active: active), aid: cameraIDByAID.first(where: { $0.value == cameraID })?.key)
+    }
+
+    private func apply1799Notifications(_ notifications: [HKSV1799CharacteristicNotification], aid: Int?) {
+        guard let aid else { return }
+        for notification in notifications {
+            guard let iid = database.accessory(aid: aid)?.services
+                .first(where: { $0.type == notification.serviceType })?
+                .characteristics.first(where: { $0.type == notification.characteristicType })?.iid else { continue }
+            overrides[Self.key(aid: aid, iid: iid)] = notification.value
+            notifyCallback(aid, iid, notification.value)
+        }
     }
 
     func accessoryDatabase() async -> HAPAccessoryDatabase {
@@ -126,6 +161,13 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         // HAP 9.75: event-only ProgrammableSwitchEvent reads always return null for IP accessories.
         if request.characteristic.type == HAPCharacteristicType.programmableSwitchEvent {
             return .successNull
+        }
+        if let cameraID = cameraIDByAID[request.aid], let handler = hksv1799Handlers[cameraID],
+           let service = serviceType(aid: request.aid, iid: request.iid) {
+            let result = await handler.handleRead(serviceType: service, characteristic: request.characteristic)
+            if result != .failure(.unableToCommunicate) {
+                return result
+            }
         }
         let key = Self.key(aid: request.aid, iid: request.iid)
         if let override = overrides[key] {
@@ -165,6 +207,14 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     }
 
     func writeCharacteristic(_ request: HAPCharacteristicWriteRequest) async -> HAPCharacteristicWriteResult {
+        if let cameraID = cameraIDByAID[request.aid], let handler = hksv1799Handlers[cameraID],
+           let service = serviceType(aid: request.aid, iid: request.iid) {
+            let outcome = await handler.handleWrite(serviceType: service, characteristic: request.characteristic, value: request.value, responseRequested: request.responseRequested)
+            if outcome.result.status != .unableToCommunicate {
+                apply1799Notifications(outcome.notifications, aid: request.aid)
+                return outcome.result
+            }
+        }
         switch request.characteristic.type {
         case HAPCharacteristicType.identify:
             return .success()
