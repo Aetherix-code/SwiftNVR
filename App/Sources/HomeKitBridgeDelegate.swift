@@ -167,6 +167,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
 
     /// Handles a WebRTC characteristic write on service 8033.
     func handleWebRTCWrite(_ request: HAPCharacteristicWriteRequest, cameraID: String) async -> HAPCharacteristicWriteResult {
+        homeKitDelegateLog.notice("WebRTC write camera=\(cameraID, privacy: .public) char=\(request.characteristic.type, privacy: .public)")
         guard let handler = webRTCHandlers[cameraID],
               let service = serviceType(aid: request.aid, iid: request.iid), service == "8033",
               case .tlv8(let data)? = request.value else { return .failure(.unableToCommunicate) }
@@ -313,6 +314,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
            let service = serviceType(aid: request.aid, iid: request.iid) {
             let outcome = await handler.handleWrite(serviceType: service, characteristic: request.characteristic, value: request.value, responseRequested: request.responseRequested)
             if outcome.result.status != .unableToCommunicate {
+                homeKitDelegateLog.notice("MultiTier write camera=\(cameraID, privacy: .public) char=\(request.characteristic.type, privacy: .public) status=\(outcome.result.status, privacy: .public)")
                 apply1799Notifications(outcome.notifications, aid: request.aid)
                 return outcome.result
             }
