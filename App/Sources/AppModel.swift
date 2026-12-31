@@ -841,6 +841,15 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v10: On 17.99 cameras the multi-tier (8031) and WebRTC (8033) services
+            // now precede the classic CameraRTPStreamManagement slots, so the hub
+            // uses the H.265 tiers for live view. Service IIDs changed, so
+            // controllers must refetch the accessory database.
+            if homeKitBridge.liveProfileVersion < 10 {
+                homeKitBridge.liveProfileVersion = 10
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {
