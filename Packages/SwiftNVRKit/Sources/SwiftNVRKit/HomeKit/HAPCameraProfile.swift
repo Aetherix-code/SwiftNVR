@@ -654,31 +654,9 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(information)
 
-        // Classic RTP live view, identical slots to the classic profile.
-        let streamingStatus = TLV8([TLV8.Item(type: 0x01, value: Data([0x00]))]).encoded
-        let streamingStatusValue = streamingStatus.base64EncodedString()
-        let videoConfigurationValue = supportedVideoStreamConfiguration(spec.streaming).base64EncodedString()
-        let audioConfigurationValue = supportedAudioStreamConfiguration(spec.streaming).base64EncodedString()
-        let rtpConfigurationValue = supportedRTPConfiguration(cryptoSuites: spec.streaming.srtpCryptoSuites).base64EncodedString()
-        let streamCount = max(1, min(spec.streamCount, 16))
-        func makeRTPStreamService() -> HAPService {
-            builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
-                [
-                    node.characteristic(
-                        HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
-                        value: .int(1), minValue: 0, maxValue: 1, minStep: 1
-                    ),
-                    node.characteristic(HAPCharacteristicType.streamingStatus, [.pairedRead, .notify], .tlv8, value: .string(streamingStatusValue)),
-                    node.characteristic(HAPCharacteristicType.supportedVideoStreamConfiguration, [.pairedRead], .tlv8, value: .string(videoConfigurationValue)),
-                    node.characteristic(HAPCharacteristicType.supportedAudioStreamConfiguration, [.pairedRead], .tlv8, value: .string(audioConfigurationValue)),
-                    node.characteristic(HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8, value: .string(rtpConfigurationValue)),
-                    node.characteristic(HAPCharacteristicType.selectedRTPStreamConfiguration, [.pairedRead, .pairedWrite], .tlv8),
-                    node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite], .tlv8),
-                ]
-            }
-        }
-        services.append(makeRTPStreamService())
-
+        // Live view is multi-tier (8031) / WebRTC (8033) only: the classic
+        // Camera RTP Stream Management services are H.264-only, so 17.99
+        // cameras do not advertise them.
         let microphone = builder.service(HAPServiceType.microphone) { node in
             [
                 node.characteristic(HAPCharacteristicType.mute, [.pairedRead, .pairedWrite, .notify], .bool, value: .bool(false)),
@@ -803,7 +781,7 @@ public enum HAPCameraAccessoryBuilder {
         // and StatusActive (00000075) plus the deterministic Sensor UUID (805B).
         // Handled by HAPMultiTierHandler; classic CameraRTPStreamManagement slots above
         // keep serving legacy live view.
-        let multiTierRTP = builder.service(HAPUUID.full("8031")) { node in
+        var multiTierRTP = builder.service(HAPUUID.full("8031")) { node in
             [
                 node.characteristic(
                     "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
@@ -829,12 +807,10 @@ public enum HAPCameraAccessoryBuilder {
                 ),
             ]
         }
-        services.append(multiTierRTP)
-
         // Camera WebRTC Stream Management (8033): solicit-offer / provide-answer /
         // streaming control / reoffer / update-session, session count, tiers and
         // Streaming Enabled. Handled by HAPWebRTCHandler.
-        let webRTC = builder.service(HAPUUID.full("8033")) { node in
+        var webRTC = builder.service(HAPUUID.full("8033")) { node in
             [
                 node.characteristic("8053", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
                 node.characteristic("8054", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
@@ -859,13 +835,13 @@ public enum HAPCameraAccessoryBuilder {
                 ),
             ]
         }
+        // The multi-tier and WebRTC services must be linked to each other:
+        // without the links a hub reads the camera's tiers and stops, and
+        // the viewer gets no picture (HKSV3 field testing).
+        multiTierRTP.linkedServices = [webRTC.iid]
+        webRTC.linkedServices = [multiTierRTP.iid]
+        services.append(multiTierRTP)
         services.append(webRTC)
-
-        if streamCount > 1 {
-            for _ in 1..<streamCount {
-                services.append(makeRTPStreamService())
-            }
-        }
 
         if spec.isDoorbell {
             let speaker = builder.service(HAPServiceType.speaker) { node in

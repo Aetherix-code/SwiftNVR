@@ -136,7 +136,8 @@ struct HAPWebRTCSessionManagerTests {
         let (manager, _) = makeManager()
         let response = await manager.solicitOffer(options: WebRTCOfferOptions(quality: .low, sframeEnabled: false))
         #expect(response.sdpOffer?.contains("max-width=640;max-height=360") == true)
-        #expect(response.sframeConfiguration == nil)
+        // Hubs send an empty solicit yet expect an SFrame key in the offer.
+        #expect(response.sframeConfiguration?.key.count == 32)
     }
 
     @Test("lifecycle: solicit -> answer -> active -> end, with adopted PTs on the transport")
@@ -310,7 +311,11 @@ struct HAPWebRTCSessionManagerTests {
         let header = HAPRTPHeader(packet: datagrams[0])!
         #expect(header.payloadType == 111)
         #expect(header.ssrc == box.all[0].peers[0].audioSSRC)
-        #expect(Data(datagrams[0].dropFirst(12)) == Data([0xF8, 1, 2, 3, 4]))
+        // Solicit always provisions an SFrame key, so audio is sealed and
+        // descriptor-prefixed rather than raw provider bytes.
+        #expect(datagrams[0][12] & 0xC0 != 0, "payload must start with an SFrame descriptor")
+        #expect(datagrams[0][12] & 0x40 != 0, "single packet must carry the end descriptor")
+        #expect(Data(datagrams[0].dropFirst(12)) != Data([0xF8, 1, 2, 3, 4]))
     }
 
     @Test("feedDecodedVideo routes through the injected transformer")
