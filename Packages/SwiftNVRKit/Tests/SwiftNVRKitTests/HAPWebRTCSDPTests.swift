@@ -49,6 +49,7 @@ struct HAPWebRTCSDPTests {
         #expect(offerLines.contains("a=ice-ufrag:abcd1234"))
         #expect(offerLines.contains("a=ice-pwd:0123456789abcdef01234567"))
         #expect(offerLines.contains("a=fingerprint:sha-256 \(fingerprint)"))
+        #expect(offerLines.contains("a=setup:passive"))
         #expect(offerLines.contains("a=candidate:1 1 UDP 2130706431 192.168.1.10 5004 typ host"))
     }
 
@@ -57,7 +58,7 @@ struct HAPWebRTCSDPTests {
         let offerLines = lines(HAPWebRTCSDP.buildOffer(params: params()))
         #expect(offerLines.contains("m=video 9 UDP/TLS/RTP/SAVPF 99"))
         #expect(offerLines.contains("a=rtpmap:99 H265/90000"))
-        #expect(offerLines.contains("a=fmtp:99 profile-level-id=60000000"))
+        #expect(offerLines.contains("a=fmtp:99 profile-space=0;profile-id=1;level-id=120"))
         #expect(offerLines.contains("a=rid:1 send max-width=1920;max-height=1080;max-fps=30;max-br=1800000"))
         let videoIndex = offerLines.firstIndex(of: "m=video 9 UDP/TLS/RTP/SAVPF 99")!
         let audioIndex = offerLines.firstIndex { $0.hasPrefix("m=audio") }!

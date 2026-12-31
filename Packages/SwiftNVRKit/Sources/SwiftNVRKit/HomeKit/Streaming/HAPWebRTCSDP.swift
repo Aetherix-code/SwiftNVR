@@ -27,14 +27,15 @@ public enum HAPWebRTCCodec: Sendable, Equatable, Hashable {
     }
 
     /// SDP `fmtp` parameters. H.264 uses the high profile, level 3.1
-    /// (`42e01f`) with fused-sequence-packet mode as in HAP streaming;
-    /// H.265 advertises a generic main-profile `profile-level-id`.
+    /// (`42e01f`) with fused-sequence-packet mode as in HAP streaming.
+    /// H.265 uses the RFC 7798 parameters (main profile, level 4.0);
+    /// `profile-level-id` is H.264-only and rejects HEVC offers.
     public var fmtp: String {
         switch self {
         case .h264:
             return "profile-level-id=42e01f;level-asymmetry-allowed=1;packetization-mode=1"
         case .h265:
-            return "profile-level-id=60000000"
+            return "profile-space=0;profile-id=1;level-id=120"
         }
     }
 
@@ -240,7 +241,9 @@ public enum HAPWebRTCSDP {
             "a=ice-ufrag:\(params.iceUfrag)",
             "a=ice-pwd:\(params.icePwd)",
             "a=fingerprint:sha-256 \(params.fingerprintSHA256)",
-            "a=setup:actpass",
+            // The accessory runs the DTLS server; the hub must take the
+            // active role and initiate the handshake.
+            "a=setup:passive",
         ]
         lines.append(contentsOf: candidateLines(params.candidates))
         lines.append(contentsOf: videoSection(params: params, payloadType: params.videoPT))
