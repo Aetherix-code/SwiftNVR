@@ -142,7 +142,9 @@ private enum HAPDTLSDer {
     }
 
     static func algorithmIdentifier(oid arcs: [Int]) throws -> Data {
-        sequence([try oid(arcs), null()])
+        // ECDSA algorithm identifiers carry no parameters (RFC 5480);
+        // a NULL parameter is rejected by strict parsers.
+        sequence([try oid(arcs)])
     }
 
     private static func appendBase128(_ value: Int, to bytes: inout [UInt8]) {
