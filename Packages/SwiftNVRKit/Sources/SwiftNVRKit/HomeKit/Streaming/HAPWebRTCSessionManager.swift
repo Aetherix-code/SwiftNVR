@@ -370,6 +370,7 @@ public actor HAPWebRTCSessionManager {
             await endSession(sessionID)
             return HKSV1799WebRTCSessionStatus(sessionID: sessionID, status: .error)
         }
+        Self.log.notice("WebRTC ICE checks localUfrag=\(session.iceUfrag, privacy: .public) remoteUfrag=\(parsed.iceUfrag ?? "-", privacy: .public) remotePwd=\(parsed.icePwd != nil, privacy: .public)")
         session.transport.beginICEChecks(
             localUfrag: session.iceUfrag,
             remoteUfrag: parsed.iceUfrag ?? session.iceUfrag,
