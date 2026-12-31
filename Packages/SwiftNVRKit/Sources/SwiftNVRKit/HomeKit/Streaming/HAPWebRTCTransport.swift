@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import os
 
 public enum HAPWebRTCTransportError: Error, Sendable {
     case socketFailed
@@ -12,6 +13,7 @@ public enum HAPWebRTCTransportError: Error, Sendable {
 /// decrypted by the DTLS layer and currently dropped — talkback receive is
 /// out of scope for this send-only live-view implementation.
 public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
+    private static let log = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
     public let fingerprintSHA256: String
     public let localAddress: String
     public let localPort: UInt16
@@ -56,24 +58,13 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
         }
         self.socketFD = fd
         self.localPort = UInt16(bigEndian: bound.sin_port)
+        // Start reading immediately: ICE connectivity checks (STUN) arrive
+        // right after the offer, before Provide Answer installs the peer.
+        beginReading()
     }
 
-    deinit {
-        stopSync()
-    }
-
-    public func start(peer: HAPWebRTCPeer) async throws {
-        lock.withLock {
-            guard !started else { return }
-            started = true
-            // Peer destination: first host candidate in the answer.
-            if let candidate = peer.candidates.first(where: { $0.candidate.contains(" typ host") }) ?? peer.candidates.first {
-                let parts = candidate.candidate.split(separator: " ").map(String.init)
-                if parts.count >= 6, let port = UInt16(parts[5]) {
-                    destination = (parts[4], port)
-                }
-            }
-        }
+    private func beginReading() {
+        guard readSource == nil else { return }
         let source = DispatchSource.makeReadSource(fileDescriptor: socketFD, queue: .global(qos: .userInitiated))
         lock.withLock { readSource = source }
         source.setEventHandler { [weak self] in
@@ -100,13 +91,39 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
         source.resume()
     }
 
+    deinit {
+        stopSync()
+    }
+
+    public func start(peer: HAPWebRTCPeer) async throws {
+        lock.withLock {
+            guard !started else { return }
+            started = true
+            // Peer destination: first host candidate in the answer.
+            if let candidate = peer.candidates.first(where: { $0.candidate.contains(" typ host") }) ?? peer.candidates.first {
+                let parts = candidate.candidate.split(separator: " ").map(String.init)
+                if parts.count >= 6, let port = UInt16(parts[5]) {
+                    destination = (parts[4], port)
+                }
+            }
+        }
+        // Reading already began in init; start only records the peer.
+        beginReading()
+    }
+
     private func handleInbound(_ datagram: Data, source: (address: String, port: UInt16)) async {
         // ICE connectivity checks arrive as STUN Binding requests; answer
         // them before anything reaches the DTLS layer.
         if !source.address.isEmpty, let password = lock.withLock({ icePassword }),
            let response = HAPSTUN.bindingResponse(to: datagram, sourceAddress: source.address, sourcePort: source.port, icePassword: password) {
+            Self.log.notice("WebRTC STUN binding response to \(source.address, privacy: .public):\(source.port, privacy: .public) local=\(self.localAddress, privacy: .public):\(self.localPort, privacy: .public)")
             sendRaw(response, to: source)
             return
+        }
+        // DTLS may arrive before Provide Answer sets the peer; remember
+        // the first non-STUN sender so replies have somewhere to go.
+        if !source.address.isEmpty {
+            lock.withLock { if destination == nil { destination = source } }
         }
         let wasComplete = await dtls.isHandshakeComplete
         guard let outgoing = try? await dtls.handleDatagram(datagram) else { return }
@@ -118,6 +135,7 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
             sendRaw(packet)
         }
         if !wasComplete, await dtls.isHandshakeComplete, let pair = await dtls.srtpKeys {
+            Self.log.notice("WebRTC DTLS handshake complete from \(source.address, privacy: .public):\(source.port, privacy: .public)")
             lock.withLock {
                 srtp = HAPSRTPContext(keys: pair.server)
             }
