@@ -247,17 +247,25 @@ public actor HAPDTLSServer {
             let payload = Data(bytes[(offset + 13)..<(offset + 13 + length)])
             offset += 13 + length
             switch (type, epoch) {
-            case (1, 0):
-                outgoing.append(try handleClientHello(payload: payload))
-            case (16, 0):
-                try handleClientKeyExchange(payload: payload)
+            case (22, 0):
+                // Every unencrypted handshake message travels in a
+                // type-22 record; demultiplex by handshake message type.
+                let handshake = try Self.parseHandshake(payload: payload)
+                switch handshake.type {
+                case 1:
+                    outgoing.append(try handleClientHello(payload: payload))
+                case 16:
+                    try handleClientKeyExchange(payload: payload)
+                default:
+                    throw HAPDTLSError.unexpectedHandshakeType(handshake.type)
+                }
             case (20, 0):
                 try handleChangeCipherSpec(payload: payload)
             case (22, 1):
                 outgoing.append(try handleClientFinished(payload: payload, sequence: sequence))
             case (23, 1):
                 outgoing.append(try handleApplicationData(payload: payload, sequence: sequence))
-            case (23, 0), (22, 0):
+            case (23, 0):
                 throw HAPDTLSError.unexpectedRecordType(type)
             default:
                 throw HAPDTLSError.unexpectedRecordType(type)

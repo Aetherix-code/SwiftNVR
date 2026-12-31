@@ -173,7 +173,7 @@ struct HAPDTLSTests {
         appendU16(13, to: &extensions); appendU16(UInt16(algorithmData.count), to: &extensions); extensions += algorithmData
         appendU16(UInt16(extensions.count), to: &body)
         body += extensions
-        return record(type: 1, epoch: 0, sequence: 0, payload: handshake(type: 1, sequence: 0, body: Data(body)))
+        return record(type: 22, epoch: 0, sequence: 0, payload: handshake(type: 1, sequence: 0, body: Data(body)))
     }
 
     private func parseServerHello(_ body: Data) -> (random: Data, sessionID: Data, suite: UInt16, extensions: [UInt16: Data]) {
@@ -304,7 +304,7 @@ struct HAPDTLSTests {
             key: derived.clientWriteKey, salt: derived.clientWriteIV,
             epoch: 1, sequence: 0, plaintext: finishedWire
         )
-        let datagram = record(type: 16, epoch: 0, sequence: 1, payload: keyExchangeWire)
+        let datagram = record(type: 22, epoch: 0, sequence: 1, payload: keyExchangeWire)
             + record(type: 20, epoch: 0, sequence: 2, payload: Data([0x01]))
             + record(type: 22, epoch: 1, sequence: 0, payload: encryptedFinished)
         let responses = try await server.handleDatagram(datagram)
@@ -482,7 +482,7 @@ struct HAPDTLSTests {
         appendU16(0xC02B, to: &body)
         body.append(1)
         body.append(0)
-        let noExtensions = record(type: 1, epoch: 0, sequence: 0, payload: handshake(type: 1, sequence: 0, body: Data(body)))
+        let noExtensions = record(type: 22, epoch: 0, sequence: 0, payload: handshake(type: 1, sequence: 0, body: Data(body)))
         await #expect(throws: HAPDTLSError.missingExtension(14)) {
             _ = try await missingExtension.handleDatagram(noExtensions)
         }
@@ -496,7 +496,7 @@ struct HAPDTLSTests {
         var bytes = [UInt8](payload)
         // Set fragment length one short of the declared length.
         bytes[10] &-= 1
-        let fragmented = record(type: 1, epoch: 0, sequence: 0, payload: Data(bytes))
+        let fragmented = record(type: 22, epoch: 0, sequence: 0, payload: Data(bytes))
         await #expect(throws: HAPDTLSError.fragmentedHandshake) {
             _ = try await server.handleDatagram(fragmented)
         }
