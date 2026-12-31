@@ -14,7 +14,6 @@ public enum HAPWebRTCTransportError: Error, Sendable {
 /// out of scope for this send-only live-view implementation.
 public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private static let log = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
-    private static var loggedFirstRequest = false
     public let fingerprintSHA256: String
     public let localAddress: String
     public let localPort: UInt16
@@ -29,6 +28,7 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private var icePassword: String?
     private var iceCheckTask: Task<Void, Never>?
     private var iceConnected = false
+    private var loggedFirstRequest = false
 
     public func configureICE(password: String) {
         lock.withLock { icePassword = password }
@@ -58,8 +58,12 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
                         remotePassword: remotePassword,
                         tieBreaker: tieBreaker
                     )
-                    if !Self.loggedFirstRequest {
-                        Self.loggedFirstRequest = true
+                    let shouldLog = self.lock.withLock {
+                        if self.loggedFirstRequest { return false }
+                        self.loggedFirstRequest = true
+                        return true
+                    }
+                    if shouldLog {
                         Self.log.notice("WebRTC first ICE check hex=\([UInt8](request).map { String(format: "%02x", $0) }.joined(), privacy: .public) localUfrag=\(localUfrag, privacy: .public) remoteUfrag=\(remoteUfrag, privacy: .public) password=\(remotePassword, privacy: .public)")
                     }
                     self.sendRaw(request, to: destination)
