@@ -341,9 +341,9 @@ public actor HAPDTLSServer {
         body += [UInt8](sessionID)
         Self.appendU16(Self.cipherSuite, to: &body)
         body.append(0) // compression: null
-        // use_srtp: one profile (0x0001).
+        // use_srtp: one profile (0x0001), length-prefixed per RFC 5764.
         var useSRTP: [UInt8] = []
-        Self.appendU16(1, to: &useSRTP)
+        Self.appendU16(2, to: &useSRTP)
         Self.appendU16(Self.srtpProfile, to: &useSRTP)
         var groups: [UInt8] = []
         Self.appendU16(2, to: &groups)
@@ -677,11 +677,12 @@ public actor HAPDTLSServer {
     }
 
     private static func useSRTPProfiles(_ data: Data) throws -> [UInt16] {
+        // RFC 5764: a length-prefixed vector of profiles, not a count.
         let bytes = [UInt8](data)
         guard bytes.count >= 2 else { throw HAPDTLSError.malformedHandshake("use_srtp too short") }
-        let count = Int(u16(bytes, at: 0))
-        guard bytes.count == 2 + count * 2 else { throw HAPDTLSError.malformedHandshake("use_srtp length mismatch") }
-        return (0..<count).map { u16(bytes, at: 2 + $0 * 2) }
+        let length = Int(u16(bytes, at: 0))
+        guard length % 2 == 0, bytes.count == 2 + length else { throw HAPDTLSError.malformedHandshake("use_srtp length mismatch") }
+        return (0..<(length / 2)).map { u16(bytes, at: 2 + $0 * 2) }
     }
 
     private static func supportedGroups(_ data: Data) throws -> [UInt16] {
