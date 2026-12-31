@@ -1,5 +1,8 @@
 import CoreMedia
 import Foundation
+import os
+
+private let multiTierLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
 
 /// Per-camera handler for the multi-tier RTP stream management service (`00008031`).
 ///
@@ -225,8 +228,10 @@ public actor HAPMultiTierHandler {
     private func handleSetupEndpoints(_ value: HAPCharacteristicValue?) async -> HKSV1799WriteOutcome {
         guard case .tlv8(let data)? = value,
               let request = try? HKSV1799SetupEndpointsRequest(tlv: data) else {
+            multiTierLog.notice("MultiTier SetupEndpoints parse failed camera=\(self.cameraID, privacy: .public) value=\(String(describing: value), privacy: .public)")
             return .failure(.invalidValueInRequest)
         }
+        multiTierLog.notice("MultiTier SetupEndpoints camera=\(self.cameraID, privacy: .public) session=\(request.sessionID.uuidString, privacy: .public) endpoint=\(request.endpointAddress.address, privacy: .public):\(request.endpointAddress.videoPort, privacy: .public)/\(request.endpointAddress.audioPort, privacy: .public)")
         guard Self.isValidKeyingMaterial(request.videoSRTP), Self.isValidKeyingMaterial(request.audioSRTP) else {
             let failure = HKSV1799SetupEndpointsResponse.failure(sessionID: request.sessionID, status: .error)
             lastSetupResponse = failure
@@ -303,8 +308,10 @@ public actor HAPMultiTierHandler {
     private func handleRTPStreamingControl(_ value: HAPCharacteristicValue?) async -> HKSV1799WriteOutcome {
         guard case .tlv8(let data)? = value,
               let command = try? HKSV1799RTPStreamingControlCommand(tlv: data) else {
+            multiTierLog.notice("MultiTier RTPStreamingControl parse failed camera=\(self.cameraID, privacy: .public) hex=\(data.map { String(format: "%02x", $0) }.joined(separator: " "), privacy: .public)")
             return .failure(.invalidValueInRequest)
         }
+        multiTierLog.notice("MultiTier RTPStreamingControl camera=\(self.cameraID, privacy: .public) session=\(command.sessionID.uuidString, privacy: .public) command=\(command.command.rawValue, privacy: .public) videoTier=\(String(describing: command.videoTier), privacy: .public) audioTier=\(String(describing: command.audioTier), privacy: .public)")
         guard var session = sessions[command.sessionID] else {
             let response = HKSV1799RTPStreamingControlResponse(sessionID: command.sessionID, status: .unknownSession)
             lastControlResponse = response
