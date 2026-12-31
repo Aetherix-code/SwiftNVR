@@ -180,7 +180,8 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 return .success(.tlv8(response.encoded))
             case "8054":
                 let request = try HKSV1799ProvideAnswerRequest(tlv: data)
-                homeKitDelegateLog.notice("WebRTC answer SDP camera=\(cameraID, privacy: .public) sdp=\(String(request.sdpAnswer.prefix(900)), privacy: .public)")
+                let flatSDP = String(request.sdpAnswer.prefix(900)).replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " | ")
+                homeKitDelegateLog.notice("WebRTC answer SDP camera=\(cameraID, privacy: .public) sdp=\(flatSDP, privacy: .public)")
                 let status = await handler.provideAnswer(sessionID: request.sessionID, sdpAnswer: request.sdpAnswer, candidates: request.candidates)
                 let firstCandidate = request.candidates.first?.candidate ?? request.sdpAnswer.components(separatedBy: .newlines).first { $0.hasPrefix("a=candidate:") } ?? "-"
                 homeKitDelegateLog.notice("WebRTC provideAnswer camera=\(cameraID, privacy: .public) session=\(request.sessionID.uuidString, privacy: .public) status=\(status.status.rawValue, privacy: .public) tlvCandidates=\(request.candidates.count, privacy: .public) first=\(firstCandidate, privacy: .public)")
