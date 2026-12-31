@@ -9,6 +9,9 @@ public actor HAPWebRTCHandler {
     public let sensorUUID: UUID
 
     private let manager: HAPWebRTCSessionManager
+    /// HEVC encoder for H.264 sources (nil for H.265 sources, which pass
+    /// through via `feedVideo`).
+    private let hevcEncoder: HAPWebRTCHEVCEncoder?
     private let localAddressProvider: @Sendable () -> String
 
     public init(
@@ -21,21 +24,10 @@ public actor HAPWebRTCHandler {
         self.localAddressProvider = localAddressProvider
         let tiers = HAPCameraAccessoryBuilder.hksv1799SupportedVideoStreamTiers(spec: spec).tiers
         // Live is always H.265. An H.265 source passes through via feedVideo;
-        // an H.264 source is decoded and re-encoded to H.265 by the injected
-        // transformer (native-resolution HEVC; WebRTC sessions are not
-        // tier-reconfigured — multi-tier handles per-tier switching).
-        let transformer: (@Sendable (DecodedVideoFrame) async -> [EncodedVideoFrame])?
-        if HAPCameraAccessoryBuilder.hksv1799SourceVideoCodec(for: spec) == .h264 {
-            let native = spec.streaming.resolutions.first ?? .hd1080p30
-            let encoder = HAPWebRTCHEVCEncoder(
-                width: Int(native.width), height: Int(native.height),
-                averageBitRate: max(1, Int(tiers.first?.targetBitrateKbps ?? 4500)) * 1000
-            )
-            transformer = { frame in await encoder.transform(frame) }
-        } else {
-            transformer = nil
-        }
-        self.manager = HAPWebRTCSessionManager(
+        // an H.264 source is decoded and re-encoded to H.265 by the encoder
+        // (native-resolution HEVC; WebRTC sessions are not tier-reconfigured —
+        // multi-tier handles per-tier switching).
+        let manager = HAPWebRTCSessionManager(
             videoTiers: tiers,
             codec: .h265,
             localAddress: localAddressProvider(),
@@ -44,9 +36,19 @@ public actor HAPWebRTCHandler {
                 // Fall back to a recording transport if the socket cannot
                 // bind (e.g. restricted address); sessions still negotiate.
                 (try? HAPDTLSTransport(localAddress: localAddressProvider())) ?? HAPWebRTCNullTransport() as HAPWebRTCTransport
-            },
-            decodedFrameTransformer: transformer
+            }
         )
+        self.manager = manager
+        if HAPCameraAccessoryBuilder.hksv1799SourceVideoCodec(for: spec) == .h264 {
+            let native = spec.streaming.resolutions.first ?? .hd1080p30
+            self.hevcEncoder = HAPWebRTCHEVCEncoder(
+                width: Int(native.width), height: Int(native.height),
+                averageBitRate: max(1, Int(tiers.first?.targetBitrateKbps ?? 4500)) * 1000,
+                deliver: { frame in await manager.feedVideo(frame) }
+            )
+        } else {
+            self.hevcEncoder = nil
+        }
     }
 
     public var activeSessionCount: Int { get async { await manager.activeSessionCount } }
@@ -80,6 +82,12 @@ public actor HAPWebRTCHandler {
     }
 
     public func feedDecodedVideo(_ frame: DecodedVideoFrame) async {
+        // H.264 sources are encoded to H.265 here; for H.265 sources the
+        // encoded path already carries the stream, so this is a no-op.
+        if let hevcEncoder {
+            hevcEncoder.enqueue(frame)
+            return
+        }
         await manager.feedDecodedVideo(frame)
     }
 
@@ -88,23 +96,33 @@ public actor HAPWebRTCHandler {
     }
 }
 
-/// Bridges the WebRTC session manager's async decoded-frame transformer to the
-/// serial `HAPMultiTierTranscoder`: decoded frames are encoded to HEVC at
-/// native resolution and handed back as access units.
+/// Encodes decoded frames to HEVC at native resolution for WebRTC sessions
+/// whose camera sources H.264. Mirrors `HAPMultiTierStreamer`'s transcode
+/// path: the serial transcoder is fed with one stable, value-based output
+/// closure (its `drain` processes every pending item with the first
+/// enqueue's closure, so per-frame continuations would resume multiple
+/// times), and encoded access units are delivered to the session manager in
+/// presentation order via a chained task.
 public final class HAPWebRTCHEVCEncoder: @unchecked Sendable {
     private let width: Int
     private let height: Int
     private let averageBitRate: Int
+    private let deliver: @Sendable (EncodedVideoFrame) async -> Void
     private let lock = NSLock()
     private var transcoder: HAPMultiTierTranscoder?
+    private var deliveryChain: Task<Void, Never>?
 
-    public init(width: Int, height: Int, averageBitRate: Int) {
+    public init(
+        width: Int, height: Int, averageBitRate: Int,
+        deliver: @escaping @Sendable (EncodedVideoFrame) async -> Void
+    ) {
         self.width = width
         self.height = height
         self.averageBitRate = averageBitRate
+        self.deliver = deliver
     }
 
-    public func transform(_ frame: DecodedVideoFrame) async -> [EncodedVideoFrame] {
+    public func enqueue(_ frame: DecodedVideoFrame) {
         guard let encoder = lock.withLock({ () -> HAPMultiTierTranscoder? in
             if transcoder == nil {
                 transcoder = try? HAPMultiTierTranscoder(
@@ -113,17 +131,18 @@ public final class HAPWebRTCHEVCEncoder: @unchecked Sendable {
                 )
             }
             return transcoder
-        }) else { return [] }
-        return await withCheckedContinuation { continuation in
-            encoder.enqueue(pixelBuffer: frame.pixelBuffer, timestamp: frame.timestamp) { nalUnits, outputTimestamp, isKeyframe in
-                guard !nalUnits.isEmpty else {
-                    continuation.resume(returning: [])
-                    return
-                }
-                continuation.resume(returning: [
-                    EncodedVideoFrame(nalUnits: nalUnits, timestamp: outputTimestamp, isKeyframe: isKeyframe, codec: .hevc)
-                ])
-            }
+        }) else { return }
+        encoder.enqueue(pixelBuffer: frame.pixelBuffer, timestamp: frame.timestamp) { [weak self] nalUnits, outputTimestamp, isKeyframe in
+            guard let self, !nalUnits.isEmpty else { return }
+            self.deliverFrame(EncodedVideoFrame(
+                nalUnits: nalUnits, timestamp: outputTimestamp, isKeyframe: isKeyframe, codec: .hevc
+            ))
         }
+    }
+
+    private func deliverFrame(_ frame: EncodedVideoFrame) {
+        let previous = lock.withLock { deliveryChain }
+        let task = Task { await previous?.value; await deliver(frame) }
+        lock.withLock { deliveryChain = task }
     }
 }
