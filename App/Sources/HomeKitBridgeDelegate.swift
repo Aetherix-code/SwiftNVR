@@ -250,6 +250,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
            let service = serviceType(aid: request.aid, iid: request.iid) {
             let result = await handler.handleRead(serviceType: service, characteristic: request.characteristic)
             if result != .failure(.unableToCommunicate) {
+                homeKitDelegateLog.notice("MultiTier read camera=\(cameraID, privacy: .public) char=\(request.characteristic.type, privacy: .public)")
                 return result
             }
         }

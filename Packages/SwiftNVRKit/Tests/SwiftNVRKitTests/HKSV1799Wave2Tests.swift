@@ -67,7 +67,10 @@ struct HKSV1799ProfileTests {
     @Test("17.99 accessory advertises services in the specified order")
     func serviceOrder() throws {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())
-        #expect(accessory.services.map(\.type) == ["3E", "110", "112", "8032", "8010", "85", "8021", "204", "8000", "8050", "8080", "8031", "8033"])
+        // Multi-tier/WebRTC come first (HAP-python layout): the hub takes the
+        // first stream service for live view, so H.265 tiers must precede the
+        // classic H.264 slots, which stay for client visibility.
+        #expect(accessory.services.map(\.type) == ["3E", "8031", "8033", "110", "112", "8032", "8010", "85", "8021", "204", "8000", "8050", "8080"])
     }
 
     @Test("17.99 accessory advertises multi-tier RTP and WebRTC")
