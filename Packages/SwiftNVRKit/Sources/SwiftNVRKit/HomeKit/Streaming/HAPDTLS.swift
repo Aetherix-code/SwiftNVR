@@ -329,10 +329,11 @@ public actor HAPDTLSServer {
         flight.append(makeHandshakeMessage(type: 14, body: Data()))
 
         var datagram = Data()
-        for handshake in flight {
-            datagram += nextEpoch0Record(type: 22, payload: handshake)
+        for (index, handshake) in flight.enumerated() {
+            let record = nextEpoch0Record(type: 22, payload: handshake)
+            Self.dtlsLog.notice("HAPDTLS flight record \(index, privacy: .public) hex=\([UInt8](record).map { String(format: "%02x", $0) }.joined(), privacy: .public)")
+            datagram += record
         }
-        Self.dtlsLog.notice("HAPDTLS server flight hex=\([UInt8](datagram).map { String(format: "%02x", $0) }.joined(), privacy: .public)")
         phase = .awaitingClientKeyExchange
         return datagram
     }
