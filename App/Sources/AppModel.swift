@@ -850,6 +850,14 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v11: Multi-tier/WebRTC services are created first so their IIDs
+            // are lower than the classic RTP slots; viewers pick the stream
+            // service by instance ID, not list order.
+            if homeKitBridge.liveProfileVersion < 11 {
+                homeKitBridge.liveProfileVersion = 11
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {
