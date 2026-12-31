@@ -83,10 +83,24 @@ public actor HKSVBufferManager {
         let duration: CMTime
     }
 
+    /// One raw encoded audio packet from the pipeline's encoded-audio tap (Opus RTP
+    /// payload or AAC access unit without ADTS), on the same timeline as video.
+    /// `duration` is only known when it can be derived from the packet itself (Opus
+    /// TOC); AAC durations are inferred from neighbouring samples at clip-build time.
+    private struct EncodedAudioEntry {
+        let data: Data
+        let pts: CMTime
+        let codec: EncodedAudioFrame.Codec
+        let sampleRate: Int?
+        let duration: CMTime?
+    }
+
     private var video: [VideoEntry] = []
     private var audio: [AudioEntry] = []
+    private var encodedAudio: [EncodedAudioEntry] = []
     private var lastVideoPTS: CMTime?
     private var lastAudioPTS: CMTime?
+    private var lastEncodedAudioPTS: CMTime?
     private var _latestParameterSets: [Data] = []
 
     private var events: [HKSV1799BufferEvent] = []
@@ -108,17 +122,21 @@ public actor HKSVBufferManager {
     // MARK: - Ring accessors
 
     public var videoSampleCount: Int { video.count }
+    /// Samples appended through the PCM path (`appendAudio`, re-encoded Opus).
     public var audioSampleCount: Int { audio.count }
+    /// Samples appended through the encoded pass-through path (`appendEncodedAudio`).
+    public var encodedAudioSampleCount: Int { encodedAudio.count }
+    public var hasEncodedAudio: Bool { !encodedAudio.isEmpty }
     public var retainedParameterSets: [Data] { _latestParameterSets }
     public var eventCount: Int { events.count }
 
     public var oldestPresentationTime: CMTime? {
-        let candidates = [video.first?.pts, audio.first?.pts].compactMap { $0 }
+        let candidates = [video.first?.pts, audio.first?.pts, encodedAudio.first?.pts].compactMap { $0 }
         return candidates.min { CMTimeCompare($0, $1) < 0 }
     }
 
     public var latestPresentationTime: CMTime? {
-        let candidates = [video.last?.pts, audio.last?.pts].compactMap { $0 }
+        let candidates = [video.last?.pts, audio.last?.pts, encodedAudio.last?.pts].compactMap { $0 }
         return candidates.max { CMTimeCompare($0, $1) < 0 }
     }
 
@@ -167,12 +185,36 @@ public actor HKSVBufferManager {
         prune()
     }
 
+    /// Appends one raw encoded audio packet from the pipeline's encoded-audio tap
+    /// (Opus RTP payload as-is, or AAC access unit without ADTS) on the same
+    /// presentation timeline as video. Non-monotonic timestamps are dropped, as
+    /// with `appendAudio`. Opus durations are derived from the packet's TOC byte;
+    /// AAC durations are inferred from neighbouring encoded samples when a clip is
+    /// built (1024 samples at the frame's sample rate when isolated).
+    ///
+    /// Encoded samples are kept separately from the PCM path (`appendAudio`). At
+    /// clip-build time the encoded ring wins for the whole clip interval (see
+    /// `buildClip`); PCM samples in the same interval are ignored.
+    public func appendEncodedAudio(_ frame: EncodedAudioFrame) {
+        guard frame.timestamp.isValid, frame.timestamp.isNumeric, !frame.data.isEmpty else { return }
+        if let last = lastEncodedAudioPTS, CMTimeCompare(frame.timestamp, last) <= 0 { return }
+        lastEncodedAudioPTS = frame.timestamp
+        encodedAudio.append(EncodedAudioEntry(
+            data: frame.data,
+            pts: frame.timestamp,
+            codec: frame.codec,
+            sampleRate: frame.sampleRate,
+            duration: frame.codec == .opus ? Self.opusFrameDuration(frame.data) : nil
+        ))
+        prune()
+    }
+
     /// Drops samples older than `capacity` seconds behind the newest
     /// sample. Parameter sets survive pruning via `_latestParameterSets`.
     private func prune() {
         guard capacity.isFinite, capacity > 0 else { return }
         var latestSeconds = 0.0
-        for pts in [video.last?.pts, audio.last?.pts].compactMap({ $0 }) where pts.isValid {
+        for pts in [video.last?.pts, audio.last?.pts, encodedAudio.last?.pts].compactMap({ $0 }) where pts.isValid {
             let seconds = CMTimeGetSeconds(pts)
             if seconds.isFinite, seconds > latestSeconds { latestSeconds = seconds }
         }
@@ -182,6 +224,9 @@ public actor HKSVBufferManager {
         }
         if !audio.isEmpty, let first = audio.first, CMTimeGetSeconds(first.pts) < cutoff - 1e-9 {
             audio.removeAll { CMTimeGetSeconds($0.pts) < cutoff - 1e-9 }
+        }
+        if !encodedAudio.isEmpty, let first = encodedAudio.first, CMTimeGetSeconds(first.pts) < cutoff - 1e-9 {
+            encodedAudio.removeAll { CMTimeGetSeconds($0.pts) < cutoff - 1e-9 }
         }
     }
 
@@ -264,6 +309,14 @@ public actor HKSVBufferManager {
     /// buffered sample. With `start == nil` the oldest buffered keyframe
     /// is used. Audio is included from the clip start onward. Returns
     /// only the init segment when no keyframe is available.
+    ///
+    /// Audio preference is whole-clip: if the interval contains encoded
+    /// pass-through samples whose codec matches the buffer's audio track,
+    /// only encoded audio is muxed for the entire clip and PCM-path
+    /// samples in the interval are ignored. Otherwise (no encoded samples,
+    /// or none matching the audio track) the PCM-path audio is muxed as
+    /// before. This avoids interleaving two representations of the same
+    /// audio in one clip.
     public func buildClip(start: CMTime? = nil, end: CMTime? = nil) -> CMAFClip {
         guard let builder = try? CMAFChunkBuilder(videoTrack: videoTrack, audioTrack: audioTrack),
               let initSegment = builder.initSegment else {
@@ -278,8 +331,28 @@ public actor HKSVBufferManager {
         let selectedVideo = video.filter {
             CMTimeCompare($0.pts, clipStart) >= 0 && (end == nil || CMTimeCompare($0.pts, end!) < 0)
         }
-        let selectedAudio = audio.filter {
+        let selectedEncoded = encodedAudio.filter {
             CMTimeCompare($0.pts, clipStart) >= 0 && (end == nil || CMTimeCompare($0.pts, end!) < 0)
+                && audioTrackCodec == $0.codec
+        }
+        let selectedAudio: [AudioEntry]
+        if !selectedEncoded.isEmpty {
+            // Whole-clip encoded preference: durations are inferred from the
+            // neighbouring encoded samples (TOC-derived Opus durations are
+            // kept; AAC falls back to 1024 samples at its sample rate).
+            selectedAudio = selectedEncoded.enumerated().map { index, entry in
+                let nextPTS = index + 1 < selectedEncoded.count ? selectedEncoded[index + 1].pts : nil
+                let previousPTS = index > 0 ? selectedEncoded[index - 1].pts : nil
+                return AudioEntry(
+                    data: entry.data,
+                    pts: entry.pts,
+                    duration: Self.encodedDuration(for: entry, nextPTS: nextPTS, previousPTS: previousPTS, audioTrack: audioTrack)
+                )
+            }
+        } else {
+            selectedAudio = audio.filter {
+                CMTimeCompare($0.pts, clipStart) >= 0 && (end == nil || CMTimeCompare($0.pts, end!) < 0)
+            }
         }
         var mediaSegments: [Data] = []
 
@@ -336,6 +409,69 @@ public actor HKSVBufferManager {
             try await publishHandler(sessionID, clip)
         }
         return clip
+    }
+
+    /// Codec of the buffer's audio track, or `nil` for video-only buffers.
+    private var audioTrackCodec: EncodedAudioFrame.Codec? {
+        guard case .audio(let codec, _) = audioTrack else { return nil }
+        switch codec {
+        case .opus: return .opus
+        case .aac: return .aac
+        }
+    }
+
+    /// Duration for an encoded sample: its TOC-derived duration when present,
+    /// otherwise the gap to the next (or previous) encoded sample in the
+    /// clip, otherwise a codec default (20 ms Opus; 1024 samples for AAC).
+    private static func encodedDuration(
+        for entry: EncodedAudioEntry,
+        nextPTS: CMTime?,
+        previousPTS: CMTime?,
+        audioTrack: MP4TrackConfiguration?
+    ) -> CMTime {
+        if let duration = entry.duration, duration.isValid, duration.isNumeric, CMTimeCompare(duration, .zero) > 0 {
+            return duration
+        }
+        if let nextPTS {
+            let gap = CMTimeSubtract(nextPTS, entry.pts)
+            if gap.isValid, gap.isNumeric, CMTimeCompare(gap, .zero) > 0 { return gap }
+        }
+        if let previousPTS {
+            let gap = CMTimeSubtract(entry.pts, previousPTS)
+            if gap.isValid, gap.isNumeric, CMTimeCompare(gap, .zero) > 0 { return gap }
+        }
+        switch entry.codec {
+        case .opus:
+            return CMTime(value: 960, timescale: 48_000)
+        case .aac:
+            let rate = entry.sampleRate
+                ?? (audioTrack.flatMap { track -> Int? in
+                    if case .audio(let codec, let timescale) = track, case .aac = codec { return timescale }
+                    return nil
+                })
+                ?? 48_000
+            return CMTime(value: 1024, timescale: CMTimeScale(max(1, rate)))
+        }
+    }
+
+    /// Duration of an Opus packet from its TOC byte (RFC 6716 §3.1), on the
+    /// 48 kHz Opus clock. Returns `nil` for an empty packet or a VBR packet
+    /// missing its frame-count byte.
+    static func opusFrameDuration(_ data: Data) -> CMTime? {
+        guard let toc = data.first else { return nil }
+        let singleFrameMillis: Double = [2.5, 5, 10, 20][Int(toc & 0x3)]
+        let frameCount: Int
+        switch (toc >> 2) & 0x3 {
+        case 0: frameCount = 1
+        case 1: frameCount = 2
+        case 2: frameCount = 4
+        default: // VBR: frame count is in the second byte.
+            guard data.count >= 2 else { return nil }
+            frameCount = Int(data[1] & 0x3F) + 1
+        }
+        let ticks = Int64((singleFrameMillis * Double(frameCount) * 48).rounded())
+        guard ticks > 0 else { return nil }
+        return CMTime(value: ticks, timescale: 48_000)
     }
 
     private func clipStart(for start: CMTime?) -> CMTime? {

@@ -380,6 +380,62 @@ public enum HAPCameraAccessoryBuilder {
         ]).encoded
     }
 
+    /// Video codec advertised for a 17.99 camera: HEVC when the camera's codec string
+    /// mentions H.265/HEVC, H.264 otherwise.
+    public static func hksv1799VideoCodec(forCodec codec: String) -> HKSV1799VideoCodec {
+        let lowered = codec.lowercased()
+        return lowered.contains("265") || lowered.contains("hevc") ? .h265 : .h264
+    }
+
+    public static func hksv1799VideoCodec(for spec: HAPCameraAccessorySpec) -> HKSV1799VideoCodec {
+        hksv1799VideoCodec(forCodec: spec.codec)
+    }
+
+    /// Supported Video Stream Tiers (`8043`) for a 17.99 camera: the derived
+    /// `hksv1799VideoTiers(from:)` ladder, numbered 1...n in high-to-low order with
+    /// payload type 99 and target bitrate taken from the guide's average bitrate.
+    public static func hksv1799SupportedVideoStreamTiers(spec: HAPCameraAccessorySpec) -> HKSV1799SupportedVideoStreamTiers {
+        HKSV1799SupportedVideoStreamTiers(
+            codec: hksv1799VideoCodec(for: spec),
+            payloadType: HKSV1799Identifiers.videoPayloadType,
+            tiers: hksv1799VideoTiers(from: spec.streaming).enumerated().map { index, tier in
+                HKSV1799VideoStreamTier(
+                    id: UInt32(index + 1),
+                    quality: tier.quality,
+                    targetBitrateKbps: tier.averageBitrateKbps,
+                    width: tier.width,
+                    height: tier.height,
+                    frameRate: tier.frameRate
+                )
+            }
+        )
+    }
+
+    /// Supported Audio Stream Tiers (`8044`): exactly one Opus tier, payload type 110,
+    /// 24 kbps, 48 kHz reported, 16-bit, 20 ms packets, mono.
+    public static func hksv1799SupportedAudioStreamTiers() -> HKSV1799SupportedAudioStreamTiers {
+        HKSV1799SupportedAudioStreamTiers(
+            codec: .opus,
+            payloadType: HKSV1799Identifiers.audioPayloadType,
+            tiers: [
+                HKSV1799AudioStreamTier(
+                    id: 1,
+                    targetBitrateBps: 24_000,
+                    sampleRate: .khz48,
+                    bitDepth: .bits16,
+                    packetTimeMs: 20,
+                    channels: 1
+                ),
+            ]
+        )
+    }
+
+    /// Supported RTP Configuration (`00000116`) for the multi-tier service: only
+    /// AES_CM_128_HMAC_SHA1_80 (suite 0).
+    public static func hksv1799SupportedRTPConfiguration() -> Data {
+        supportedRTPConfiguration(cryptoSuites: [0])
+    }
+
     /// Builds one bridged camera accessory with live RTP and classic HomeKit Secure Video services.
     public static func cameraAccessory(aid: Int, spec: HAPCameraAccessorySpec) -> HAPAccessory {
         if spec.hksvVersion == .new17_99 {
@@ -572,9 +628,9 @@ public enum HAPCameraAccessoryBuilder {
     }
 
     /// Builds one bridged camera accessory for HKSV 17.99: classic RTP live view kept,
-    /// recording replaced by the CMAF buffer/publishing model. Multi-tier RTP (8031)
-    /// and WebRTC (8033) services are deliberately not advertised until their
-    /// handlers exist.
+    /// recording replaced by the CMAF buffer/publishing model. Multi-tier RTP (8031) is
+    /// advertised alongside the classic RTP slots; WebRTC (8031 in the guide's numbering
+    /// for the WebRTC service) is not advertised until its handler exists.
     public static func cameraAccessory1799(aid: Int, spec: HAPCameraAccessorySpec) -> HAPAccessory {
         let builder = NodeBuilder()
         var services: [HAPService] = []
@@ -734,6 +790,39 @@ public enum HAPCameraAccessoryBuilder {
             ]
         }
         services.append(certificateManagement)
+
+        // Camera Multi-Tier RTP Stream Management (8031): Setup Endpoints (00000118),
+        // tier advertisements, RTP Streaming Control (8045), Streaming Enabled (8041)
+        // and StatusActive (00000075) plus the deterministic Sensor UUID (805B).
+        // Handled by HAPMultiTierHandler; classic CameraRTPStreamManagement slots above
+        // keep serving legacy live view.
+        let multiTierRTP = builder.service(HAPUUID.full("8031")) { node in
+            [
+                node.characteristic(
+                    "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
+                ),
+                node.characteristic(HAPCharacteristicType.statusActive, [.pairedRead, .notify], .bool, value: .bool(true)),
+                node.characteristic(
+                    "8043", [.pairedRead], .tlv8,
+                    value: .string(hksv1799SupportedVideoStreamTiers(spec: spec).encoded.base64EncodedString())
+                ),
+                node.characteristic(
+                    "8044", [.pairedRead], .tlv8,
+                    value: .string(hksv1799SupportedAudioStreamTiers().encoded.base64EncodedString())
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8,
+                    value: .string(hksv1799SupportedRTPConfiguration().base64EncodedString())
+                ),
+                node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("8045", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(
+                    "805B", [.pairedRead], .data,
+                    value: .string(HAPUUIDBytes.data(from: sensorUUID(forCameraID: spec.id)).base64EncodedString())
+                ),
+            ]
+        }
+        services.append(multiTierRTP)
 
         if streamCount > 1 {
             for _ in 1..<streamCount {

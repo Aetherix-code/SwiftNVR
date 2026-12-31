@@ -370,6 +370,13 @@ final class AppModel {
     @ObservationIgnored private var homeKitGeneration = 0
     @ObservationIgnored private var homeKitMotionIIDs: [String: (aid: Int, iid: Int)] = [:]
     @ObservationIgnored private var homeKitMotionState: [String: Bool] = [:]
+    /// Retained copy of the 17.99 handlers built for the delegate, so motion
+    /// gating can fetch current zones without a delegate round-trip.
+    @ObservationIgnored private var hksv1799Handlers: [String: HKSV1799RecordingHandler] = [:]
+    /// Sensor size each retained 17.99 handler was built with (for zone vertex scaling).
+    @ObservationIgnored private var hksv1799SensorSizes: [String: (width: Int, height: Int)] = [:]
+    /// Cameras already logged once for a zone check with no detection centre.
+    @ObservationIgnored private var motionZoneFailOpenLogged: Set<String> = []
     @ObservationIgnored private var homeKitDoorbellIIDs: [String: (aid: Int, iid: Int)] = [:]
     @ObservationIgnored private let homeKitMediaRouter = HomeKitMediaRouter()
     @ObservationIgnored private var homeKitDataStreamServer: HAPDataStreamServer?
@@ -525,6 +532,8 @@ final class AppModel {
             homeKitDelegate = nil
             Task { await server.stop() }
         }
+        hksv1799Handlers = [:]
+        hksv1799SensorSizes = [:]
     }
 
     // MARK: - Loading
@@ -955,6 +964,8 @@ final class AppModel {
         homeKitMotionIIDs = [:]
         homeKitMotionState = [:]
         homeKitDoorbellIIDs = [:]
+        hksv1799Handlers = [:]
+        hksv1799SensorSizes = [:]
         homeKitMediaRouter.removeAll()
         guard generation == homeKitGeneration, homeKitBridge.enabled else {
             if generation == homeKitGeneration {
@@ -972,17 +983,33 @@ final class AppModel {
 
             let accessoryDatabase = makeHomeKitAccessoryDatabase(identity: identity)
             let cameraIDs = Self.cameraIDByAID(in: accessoryDatabase)
-            let hksv1799Handlers: [String: HKSV1799RecordingHandler] = Dictionary(uniqueKeysWithValues: cameras.compactMap { camera in
-                guard camera.homeKitEnabled, camera.hksvVersion == .new17_99 else { return nil }
+            var hksv1799Handlers: [String: HKSV1799RecordingHandler] = [:]
+            var multiTierHandlers: [String: HAPMultiTierHandler] = [:]
+            var hksv1799SensorSizes: [String: (width: Int, height: Int)] = [:]
+            for camera in cameras where camera.homeKitEnabled && camera.hksvVersion == .new17_99 {
                 let size = HAPLegacyStreamingProfile.parseResolution(camera.resolution)
-                return (camera.id, HKSV1799RecordingHandler(
+                let width = size?.width ?? 1920
+                let height = size?.height ?? 1080
+                let sensorUUID = HAPCameraAccessoryBuilder.sensorUUID(forCameraID: camera.id)
+                hksv1799Handlers[camera.id] = HKSV1799RecordingHandler(
                     cameraID: camera.id,
                     credentials: SQLiteHKSVIngestCredentialsStore(database: database),
-                    sensorUUID: HAPCameraAccessoryBuilder.sensorUUID(forCameraID: camera.id),
-                    videoWidth: size?.width ?? 1920,
-                    videoHeight: size?.height ?? 1080
-                ))
-            })
+                    sensorUUID: sensorUUID,
+                    videoWidth: width,
+                    videoHeight: height
+                )
+                let spec = HAPCameraAccessorySpec(
+                    id: camera.id,
+                    name: camera.name,
+                    manufacturer: "SwiftNVR",
+                    model: camera.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "RTSP Camera" : camera.model,
+                    streaming: .live(resolution: camera.resolution),
+                    hksvVersion: .new17_99,
+                    codec: camera.codec
+                )
+                multiTierHandlers[camera.id] = HAPMultiTierHandler(spec: spec, sensorUUID: sensorUUID)
+                hksv1799SensorSizes[camera.id] = (width: width, height: height)
+            }
             let mediaRouter = homeKitMediaRouter
             let hdsServer = HAPDataStreamServer()
             let dataStreamHandler = HKSVRecordingDataStreamHandler()
@@ -1043,7 +1070,8 @@ final class AppModel {
                           let url = try? RTSPURL(camera.rtspURL) else { return nil }
                     return url
                 },
-                hksv1799Handlers: hksv1799Handlers
+                hksv1799Handlers: hksv1799Handlers,
+                multiTierHandlers: multiTierHandlers
             )
             let port = UInt16(clamping: homeKitBridge.port)
             let configuration = HAPServerConfiguration(name: homeKitBridge.name, port: port, maxPairings: 16)
@@ -1065,6 +1093,8 @@ final class AppModel {
             }
             homeKitServer = server
             homeKitDelegate = delegate
+            self.hksv1799Handlers = hksv1799Handlers
+            self.hksv1799SensorSizes = hksv1799SensorSizes
             homeKitMotionIIDs = Self.motionCharacteristicIndex(in: accessoryDatabase)
             homeKitDoorbellIIDs = Self.doorbellCharacteristicIndex(in: accessoryDatabase)
             reconcileHomeKitRecordingPipelines()
@@ -1313,11 +1343,23 @@ final class AppModel {
             pipeline.setVideoTap(nil)
             pipeline.setDecodedFrameTap(nil)
             pipeline.setAudioTap(nil)
+            pipeline.setEncodedAudioTap(nil)
             return
+        }
+        // 17.99 only: raw Opus/AAC pass-through for the CMAF buffer. Classic
+        // cameras have no retained handler and get no encoded tap.
+        let handler1799 = hksv1799Handlers[cameraID]
+        if let handler1799 {
+            pipeline.setEncodedAudioTap { frame in
+                Task { await handler1799.feedEncodedAudio(frame) }
+            }
+        } else {
+            pipeline.setEncodedAudioTap(nil)
         }
         pipeline.setVideoTap { frame in
             router.handleVideo(cameraID: cameraID, frame: frame)
             delegate?.feed1799Video(cameraID: cameraID, frame: frame)
+            delegate?.feedMultiTierVideo(cameraID: cameraID, frame: frame)
         }
         // Decoded frames feed the live-view transcoder (when a HomeKit live stream is active)
         // and the HKSV recording pipeline (when recording is armed), sharing one scaled frame
@@ -1329,16 +1371,69 @@ final class AppModel {
                 timestamp: timestamp,
                 hksv: recorder
             )
+            delegate?.feedMultiTierDecoded(cameraID: cameraID, frame: DecodedVideoFrame(pixelBuffer: pixelBuffer, timestamp: timestamp))
         }
         pipeline.setAudioTap { tap in
             router.handleAudio(cameraID: cameraID, tap: tap)
             recorder?.feed(audio: tap.chunk, timestamp: tap.timestamp)
             delegate?.feed1799Audio(cameraID: cameraID, tap: tap)
+            delegate?.feedMultiTierAudio(cameraID: cameraID, tap: tap)
         }
     }
 
-    private func notifyHomeKitMotion(cameraID: String, active: Bool) {
+    /// Forwards detection-driven motion to HomeKit. Classic cameras are
+    /// unaffected. For 17.99 cameras, `active: true` is gated by the hub's
+    /// Camera Zones: the motion notify and the HKSV1799 buffer motion event
+    /// both flow through `setMotion1799`, so dropping the call suppresses
+    /// both. Zones are fetched at event time (`currentMotionZones()`) rather
+    /// than cached, so hub zone writes apply immediately; the cost is one
+    /// actor hop and a small zones copy per motion transition (callers only
+    /// reach here when the visible track list changes), for 17.99 cameras only.
+    /// `centers` are the normalised bounding-box centres of the visible
+    /// detections; any passing centre allows the motion. With no centre
+    /// (e.g. camera-forwarded ONVIF motion) the check fails open, logged once.
+    private func notifyHomeKitMotion(cameraID: String, active: Bool, centers: [CGPoint] = []) {
+        if let handler = hksv1799Handlers[cameraID] {
+            if !active {
+                // Turning motion off is never zone-gated: it must clear any
+                // state set by an earlier, allowed detection.
+                Task { await homeKitDelegate?.setMotion1799(cameraID: cameraID, active: false) }
+                return
+            }
+            let sensorSize = hksv1799SensorSizes[cameraID] ?? (width: 1920, height: 1080)
+            Task { [weak self] in
+                guard let self, let delegate = self.homeKitDelegate else { return }
+                let current = await handler.currentMotionZones()
+                let filter = MotionZoneFilter(
+                    active: current.active,
+                    zones: current.zones,
+                    sensorWidth: sensorSize.width,
+                    sensorHeight: sensorSize.height
+                )
+                guard filter.isFiltering else {
+                    await delegate.setMotion1799(cameraID: cameraID, active: true)
+                    return
+                }
+                guard !centers.isEmpty else {
+                    if self.motionZoneFailOpenLogged.insert(cameraID).inserted {
+                        homeKitLog.notice("motion zone check skipped (no detection centre, failing open) camera=\(cameraID, privacy: .public)")
+                    }
+                    await delegate.setMotion1799(cameraID: cameraID, active: true)
+                    return
+                }
+                if centers.contains(where: filter.allows) {
+                    await delegate.setMotion1799(cameraID: cameraID, active: true)
+                } else {
+                    homeKitLog.notice("motion suppressed by HomeKit zones camera=\(cameraID, privacy: .public)")
+                    // Clear any state set by an earlier, allowed detection.
+                    await delegate.setMotion1799(cameraID: cameraID, active: false)
+                }
+            }
+            return
+        }
         if let delegate = homeKitDelegate, delegate.has1799Handler(cameraID: cameraID) {
+            // Defensive fallback if a handler exists but was not retained
+            // here: preserve the previous ungated behaviour.
             Task { await delegate.setMotion1799(cameraID: cameraID, active: active) }
             return
         }
@@ -2258,7 +2353,11 @@ final class AppModel {
         // While the camera itself reports motion, keep HomeKit active even if
         // detection hasn't confirmed an object yet (see handleONVIFMotion).
         if camera(withID: cameraID)?.forwardsCameraMotion != true {
-            notifyHomeKitMotion(cameraID: cameraID, active: !visible.isEmpty || onvifMotionActive[cameraID] == true)
+            notifyHomeKitMotion(
+                cameraID: cameraID,
+                active: !visible.isEmpty || onvifMotionActive[cameraID] == true,
+                centers: visible.map { CGPoint(x: $0.boundingBox.midX, y: $0.boundingBox.midY) }
+            )
         }
     }
 

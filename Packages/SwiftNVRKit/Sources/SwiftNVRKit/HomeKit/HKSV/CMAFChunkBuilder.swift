@@ -111,6 +111,11 @@ public enum CMAFBoxSplitter {
 ///   appending a keyframe that arrives at least `segmentDuration` after the
 ///   current segment started. The hard cap (2 × target) still bounds the
 ///   case where keyframes are sparse.
+/// - `encryption` (CENC, `MP4Encryption`) is passed straight to the
+///   muxer: only the video track is encrypted (audio stays clear), the
+///   init segment carries `sinf`/`schi`/`tenc` on the video `trak`, and
+///   each media segment carries `senc`/`saio`. Nil (the default) is
+///   byte-for-byte clear output.
 public final class CMAFChunkBuilder: @unchecked Sendable {
     /// Target media-segment duration in seconds. Segments are cut at the
     /// first keyframe at or after this age.
@@ -122,15 +127,23 @@ public final class CMAFChunkBuilder: @unchecked Sendable {
     public let videoTrack: MP4TrackConfiguration
     public let audioTrack: MP4TrackConfiguration?
     public let muxer: FragmentedMP4Muxer
+    /// CENC encryption for the video track, or nil for clear output.
+    /// Passed through to the muxer unchanged; audio stays clear.
+    public let encryption: MP4Encryption?
 
     private let lock = NSLock()
     /// Presentation timestamp of the first sample of the segment currently
     /// being accumulated, or nil when nothing is pending.
     private var segmentStartPTS: CMTime?
 
-    public init(videoTrack: MP4TrackConfiguration, audioTrack: MP4TrackConfiguration? = nil) throws {
+    public init(
+        videoTrack: MP4TrackConfiguration,
+        audioTrack: MP4TrackConfiguration? = nil,
+        encryption: MP4Encryption? = nil
+    ) throws {
         self.videoTrack = videoTrack
         self.audioTrack = audioTrack
+        self.encryption = encryption
         var tracks = [videoTrack]
         if let audioTrack { tracks.append(audioTrack) }
         self.muxer = try FragmentedMP4Muxer(
@@ -148,7 +161,8 @@ public final class CMAFChunkBuilder: @unchecked Sendable {
                 segmentMinorVersion: 0,
                 segmentCompatibleBrands: ["dash", "mmp4"],
                 creationTime: 0,
-                firstSequenceNumber: 1
+                firstSequenceNumber: 1,
+                encryption: encryption
             )
         )
     }

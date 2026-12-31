@@ -1,3 +1,5 @@
+import CoreMedia
+import CoreVideo
 import Foundation
 import os
 import SwiftNVRKit
@@ -56,6 +58,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private var activeStreams: [String: ActiveStream] = [:]
     private var hksvStates: [String: HKSVCameraRecordingState] = [:]
     private let hksv1799Handlers: [String: HKSV1799RecordingHandler]
+    private let multiTierHandlers: [String: HAPMultiTierHandler]
 
     init(
         database: HAPAccessoryDatabase,
@@ -69,7 +72,8 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         onHKSVStateChange: @escaping @MainActor (String, HKSVCameraRecordingState) -> Void,
         keyFrameRequest: @escaping @MainActor (String) -> Void,
         talkbackURL: @escaping @MainActor (String) -> RTSPURL? = { _ in nil },
-        hksv1799Handlers: [String: HKSV1799RecordingHandler] = [:]
+        hksv1799Handlers: [String: HKSV1799RecordingHandler] = [:],
+        multiTierHandlers: [String: HAPMultiTierHandler] = [:]
     ) {
         self.database = database
         self.cameraIDByAID = cameraIDByAID
@@ -105,6 +109,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         self.keyFrameRequest = keyFrameRequest
         self.talkbackURL = talkbackURL
         self.hksv1799Handlers = hksv1799Handlers
+        self.multiTierHandlers = multiTierHandlers
     }
 
     // MARK: - HKSV 17.99 handlers
@@ -120,6 +125,23 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
 
     nonisolated func feed1799Audio(cameraID: String, tap: AudioTapChunk) {
         guard let handler = hksv1799Handlers[cameraID] else { return }
+        Task { await handler.feedAudio(tap) }
+    }
+
+    // MARK: - Multi-tier RTP (00008031) feeds
+
+    nonisolated func feedMultiTierVideo(cameraID: String, frame: EncodedVideoFrame) {
+        guard let handler = multiTierHandlers[cameraID] else { return }
+        Task { await handler.feedVideo(frame) }
+    }
+
+    nonisolated func feedMultiTierDecoded(cameraID: String, frame: DecodedVideoFrame) {
+        guard let handler = multiTierHandlers[cameraID] else { return }
+        Task { await handler.feedDecodedVideo(frame) }
+    }
+
+    nonisolated func feedMultiTierAudio(cameraID: String, tap: AudioTapChunk) {
+        guard let handler = multiTierHandlers[cameraID] else { return }
         Task { await handler.feedAudio(tap) }
     }
 
@@ -169,6 +191,13 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 return result
             }
         }
+        if let cameraID = cameraIDByAID[request.aid], let handler = multiTierHandlers[cameraID],
+           let service = serviceType(aid: request.aid, iid: request.iid) {
+            let result = await handler.handleRead(serviceType: service, characteristic: request.characteristic)
+            if result != .failure(.unableToCommunicate) {
+                return result
+            }
+        }
         let key = Self.key(aid: request.aid, iid: request.iid)
         if let override = overrides[key] {
             return .success(override)
@@ -208,6 +237,20 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
 
     func writeCharacteristic(_ request: HAPCharacteristicWriteRequest) async -> HAPCharacteristicWriteResult {
         if let cameraID = cameraIDByAID[request.aid], let handler = hksv1799Handlers[cameraID],
+           let service = serviceType(aid: request.aid, iid: request.iid) {
+            let outcome = await handler.handleWrite(serviceType: service, characteristic: request.characteristic, value: request.value, responseRequested: request.responseRequested)
+            if outcome.result.status != .unableToCommunicate {
+                apply1799Notifications(outcome.notifications, aid: request.aid)
+                // Keep the multi-tier handler's StatusActive in sync when the
+                // recording handler handled a HomeKitCameraActive write.
+                if request.characteristic.type == HAPCharacteristicType.homeKitCameraActive,
+                   let active = Self.boolValue(request.value) {
+                    notifyMultiTierCameraActive(active, aid: request.aid)
+                }
+                return outcome.result
+            }
+        }
+        if let cameraID = cameraIDByAID[request.aid], let handler = multiTierHandlers[cameraID],
            let service = serviceType(aid: request.aid, iid: request.iid) {
             let outcome = await handler.handleWrite(serviceType: service, characteristic: request.characteristic, value: request.value, responseRequested: request.responseRequested)
             if outcome.result.status != .unableToCommunicate {
@@ -739,7 +782,18 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         if let statusIID = characteristicIID(aid: request.aid, type: HAPCharacteristicType.statusActive) {
             overrides[Self.key(aid: request.aid, iid: statusIID)] = .bool(active)
         }
+        notifyMultiTierCameraActive(active, aid: request.aid)
         return .success()
+    }
+
+    /// Forwards a HomeKitCameraActive change to the camera's multi-tier handler so
+    /// its `StatusActive` (streamingEnabled && homeKitCameraActive) stays in sync.
+    private func notifyMultiTierCameraActive(_ active: Bool, aid: Int) {
+        guard let cameraID = cameraIDByAID[aid], let handler = multiTierHandlers[cameraID] else { return }
+        Task { @MainActor in
+            let notifications = await handler.setCameraActive(active)
+            self.apply1799Notifications(notifications, aid: aid)
+        }
     }
 
     private func handleSnapshotsActive(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {

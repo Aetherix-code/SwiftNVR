@@ -64,6 +64,14 @@ public actor HKSV1799RecordingHandler {
 
     private var buffer: HKSVBufferManager?
     private var audioEncoder: HAPAudioEncoder?
+    /// True once the first encoded (Opus/AAC pass-through) audio frame arrived.
+    /// While false, decoded PCM is re-encoded to Opus as a fallback (G.711
+    /// cameras); once true, the PCM→Opus path is skipped for this camera.
+    private var encodedAudioSeen = false
+    /// Audio codec captured from the first encoded frame, before the buffer
+    /// exists. `ensureBuffer` builds the buffer's audio track from it when
+    /// the first keyframe arrives.
+    private var pendingAudioInfo: CameraAudioCodecInfo?
 
     private var homeKitCameraActive = true
     private var motionEnabled = true
@@ -97,6 +105,13 @@ public actor HKSV1799RecordingHandler {
     public var isRecordingActive: Bool { recordingActive }
     public var isHomeKitCameraActive: Bool { homeKitCameraActive }
 
+    /// Current motion zones as last written by the hub: the zones-service
+    /// `Active` flag and the Camera Zones (`8022`) value. Callers that gate
+    /// detection-driven motion build a `MotionZoneFilter` from this snapshot.
+    public func currentMotionZones() async -> (active: Bool, zones: HKSV1799CameraZones) {
+        (active: zonesActive, zones: zones)
+    }
+
     // MARK: - Feeds
 
     /// Feeds one encoded video access unit from the camera pipeline. The buffer is
@@ -111,10 +126,30 @@ public actor HKSV1799RecordingHandler {
         await buffer.appendVideo(frame, codec: codec)
     }
 
+    /// Feeds one raw encoded audio packet (Opus or AAC) from the pipeline's
+    /// encoded-audio tap, preferring pass-through over decode+re-encode.
+    /// The first frame records the camera's audio codec so the buffer's
+    /// audio track is built from it (see `ensureBuffer`); frames arriving
+    /// before the buffer exists are dropped, as with the PCM path, but the
+    /// codec record is kept. Frames whose codec does not match the audio
+    /// track fixed at buffer creation are dropped.
+    public func feedEncodedAudio(_ frame: EncodedAudioFrame) async {
+        encodedAudioSeen = true
+        if pendingAudioInfo == nil {
+            pendingAudioInfo = Self.audioInfo(from: frame)
+        }
+        guard let buffer else { return }
+        guard Self.audioTrackMatches(buffer.audioTrack, frame.codec) else { return }
+        await buffer.appendEncodedAudio(frame)
+    }
+
     /// Feeds one decoded PCM audio tap: re-encoded to Opus (the only 17.99 audio
-    /// codec) and appended to the buffer when it exists.
+    /// codec) and appended to the buffer when it exists. Skipped once encoded
+    /// pass-through audio has arrived for this camera, so Opus/AAC cameras are
+    /// never decode+re-encoded; G.711 cameras (no encoded frames) keep this
+    /// fallback.
     public func feedAudio(_ tap: AudioTapChunk) async {
-        guard buffer != nil else { return }
+        guard !encodedAudioSeen, buffer != nil else { return }
         if audioEncoder == nil {
             audioEncoder = HAPAudioEncoder(codec: .opus, sampleRate: 16_000, channels: 1, bitrate: 24_000)
         }
@@ -405,12 +440,41 @@ public actor HKSV1799RecordingHandler {
     /// as buffer events. `http://` publishing points bypass mTLS identity
     /// presentation (as in go2rtc); `https` without a client certificate fails
     /// locally with CMAF error code 3 instead of attempting a doomed handshake.
+    /// CENC parameters for the credentials store's current key, or nil
+    /// when no usable key exists. A key counts as usable when it is at
+    /// least 16 bytes (only the first 16 bytes are used, for AES-128)
+    /// and a key number is recorded. The KID is the key number as a
+    /// 16-byte big-endian value (`MP4Encryption.keyID(forKeyNumber:)`),
+    /// so the same key number always maps to the same KID. Never
+    /// throws: publishing must fall back to clear rather than fail for
+    /// a missing or short key.
+    static func encryption(from record: HKSVIngestCredentialRecord) -> MP4Encryption? {
+        guard let keyNumber = record.currentKeyID, let key = record.currentKey(), key.count >= 16 else {
+            return nil
+        }
+        return MP4Encryption(
+            key: Data(key.prefix(16)),
+            keyID: MP4Encryption.keyID(forKeyNumber: keyNumber),
+            ivSize: 8
+        )
+    }
+
     public func publish(sessionID: UInt64, clip: CMAFClip) async {
         guard let buffer else { return }
         guard let record = try? await credentials.load(cameraID: cameraID),
               let urlString = record.publishingPointURL, let url = URL(string: urlString) else {
             await buffer.recordCMAFError(sessionID: sessionID, code: CMAFIngestError.invalidURL.code)
             return
+        }
+        // The buffer builds clear clips (it has no encryption seam), so
+        // encrypt here when a usable key exists. Any failure — missing
+        // or short key, unrecognised clip shape — publishes the clear
+        // clip instead of failing the upload.
+        let publishClip: CMAFClip
+        if let encryption = Self.encryption(from: record) {
+            publishClip = (try? FragmentedMP4Muxer.encryptClip(clip, encryption: encryption)) ?? clip
+        } else {
+            publishClip = clip
         }
         let client: CMAFIngestClient
         if url.scheme?.lowercased() == "https" {
@@ -432,7 +496,7 @@ public actor HKSV1799RecordingHandler {
             client = CMAFIngestClient(baseURL: url)
         }
         do {
-            try await client.publish(sessionID: sessionID, initSegment: clip.initSegment, segments: clip.mediaSegments)
+            try await client.publish(sessionID: sessionID, initSegment: publishClip.initSegment, segments: publishClip.mediaSegments)
         } catch let error as CMAFIngestError {
             await buffer.recordCMAFError(sessionID: sessionID, error: error)
         } catch {
@@ -457,11 +521,63 @@ public actor HKSV1799RecordingHandler {
         let publishShim = shim
         buffer = HKSVBufferManager(
             videoTrack: videoTrack,
-            audioTrack: .opus(OpusAudioConfiguration(inputSampleRate: 16_000, channels: 1)),
+            audioTrack: Self.audioTrack(from: pendingAudioInfo),
             publish: { sessionID, clip in
                 await publishShim.handler?.publish(sessionID: sessionID, clip: clip)
             }
         )
+    }
+
+    /// Buffer audio track for the camera's native audio codec: Opus at 48 kHz
+    /// (the Opus RTP clock) or AAC with its AudioSpecificConfig. Falls back to
+    /// the PCM→Opus track (16 kHz mono) when no encoded audio was seen before
+    /// buffer creation — the G.711 path, which only ever feeds `feedAudio`.
+    private static func audioTrack(from info: CameraAudioCodecInfo?) -> MP4TrackConfiguration {
+        guard let info else {
+            return .opus(OpusAudioConfiguration(inputSampleRate: 16_000, channels: 1))
+        }
+        switch info.codec {
+        case .opus:
+            if let opus = info.opusConfiguration {
+                return .opus(opus)
+            }
+        case .aac:
+            if let aac = info.aacConfiguration {
+                return .aac(aac)
+            }
+        }
+        return .opus(OpusAudioConfiguration(inputSampleRate: 16_000, channels: 1))
+    }
+
+    /// Captures a `CameraAudioCodecInfo` from the first encoded frame's SDP
+    /// metadata. Opus uses the fixed 48 kHz RTP clock; AAC defaults to 48 kHz
+    /// mono when the pipeline supplied no metadata (synthetic frames).
+    private static func audioInfo(from frame: EncodedAudioFrame) -> CameraAudioCodecInfo {
+        switch frame.codec {
+        case .opus:
+            return CameraAudioCodecInfo(
+                codec: .opus,
+                payloadType: 0,
+                clockRate: 48_000,
+                channels: max(1, min(2, frame.channels ?? 1))
+            )
+        case .aac:
+            return CameraAudioCodecInfo(
+                codec: .aac,
+                payloadType: 0,
+                clockRate: max(1, frame.sampleRate ?? 48_000),
+                channels: max(1, frame.channels ?? 1),
+                audioSpecificConfig: frame.audioSpecificConfig
+            )
+        }
+    }
+
+    private static func audioTrackMatches(_ track: MP4TrackConfiguration?, _ codec: EncodedAudioFrame.Codec) -> Bool {
+        guard case .audio(let audioCodec, _) = track else { return false }
+        switch audioCodec {
+        case .opus: return codec == .opus
+        case .aac: return codec == .aac
+        }
     }
 
     private static func boolValue(_ value: HAPCharacteristicValue?) -> Bool? {

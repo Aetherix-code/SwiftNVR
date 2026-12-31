@@ -67,16 +67,16 @@ struct HKSV1799ProfileTests {
     @Test("17.99 accessory advertises services in the specified order")
     func serviceOrder() throws {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())
-        #expect(accessory.services.map(\.type) == ["3E", "110", "112", "8032", "8010", "85", "8021", "204", "8000", "8050", "8080"])
+        #expect(accessory.services.map(\.type) == ["3E", "110", "112", "8032", "8010", "85", "8021", "204", "8000", "8050", "8080", "8031"])
     }
 
-    @Test("17.99 accessory does not advertise multi-tier or WebRTC services")
-    func noMultiTierOrWebRTC() {
+    @Test("17.99 accessory advertises multi-tier RTP but not WebRTC")
+    func noWebRTC() {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799(streamCount: 8, isDoorbell: true))
         let types = accessory.services.map(\.type)
-        #expect(!types.contains("8031"))
+        #expect(types.contains("8031")) // Camera Multi-Tier RTP Stream Management
         #expect(types.contains("8032")) // Camera Global Operating Mode (required by the guide)
-        #expect(!types.contains("8033"))
+        #expect(!types.contains("8033")) // WebRTC arrives in a later phase
         // Extra RTP slots and the doorbell pair still appear.
         #expect(types.filter { $0 == "110" }.count == 8)
         #expect(types.last == "121")

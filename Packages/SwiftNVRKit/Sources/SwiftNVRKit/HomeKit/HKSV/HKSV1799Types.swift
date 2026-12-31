@@ -31,7 +31,7 @@ public enum HKSV1799Identifiers {
         /// Camera Capabilities (characteristic `00008011`).
         public static let cameraCapabilities: UUID = UUID(uuidString: HAPUUID.full("8010"))!
         /// Camera Multi-Tier RTP Stream Management (Setup Endpoints, tiers, RTP Streaming Control).
-        public static let cameraMultiTierRTPStreamManagement: UUID = UUID(uuidString: HAPUUID.full("8032"))!
+        public static let cameraMultiTierRTPStreamManagement: UUID = UUID(uuidString: HAPUUID.full("8031"))!
         /// Motion Sensor (Contributing Sensors, Motion Enabled).
         public static let motionSensor: UUID = UUID(uuidString: HAPUUID.full("85"))!
         /// Camera Motion Zones (characteristic `00008022`).
@@ -39,9 +39,7 @@ public enum HKSV1799Identifiers {
         /// Camera Buffer Management (buffer upload, events, publishing point, activity).
         public static let cameraBufferManagement: UUID = UUID(uuidString: HAPUUID.full("8000"))!
         /// Camera Multi-Tier WebRTC Stream Management (solicit, answer, control, reoffer, update).
-        public static let cameraMultiTierWebRTCStreamManagement: UUID = UUID(uuidString: HAPUUID.full("8031"))!
-        /// Streaming / sensor service (Streaming Enabled, Sensor UUID).
-        public static let cameraStreamingManagement: UUID = UUID(uuidString: HAPUUID.full("8033"))!
+        public static let cameraMultiTierWebRTCStreamManagement: UUID = UUID(uuidString: HAPUUID.full("8033"))!
         /// Camera Recording Management (Active, Recording Audio Active).
         public static let cameraRecordingManagement: UUID = UUID(uuidString: HAPUUID.full("204"))!
         /// Camera Key Management (Camera Key, Camera Key ID).

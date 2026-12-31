@@ -1,3 +1,4 @@
+import CommonCrypto
 import CoreMedia
 import Foundation
 
@@ -426,6 +427,215 @@ public struct MP4TrackInfo: Sendable, Equatable {
     public var isVideo: Bool { configuration.isVideo }
 }
 
+// MARK: - CENC sample encryption
+
+/// CENC (ISO/IEC 23001-7) `'cenc'` sample-encryption parameters for a
+/// `FragmentedMP4Muxer` / `CMAFChunkBuilder`.
+///
+/// Only **video** tracks are encrypted. Audio tracks always stay clear:
+/// this matches the CMAF profile used here (the hub decrypts video with
+/// the key-management key; audio is not protected by this muxer), and
+/// it keeps the audio path byte-for-byte identical to clear mode.
+///
+/// Encryption is AES-128-CTR over the whole sample
+/// (`cryptByteBlock = 0`, `skipByteBlock = 0`, no subsamples). Each
+/// encrypted video sample carries an 8-byte per-sample IV in `senc`:
+/// the track's per-sample sequence number as a big-endian 64-bit
+/// counter starting at 1 (the all-zero IV is never emitted). The
+/// 8-byte IV occupies bytes 0...7 of the 128-bit CTR counter block;
+/// bytes 8...15 start at zero and act as the 64-bit block counter,
+/// incremented per 16-byte block and reset to zero on overflow without
+/// touching the IV half (ISO/IEC 23001-7 §9.1/§9.3).
+public struct MP4Encryption: Sendable, Equatable {
+    /// 16-byte AES-128 content-encryption key.
+    public let key: Data
+    /// 16-byte key identifier (KID) written to `tenc`.
+    public let keyID: Data
+    /// Per-sample IV size in bytes; only 8 is supported.
+    public let ivSize: Int
+
+    public init(key: Data, keyID: Data, ivSize: Int = 8) {
+        self.key = key
+        self.keyID = keyID
+        self.ivSize = ivSize
+    }
+
+    /// 16-byte KID encoding a 17.99 key number as a big-endian UInt64
+    /// preceded by eight zero bytes. This is the stable KID used for a
+    /// hub-issued key: the key number is the only identifier the hub
+    /// signals (Camera Key Management), and padding it to 128 bits
+    /// preserves the number exactly, so the same key number always
+    /// yields the same KID.
+    public static func keyID(forKeyNumber keyNumber: UInt64) -> Data {
+        var data = Data(repeating: 0, count: 8)
+        for offset in 0..<8 {
+            data.append(UInt8((keyNumber >> UInt64((7 - offset) * 8)) & 0xFF))
+        }
+        return data
+    }
+}
+
+/// CENC box construction and AES-128-CTR via CommonCrypto.
+///
+/// CTR is implemented manually on top of AES-ECB block encryption
+/// (`CCCrypt`, `kCCAlgorithmAES`, `kCCOptionECBMode`, no padding)
+/// instead of `CCCryptorCreateWithMode(kCCModeCTR...)`: the counter
+/// layout (8-byte IV in the high half, 64-bit block counter in the low
+/// half, reset-on-overflow) is then explicit and testable, and the
+/// cipher is a pure function of `(key, IV, plaintext)` — the same
+/// function decrypts.
+enum MP4CENC {
+    static func validate(_ encryption: MP4Encryption) throws {
+        guard encryption.key.count == 16 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration(
+                "MP4Encryption.key must be 16 bytes (AES-128), got \(encryption.key.count)")
+        }
+        guard encryption.keyID.count == 16 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration(
+                "MP4Encryption.keyID must be 16 bytes, got \(encryption.keyID.count)")
+        }
+        guard encryption.ivSize == 8 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration(
+                "MP4Encryption.ivSize must be 8, got \(encryption.ivSize)")
+        }
+    }
+
+    /// Encrypts one 16-byte block with AES-128-ECB (no padding).
+    static func aesECBEncryptBlock(_ block: [UInt8], key: Data) throws -> Data {
+        guard block.count == 16 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("AES block must be 16 bytes")
+        }
+        guard key.count == 16 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("AES-128 key must be 16 bytes")
+        }
+        var output = [UInt8](repeating: 0, count: 16)
+        var moved: size_t = 0
+        let keyCount = key.count
+        let blockCount = block.count
+        let outputCount = output.count
+        let status: CCCryptorStatus = key.withUnsafeBytes { keyBuffer in
+            block.withUnsafeBytes { inputBuffer in
+                output.withUnsafeMutableBytes { outputBuffer in
+                    CCCrypt(
+                        CCOperation(kCCEncrypt),
+                        CCAlgorithm(kCCAlgorithmAES),
+                        CCOptions(kCCOptionECBMode),
+                        keyBuffer.baseAddress,
+                        keyCount,
+                        nil,
+                        inputBuffer.baseAddress,
+                        blockCount,
+                        outputBuffer.baseAddress,
+                        outputCount,
+                        &moved
+                    )
+                }
+            }
+        }
+        guard status == kCCSuccess, moved == 16 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration(
+                "AES-128 ECB encryption failed (status \(status))")
+        }
+        return Data(output)
+    }
+
+    /// Encrypts (or decrypts — CTR is symmetric) `data` under `key`
+    /// with the 8-byte per-sample `iv` expanded to a 128-bit counter
+    /// block: `iv` in bytes 0...7, zero block counter in bytes 8...15.
+    static func xorWithKeystream(_ data: Data, key: Data, iv: Data) throws -> Data {
+        guard iv.count == 8 else {
+            throw FragmentedMP4MuxerError.invalidConfiguration(
+                "CENC per-sample IV must be 8 bytes, got \(iv.count)")
+        }
+        var counter = [UInt8](repeating: 0, count: 16)
+        counter.replaceSubrange(0..<8, with: [UInt8](iv))
+        let bytes = [UInt8](data)
+        var result = Data(capacity: data.count)
+        var offset = 0
+        while offset < bytes.count {
+            let keystream = [UInt8](try aesECBEncryptBlock(counter, key: key))
+            let chunk = min(16, bytes.count - offset)
+            for index in 0..<chunk {
+                result.append(bytes[offset + index] ^ keystream[index])
+            }
+            offset += chunk
+            incrementBlockCounter(&counter)
+        }
+        return result
+    }
+
+    /// Increments the low 64 bits (bytes 8...15) of a CTR counter block
+    /// as a big-endian integer. On overflow the low half wraps to zero
+    /// without affecting the IV in bytes 0...7.
+    static func incrementBlockCounter(_ counter: inout [UInt8]) {
+        for index in stride(from: 15, through: 8, by: -1) {
+            counter[index] &+= 1
+            if counter[index] != 0 { return }
+        }
+    }
+
+    /// 8-byte per-sample IV: `sequence` as a big-endian UInt64.
+    static func perSampleIV(sequence: UInt64) -> Data {
+        var data = Data()
+        for offset in 0..<8 {
+            data.append(UInt8((sequence >> UInt64((7 - offset) * 8)) & 0xFF))
+        }
+        return data
+    }
+
+    /// `sinf` (ISO/IEC 23001-7 §8.1) as a child of `trak`: `frma`
+    /// (original sample-entry format), `schm` (`cenc`, version
+    /// 0x00010000), then `schi` → `tenc` version 1 with
+    /// crypt/skip byte blocks packed as 0/0, `isProtected = 1`,
+    /// `Per_Sample_IV_Size = 8` and the KID. Version 1 is used (rather
+    /// than 0) so the packed crypt/skip byte is present, as specified
+    /// for `'cenc'` with a zero pattern.
+    static func buildSinfBox(originalFormat: String, encryption: MP4Encryption) -> Data {
+        let frma = MP4BoxWriter.box("frma") { $0.writeFourCC(originalFormat) }
+        let schm = MP4BoxWriter.fullBox("schm", version: 0, flags: 0) { writer in
+            writer.writeFourCC("cenc")
+            writer.writeUInt32(0x0001_0000)
+        }
+        let tenc = MP4BoxWriter.fullBox("tenc", version: 1, flags: 0) { writer in
+            writer.writeUInt8(0) // reserved
+            writer.writeUInt8(0) // default_crypt_byte_block(4) = 0 | default_skip_byte_block(4) = 0
+            writer.writeUInt8(1) // default_isProtected
+            writer.writeUInt8(UInt8(encryption.ivSize)) // Per_Sample_IV_Size = 8
+            writer.writeBytes(encryption.keyID)
+        }
+        let schi = MP4BoxWriter.box("schi") { $0.writeBytes(tenc) }
+        return MP4BoxWriter.box("sinf") { writer in
+            writer.writeBytes(frma)
+            writer.writeBytes(schm)
+            writer.writeBytes(schi)
+        }
+    }
+
+    /// `senc` (version 0) for one fragment: one entry per sample with
+    /// its 8-byte IV followed by a UInt16 `subsample_count = 0` (the
+    /// whole sample is encrypted; flag 0x000002 marks the subsample
+    /// fields as present).
+    static func buildSencBox(initializationVectors: [Data]) -> Data {
+        MP4BoxWriter.fullBox("senc", version: 0, flags: 0x0000_0002) { writer in
+            writer.writeUInt32(UInt32(initializationVectors.count))
+            for iv in initializationVectors {
+                writer.writeBytes(iv)
+                writer.writeUInt16(0) // subsample_count
+            }
+        }
+    }
+
+    /// `saio` (version 0): one entry, `offset` relative to the first
+    /// byte of the enclosing `moof` box, pointing at the first byte of
+    /// auxiliary information (the first IV) inside `senc`.
+    static func buildSaioBox(offset: UInt32) -> Data {
+        MP4BoxWriter.fullBox("saio", version: 0, flags: 0) { writer in
+            writer.writeUInt32(1) // entry_count
+            writer.writeUInt32(offset)
+        }
+    }
+}
+
 // MARK: - Samples and segments
 
 /// One encoded media sample to be written into an `mdat` box.
@@ -707,6 +917,12 @@ public struct FragmentedMP4Configuration: Sendable, Equatable {
     /// Optional explicit presentation origin used for `tfdt`. When nil, the origin is the
     /// earliest first-sample timestamp across tracks in the first emitted segment.
     public var presentationOrigin: CMTime?
+    /// CENC sample encryption for video tracks, or nil for clear output.
+    /// When set, video tracks get a `sinf`/`schi`/`tenc` in `trak` and
+    /// per-fragment `senc`/`saio` with AES-128-CTR encrypted samples;
+    /// audio tracks stay clear. Clear mode (nil) is byte-for-byte
+    /// unchanged.
+    public var encryption: MP4Encryption?
 
     public init(
         segmentDuration: TimeInterval = 4.0,
@@ -722,7 +938,8 @@ public struct FragmentedMP4Configuration: Sendable, Equatable {
         segmentCompatibleBrands: [String] = ["msdh", "msix"],
         creationTime: UInt32 = 0,
         firstSequenceNumber: UInt32 = 1,
-        presentationOrigin: CMTime? = nil
+        presentationOrigin: CMTime? = nil,
+        encryption: MP4Encryption? = nil
     ) {
         self.segmentDuration = segmentDuration
         self.maximumSegmentDuration = maximumSegmentDuration
@@ -738,6 +955,7 @@ public struct FragmentedMP4Configuration: Sendable, Equatable {
         self.creationTime = creationTime
         self.firstSequenceNumber = firstSequenceNumber
         self.presentationOrigin = presentationOrigin
+        self.encryption = encryption
     }
 }
 
@@ -854,8 +1072,22 @@ public enum FragmentedMP4MuxerError: Error, LocalizedError, Sendable, Equatable 
 /// - Timescales: video 90000 (configurable), Opus 48000 (required by the Opus-in-ISOBMFF
 ///   mapping), AAC `sampleRate` (default). `tfdt` is version 1 (64-bit).
 ///
+/// Encryption (when `FragmentedMP4Configuration.encryption` is set):
+/// - Video tracks only; audio stays clear. The video `trak` gets a
+///   `sinf` → `schi` → `tenc` (version 1, `Per_Sample_IV_Size = 8`)
+///   child after `mdia`; the sample entry itself stays `hvc1`/`avc1`
+///   (no `ProtectedSampleEntry` wrapping).
+/// - Each video sample is AES-128-CTR encrypted whole-sample
+///   (no subsamples) and its `traf` gains `senc` (version 0, 8-byte IV
+///   + UInt16 `subsample_count = 0` per sample) and `saio` (one entry,
+///   offset relative to the `moof` start to the first IV). `tfhd`/
+///   `tfdt`/`trun` are unchanged except for the shifted `moof` size.
+///   The IV counter is per video track, starting at 1, and resets with
+///   `reset()`. Clear mode (`encryption == nil`) is byte-for-byte
+///   unchanged.
+///
 /// Limitations (deliberately out of scope):
-/// - No edit lists (`elst`/`edts`), `mehd`, `sidx`, `mfra`, encryption, or negative composition
+/// - No edit lists (`elst`/`edts`), `mehd`, `sidx`, `mfra`, or negative composition
 ///   offsets. Samples are assumed to be in decode order with DTS == PTS and strictly increasing
 ///   PTS per track (no B-frame reordering).
 /// - This is a multi-track HDS/HKSV-style fMP4 emitter, not a strict CMAF chunk packager: CMAF
@@ -903,6 +1135,9 @@ public final class FragmentedMP4Muxer: @unchecked Sendable {
         }
         guard configuration.movieTimescale > 0 else {
             throw FragmentedMP4MuxerError.invalidConfiguration("movieTimescale must be positive")
+        }
+        if let encryption = configuration.encryption {
+            try MP4CENC.validate(encryption)
         }
         var brandsToValidate = [configuration.ftypMajorBrand] + configuration.ftypCompatibleBrands
         if configuration.includeSegmentTypeBox {
@@ -1029,10 +1264,49 @@ public final class FragmentedMP4Muxer: @unchecked Sendable {
             trackStates[index].pendingDurationTicks = 0
             trackStates[index].pendingBytes = 0
             trackStates[index].lastPresentationTimeTicks = nil
+            trackStates[index].nextEncryptionIVSequence = 1
         }
         _nextSequenceNumber = configuration.firstSequenceNumber
         _presentationOrigin = configuration.presentationOrigin
         isFinished = false
+    }
+
+    // MARK: - Clip re-encryption
+
+    /// Returns `clip` with its video samples CENC-encrypted under
+    /// `encryption`, adding `sinf`/`schi`/`tenc` to each video `trak`
+    /// and `senc`/`saio` to each video `traf`. Audio `traf`s are copied
+    /// unchanged. Per-sample IVs are assigned per video track starting
+    /// at 1, in clip order (segments in order, samples in `trun`
+    /// order), matching the IV scheme of a muxer configured with the
+    /// same encryption.
+    ///
+    /// This exists for callers that already built a clear clip (for
+    /// example `HKSVBufferManager`, which has no encryption seam) and
+    /// only learn the hub-issued key at publish time. It expects
+    /// muxer-produced `ftyp` + `moov` / `styp` + `moof` + `mdat` boxes
+    /// and throws on anything else; callers should fall back to the
+    /// clear clip rather than failing the upload. A clip whose video
+    /// `trak`s already carry `sinf` is returned unchanged.
+    public static func encryptClip(_ clip: CMAFClip, encryption: MP4Encryption) throws -> CMAFClip {
+        try MP4CENC.validate(encryption)
+        guard !clip.initSegment.isEmpty else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("Cannot encrypt a clip with an empty init segment")
+        }
+        let (initSegment, videoTrackIDs, alreadyEncrypted) = try encryptInitializationSegment(
+            clip.initSegment, encryption: encryption)
+        guard !alreadyEncrypted else { return clip }
+        guard !videoTrackIDs.isEmpty else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("Clip init segment has no video track to encrypt")
+        }
+        var ivCounters: [UInt32: UInt64] = [:]
+        var encryptedSegments: [Data] = []
+        encryptedSegments.reserveCapacity(clip.mediaSegments.count)
+        for segment in clip.mediaSegments {
+            encryptedSegments.append(try encryptMediaSegment(
+                segment, encryption: encryption, videoTrackIDs: videoTrackIDs, ivCounters: &ivCounters))
+        }
+        return CMAFClip(initSegment: initSegment, mediaSegments: encryptedSegments)
     }
 
     // MARK: Appending internals
@@ -1048,10 +1322,27 @@ public final class FragmentedMP4Muxer: @unchecked Sendable {
         if let origin = _presentationOrigin, CMTimeCompare(prepared.presentationTime, origin) < 0 {
             throw FragmentedMP4MuxerError.samplePrecedesPresentationOrigin
         }
-        trackStates[index].pending.append(prepared)
-        trackStates[index].pendingDurationTicks += UInt64(prepared.durationTicks)
-        trackStates[index].pendingBytes += prepared.data.count
-        trackStates[index].lastPresentationTimeTicks = prepared.presentationTime.value
+        // Encrypt video samples only, after every validation above, so
+        // rejected samples never consume an IV sequence number. Audio
+        // stays clear even when encryption is configured.
+        var finalPrepared = prepared
+        if let encryption = configuration.encryption, trackStates[index].info.isVideo {
+            let sequence = trackStates[index].nextEncryptionIVSequence
+            let iv = MP4CENC.perSampleIV(sequence: sequence)
+            let encrypted = try MP4CENC.xorWithKeystream(prepared.data, key: encryption.key, iv: iv)
+            finalPrepared = PendingSample(
+                data: encrypted,
+                presentationTime: prepared.presentationTime,
+                durationTicks: prepared.durationTicks,
+                sampleFlags: prepared.sampleFlags,
+                encryptionIV: iv
+            )
+            trackStates[index].nextEncryptionIVSequence &+= 1
+        }
+        trackStates[index].pending.append(finalPrepared)
+        trackStates[index].pendingDurationTicks += UInt64(finalPrepared.durationTicks)
+        trackStates[index].pendingBytes += finalPrepared.data.count
+        trackStates[index].lastPresentationTimeTicks = finalPrepared.presentationTime.value
 
         if shouldEmitSegmentLocked() {
             return try emitSegmentLocked()
@@ -1191,11 +1482,20 @@ public final class FragmentedMP4Muxer: @unchecked Sendable {
             let baseMediaDecodeTime = UInt64(decodeTicks.value)
             let byteCount = state.pending.reduce(0) { $0 + $1.data.count }
             let syncCount = state.pending.reduce(0) { $0 + ($1.sampleFlags == MP4SampleFlags.sync ? 1 : 0) }
+            // Non-nil exactly when every sample in this fragment is an
+            // encrypted video sample; the IVs are in sample order.
+            let encryptionIVs: [Data]?
+            if state.info.isVideo, state.pending.allSatisfy({ $0.encryptionIV != nil }) {
+                encryptionIVs = state.pending.compactMap(\.encryptionIV)
+            } else {
+                encryptionIVs = nil
+            }
             fragments.append(FragmentBuild(
                 trackID: state.info.trackID,
                 baseMediaDecodeTime: baseMediaDecodeTime,
                 samples: state.pending,
-                byteCount: byteCount
+                byteCount: byteCount,
+                encryptionIVs: encryptionIVs
             ))
             fragmentInfos.append(HKSVTrackFragmentInfo(
                 trackID: state.info.trackID,
@@ -1369,6 +1669,17 @@ private struct PendingSample {
     let presentationTime: CMTime
     let durationTicks: UInt32
     let sampleFlags: UInt32
+    /// 8-byte CENC IV for this sample, or nil when clear (audio, or
+    /// encryption disabled). Non-nil exactly for encrypted video.
+    let encryptionIV: Data?
+
+    init(data: Data, presentationTime: CMTime, durationTicks: UInt32, sampleFlags: UInt32, encryptionIV: Data? = nil) {
+        self.data = data
+        self.presentationTime = presentationTime
+        self.durationTicks = durationTicks
+        self.sampleFlags = sampleFlags
+        self.encryptionIV = encryptionIV
+    }
 
     var duration: CMTime {
         CMTime(value: CMTimeValue(durationTicks), timescale: presentationTime.timescale)
@@ -1384,6 +1695,16 @@ private struct FragmentBuild {
     let baseMediaDecodeTime: UInt64
     let samples: [PendingSample]
     let byteCount: Int
+    /// Per-sample CENC IVs in sample order, or nil for clear fragments.
+    let encryptionIVs: [Data]?
+
+    init(trackID: UInt32, baseMediaDecodeTime: UInt64, samples: [PendingSample], byteCount: Int, encryptionIVs: [Data]? = nil) {
+        self.trackID = trackID
+        self.baseMediaDecodeTime = baseMediaDecodeTime
+        self.samples = samples
+        self.byteCount = byteCount
+        self.encryptionIVs = encryptionIVs
+    }
 }
 
 private struct MuxerTrackState {
@@ -1392,6 +1713,10 @@ private struct MuxerTrackState {
     var pendingDurationTicks: UInt64 = 0
     var pendingBytes: Int = 0
     var lastPresentationTimeTicks: Int64?
+    /// Next CENC per-sample IV sequence for this track (starts at 1,
+    /// so the all-zero IV is never emitted). Only advances for
+    /// accepted encrypted video samples.
+    var nextEncryptionIVSequence: UInt64 = 1
 
     var pendingSeconds: Double {
         Double(pendingDurationTicks) / Double(info.timescale)
@@ -1575,9 +1900,26 @@ private extension FragmentedMP4Muxer {
             writer.writeBytes(hdlr)
             writer.writeBytes(minf)
         }
+        // CENC: `sinf` is a child of `trak` (after `mdia`), not nested
+        // in the sample entry, which stays plain `hvc1`/`avc1`.
+        let sinf: Data?
+        if isVideo, let encryption = configuration.encryption {
+            switch track.configuration {
+            case .video(let codec, _, _, _):
+                switch codec {
+                case .hevc(_, let entry): sinf = MP4CENC.buildSinfBox(originalFormat: entry.rawValue, encryption: encryption)
+                case .h264(_, let entry): sinf = MP4CENC.buildSinfBox(originalFormat: entry.rawValue, encryption: encryption)
+                }
+            case .audio:
+                sinf = nil
+            }
+        } else {
+            sinf = nil
+        }
         return MP4BoxWriter.box("trak") { writer in
             writer.writeBytes(tkhd)
             writer.writeBytes(mdia)
+            if let sinf { writer.writeBytes(sinf) }
         }
     }
 
@@ -1857,16 +2199,23 @@ private extension FragmentedMP4Muxer {
 
     /// Builds a `moof` with `mfhd`, then one `traf` (`tfhd` with default-base-is-moof, `tfdt`
     /// version 1 with 64-bit baseMediaDecodeTime, `trun` with data offset, per-sample duration,
-    /// size and flags) per fragment.
+    /// size and flags) per fragment. Encrypted fragments additionally get `senc` (after `trun`)
+    /// and a one-entry `saio` whose offset is relative to the first byte of this `moof` and
+    /// points at the first IV inside `senc` (senc header 8 + version/flags 4 + sample_count 4).
+    /// The offset depends only on preceding box sizes, not on the `trun` data-offset values,
+    /// so the placeholder two-pass sizing in `emitSegmentLocked` stays valid.
     static func buildMoof(
         sequenceNumber: UInt32,
         fragments: [FragmentBuild],
         dataOffsets: [Int32]
     ) -> Data {
-        var moofBody = MP4BoxWriter()
-        moofBody.writeBytes(MP4BoxWriter.fullBox("mfhd", version: 0, flags: 0) { writer in
+        let mfhd = MP4BoxWriter.fullBox("mfhd", version: 0, flags: 0) { writer in
             writer.writeUInt32(sequenceNumber)
-        })
+        }
+        var moofBody = MP4BoxWriter()
+        moofBody.writeBytes(mfhd)
+        // Offset of the next child within the moof box (header included).
+        var moofOffset = 8 + mfhd.count
         for (index, fragment) in fragments.enumerated() {
             let tfhd = MP4BoxWriter.fullBox("tfhd", version: 0, flags: 0x0002_0000) { writer in
                 writer.writeUInt32(fragment.trackID) // default-base-is-moof: no base_data_offset
@@ -1885,13 +2234,334 @@ private extension FragmentedMP4Muxer {
                     writer.writeUInt32(sample.sampleFlags)
                 }
             }
-            let traf = MP4BoxWriter.box("traf") { writer in
-                writer.writeBytes(tfhd)
-                writer.writeBytes(tfdt)
-                writer.writeBytes(trun)
+            let trafStart = moofOffset
+            var trafChildren = [tfhd, tfdt, trun]
+            if let encryptionIVs = fragment.encryptionIVs {
+                let senc = MP4CENC.buildSencBox(initializationVectors: encryptionIVs)
+                // traf header (8) + preceding children + senc header (8)
+                // + senc full-box header (version/flags 4 + sample_count 4).
+                let saioOffset = UInt32(trafStart + 8 + tfhd.count + tfdt.count + trun.count + 16)
+                trafChildren.append(senc)
+                trafChildren.append(MP4CENC.buildSaioBox(offset: saioOffset))
             }
+            let traf = MP4BoxWriter.box("traf") { writer in
+                for child in trafChildren { writer.writeBytes(child) }
+            }
+            moofOffset += traf.count
             moofBody.writeBytes(traf)
         }
         return MP4BoxWriter.box("moof") { $0.writeBytes(moofBody.data) }
+    }
+
+    // MARK: - Clip re-encryption helpers (encryptClip)
+
+    private struct CENCBoxInfo {
+        let type: String
+        let start: Int
+        let size: Int
+        let headerSize: Int
+        var end: Int { start + size }
+        var payloadStart: Int { start + headerSize }
+        var payloadEnd: Int { end }
+    }
+
+    private static func cencReadUInt32(_ bytes: [UInt8], at index: Int) -> UInt32 {
+        (UInt32(bytes[index]) << 24) | (UInt32(bytes[index + 1]) << 16)
+            | (UInt32(bytes[index + 2]) << 8) | UInt32(bytes[index + 3])
+    }
+
+    private static func cencReadUInt64(_ bytes: [UInt8], at index: Int) -> UInt64 {
+        (UInt64(cencReadUInt32(bytes, at: index)) << 32) | UInt64(cencReadUInt32(bytes, at: index + 4))
+    }
+
+    private static func cencBoxBytes(_ bytes: [UInt8], _ box: CENCBoxInfo) -> Data {
+        Data(bytes[box.start..<box.end])
+    }
+
+    private static func cencParseBoxes(_ bytes: [UInt8], in range: Range<Int>) throws -> [CENCBoxInfo] {
+        var boxes: [CENCBoxInfo] = []
+        var cursor = range.lowerBound
+        while cursor < range.upperBound {
+            guard cursor + 8 <= range.upperBound else {
+                throw FragmentedMP4MuxerError.invalidConfiguration("Truncated ISO BMFF box header")
+            }
+            let sizeField = cencReadUInt32(bytes, at: cursor)
+            guard let type = String(bytes: bytes[(cursor + 4)..<(cursor + 8)], encoding: .ascii),
+                  type.utf8.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }) else {
+                throw FragmentedMP4MuxerError.invalidConfiguration("Non-ASCII ISO BMFF box type")
+            }
+            let size: Int
+            var headerSize = 8
+            if sizeField == 1 {
+                guard cursor + 16 <= range.upperBound else {
+                    throw FragmentedMP4MuxerError.invalidConfiguration("Truncated large ISO BMFF box")
+                }
+                let large = cencReadUInt64(bytes, at: cursor + 8)
+                guard large >= 16, large <= UInt64(range.upperBound - cursor) else {
+                    throw FragmentedMP4MuxerError.invalidConfiguration("Invalid large ISO BMFF box size")
+                }
+                size = Int(large)
+                headerSize = 16
+            } else if sizeField == 0 {
+                size = range.upperBound - cursor
+            } else {
+                guard sizeField >= 8, Int(sizeField) <= range.upperBound - cursor else {
+                    throw FragmentedMP4MuxerError.invalidConfiguration("Invalid ISO BMFF box size")
+                }
+                size = Int(sizeField)
+            }
+            guard size >= headerSize else {
+                throw FragmentedMP4MuxerError.invalidConfiguration("ISO BMFF box smaller than its header")
+            }
+            boxes.append(CENCBoxInfo(type: type, start: cursor, size: size, headerSize: headerSize))
+            cursor += size
+        }
+        guard cursor == range.upperBound else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("ISO BMFF box sequence does not end cleanly")
+        }
+        return boxes
+    }
+
+    private static func cencChild(_ bytes: [UInt8], of parent: CENCBoxInfo, type: String) throws -> CENCBoxInfo? {
+        for child in try cencParseBoxes(bytes, in: parent.payloadStart..<parent.payloadEnd) where child.type == type {
+            return child
+        }
+        return nil
+    }
+
+    /// First sample-entry four-character code under `mdia`/`minf`/`stbl`/`stsd`, if present.
+    private static func cencSampleEntryFormat(_ bytes: [UInt8], trak: CENCBoxInfo) throws -> String? {
+        guard let mdia = try cencChild(bytes, of: trak, type: "mdia"),
+              let minf = try cencChild(bytes, of: mdia, type: "minf"),
+              let stbl = try cencChild(bytes, of: minf, type: "stbl"),
+              let stsd = try cencChild(bytes, of: stbl, type: "stsd"),
+              stsd.payloadEnd - stsd.payloadStart >= 8 else { return nil }
+        let entryStart = stsd.payloadStart + 8 // version/flags + entry_count
+        guard entryStart + 8 <= stsd.payloadEnd,
+              let format = String(bytes: bytes[(entryStart + 4)..<(entryStart + 8)], encoding: .ascii) else { return nil }
+        return format
+    }
+
+    private static func cencTrackID(_ bytes: [UInt8], trak: CENCBoxInfo) throws -> UInt32? {
+        guard let tkhd = try cencChild(bytes, of: trak, type: "tkhd"),
+              tkhd.payloadEnd - tkhd.payloadStart >= 12 else { return nil }
+        // FullBox header (4) + creation/modification (8 each for v1, 4 each for v0).
+        let offset = tkhd.payloadStart + 4 + (bytes[tkhd.payloadStart] == 1 ? 16 : 8)
+        guard offset + 4 <= tkhd.payloadEnd else { return nil }
+        return cencReadUInt32(bytes, at: offset)
+    }
+
+    private static func encryptInitializationSegment(
+        _ initSegment: Data,
+        encryption: MP4Encryption
+    ) throws -> (initSegment: Data, videoTrackIDs: Set<UInt32>, alreadyEncrypted: Bool) {
+        let bytes = [UInt8](initSegment)
+        let top = try cencParseBoxes(bytes, in: 0..<bytes.count)
+        guard top.count >= 2, top[0].type == "ftyp", top[1].type == "moov" else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("Init segment must start with ftyp + moov")
+        }
+        var videoTrackIDs: Set<UInt32> = []
+        var sawVideoTrak = false
+        var allVideoEncrypted = true
+        var rebuiltMoovChildren: [Data] = []
+        for child in try cencParseBoxes(bytes, in: top[1].payloadStart..<top[1].payloadEnd) {
+            guard child.type == "trak" else {
+                rebuiltMoovChildren.append(cencBoxBytes(bytes, child))
+                continue
+            }
+            let format = try cencSampleEntryFormat(bytes, trak: child)
+            let isVideo = ["hvc1", "hev1", "avc1", "avc3", "mp4v", "encv", "enct"].contains(format)
+            guard isVideo, let format, let trackID = try cencTrackID(bytes, trak: child) else {
+                rebuiltMoovChildren.append(cencBoxBytes(bytes, child))
+                continue
+            }
+            sawVideoTrak = true
+            videoTrackIDs.insert(trackID)
+            let trakChildren = try cencParseBoxes(bytes, in: child.payloadStart..<child.payloadEnd)
+            if trakChildren.contains(where: { $0.type == "sinf" }) {
+                rebuiltMoovChildren.append(cencBoxBytes(bytes, child))
+                continue
+            }
+            allVideoEncrypted = false
+            let sinf = MP4CENC.buildSinfBox(originalFormat: format, encryption: encryption)
+            rebuiltMoovChildren.append(MP4BoxWriter.box("trak") { writer in
+                for trakChild in trakChildren { writer.writeBytes(cencBoxBytes(bytes, trakChild)) }
+                writer.writeBytes(sinf)
+            })
+        }
+        guard sawVideoTrak else {
+            return (initSegment: initSegment, videoTrackIDs: [], alreadyEncrypted: false)
+        }
+        if allVideoEncrypted {
+            return (initSegment: initSegment, videoTrackIDs: videoTrackIDs, alreadyEncrypted: true)
+        }
+        let moov = MP4BoxWriter.box("moov") { writer in
+            for childBytes in rebuiltMoovChildren { writer.writeBytes(childBytes) }
+        }
+        var result = cencBoxBytes(bytes, top[0])
+        result.append(moov)
+        return (initSegment: result, videoTrackIDs: videoTrackIDs, alreadyEncrypted: false)
+    }
+
+    private struct CENCTrunEntry {
+        let durationTicks: UInt32
+        let size: Int
+        let sampleFlags: UInt32
+        let compositionOffset: Int32
+    }
+
+    private static func encryptMediaSegment(
+        _ segment: Data,
+        encryption: MP4Encryption,
+        videoTrackIDs: Set<UInt32>,
+        ivCounters: inout [UInt32: UInt64]
+    ) throws -> Data {
+        let bytes = [UInt8](segment)
+        let top = try cencParseBoxes(bytes, in: 0..<bytes.count)
+        guard let moofIndex = top.firstIndex(where: { $0.type == "moof" }),
+              let mdatIndex = top.firstIndex(where: { $0.type == "mdat" }),
+              moofIndex < mdatIndex else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("Media segment must contain moof before mdat")
+        }
+        let moof = top[moofIndex]
+        guard let mfhd = try cencChild(bytes, of: moof, type: "mfhd") else {
+            throw FragmentedMP4MuxerError.invalidConfiguration("moof without mfhd")
+        }
+        struct TrafBuild {
+            let tfhd: Data
+            let tfdt: Data
+            let trunFlags: UInt32
+            let entries: [CENCTrunEntry]
+            let payloads: [Data]
+            let initializationVectors: [Data]?
+        }
+        var trafs: [TrafBuild] = []
+        for child in try cencParseBoxes(bytes, in: moof.payloadStart..<moof.payloadEnd) where child.type == "traf" {
+            let trafChildren = try cencParseBoxes(bytes, in: child.payloadStart..<child.payloadEnd)
+            guard let tfhd = trafChildren.first(where: { $0.type == "tfhd" }),
+                  let tfdt = trafChildren.first(where: { $0.type == "tfdt" }),
+                  let trun = trafChildren.first(where: { $0.type == "trun" }),
+                  tfhd.payloadEnd - tfhd.payloadStart >= 8 else {
+                throw FragmentedMP4MuxerError.invalidConfiguration("traf without tfhd/tfdt/trun")
+            }
+            guard !trafChildren.contains(where: { $0.type == "senc" || $0.type == "saio" }) else {
+                throw FragmentedMP4MuxerError.invalidConfiguration("Media segment already carries senc/saio")
+            }
+            let trackID = cencReadUInt32(bytes, at: tfhd.payloadStart + 4)
+            guard trun.payloadEnd - trun.payloadStart >= 8 else {
+                throw FragmentedMP4MuxerError.invalidConfiguration("Truncated trun")
+            }
+            // FullBox flags are the 3 bytes after the version byte.
+            let flags = (UInt32(bytes[trun.payloadStart + 1]) << 16)
+                | (UInt32(bytes[trun.payloadStart + 2]) << 8)
+                | UInt32(bytes[trun.payloadStart + 3])
+            let sampleCount = Int(cencReadUInt32(bytes, at: trun.payloadStart + 4))
+            var cursor = trun.payloadStart + 8
+            guard flags & 0x0000_0001 != 0, cursor + 4 <= trun.payloadEnd else {
+                throw FragmentedMP4MuxerError.invalidConfiguration("trun without a data offset")
+            }
+            let dataOffset = Int32(bitPattern: cencReadUInt32(bytes, at: cursor))
+            cursor += 4
+            var entries: [CENCTrunEntry] = []
+            for _ in 0..<sampleCount {
+                var duration: UInt32 = 0
+                var size = 0
+                var sampleFlags: UInt32 = MP4SampleFlags.sync
+                var compositionOffset: Int32 = 0
+                if flags & 0x0000_0100 != 0 {
+                    guard cursor + 4 <= trun.payloadEnd else { throw FragmentedMP4MuxerError.invalidConfiguration("Truncated trun") }
+                    duration = cencReadUInt32(bytes, at: cursor); cursor += 4
+                }
+                if flags & 0x0000_0200 != 0 {
+                    guard cursor + 4 <= trun.payloadEnd else { throw FragmentedMP4MuxerError.invalidConfiguration("Truncated trun") }
+                    size = Int(cencReadUInt32(bytes, at: cursor)); cursor += 4
+                }
+                if flags & 0x0000_0400 != 0 {
+                    guard cursor + 4 <= trun.payloadEnd else { throw FragmentedMP4MuxerError.invalidConfiguration("Truncated trun") }
+                    sampleFlags = cencReadUInt32(bytes, at: cursor); cursor += 4
+                }
+                if flags & 0x0000_0800 != 0 {
+                    guard cursor + 4 <= trun.payloadEnd else { throw FragmentedMP4MuxerError.invalidConfiguration("Truncated trun") }
+                    compositionOffset = Int32(bitPattern: cencReadUInt32(bytes, at: cursor)); cursor += 4
+                }
+                entries.append(CENCTrunEntry(durationTicks: duration, size: size, sampleFlags: sampleFlags, compositionOffset: compositionOffset))
+            }
+            // Payloads are contiguous, starting at moof start + data_offset.
+            var payloads: [Data] = []
+            var ivs: [Data]? = videoTrackIDs.contains(trackID) ? [] : nil
+            var running = moof.start + Int(dataOffset)
+            for entry in entries {
+                guard running + entry.size <= bytes.count else {
+                    throw FragmentedMP4MuxerError.invalidConfiguration("trun sample extends past the segment")
+                }
+                let payload = Data(bytes[running..<(running + entry.size)])
+                running += entry.size
+                if videoTrackIDs.contains(trackID) {
+                    let sequence = ivCounters[trackID] ?? 1
+                    ivCounters[trackID] = sequence &+ 1
+                    let iv = MP4CENC.perSampleIV(sequence: sequence)
+                    payloads.append(try MP4CENC.xorWithKeystream(payload, key: encryption.key, iv: iv))
+                    ivs?.append(iv)
+                } else {
+                    payloads.append(payload)
+                }
+            }
+            trafs.append(TrafBuild(
+                tfhd: cencBoxBytes(bytes, tfhd),
+                tfdt: cencBoxBytes(bytes, tfdt),
+                trunFlags: flags,
+                entries: entries,
+                payloads: payloads,
+                initializationVectors: ivs
+            ))
+        }
+        func buildMoof(dataOffsets: [Int32]) -> Data {
+            let mfhdData = cencBoxBytes(bytes, mfhd)
+            var body = MP4BoxWriter()
+            body.writeBytes(mfhdData)
+            var moofOffset = 8 + mfhdData.count
+            for (index, traf) in trafs.enumerated() {
+                let realTrun = MP4BoxWriter.fullBox("trun", version: 0, flags: traf.trunFlags) { writer in
+                    writer.writeUInt32(UInt32(traf.entries.count))
+                    writer.writeInt32(dataOffsets[index])
+                    for (entryIndex, entry) in traf.entries.enumerated() {
+                        if traf.trunFlags & 0x0000_0100 != 0 { writer.writeUInt32(entry.durationTicks) }
+                        if traf.trunFlags & 0x0000_0200 != 0 { writer.writeUInt32(UInt32(traf.payloads[entryIndex].count)) }
+                        if traf.trunFlags & 0x0000_0400 != 0 { writer.writeUInt32(entry.sampleFlags) }
+                        if traf.trunFlags & 0x0000_0800 != 0 { writer.writeInt32(entry.compositionOffset) }
+                    }
+                }
+                var trafChildren = [traf.tfhd, traf.tfdt, realTrun]
+                if let ivs = traf.initializationVectors {
+                    let senc = MP4CENC.buildSencBox(initializationVectors: ivs)
+                    let saioOffset = UInt32(moofOffset + 8 + traf.tfhd.count + traf.tfdt.count + realTrun.count + 16)
+                    trafChildren.append(senc)
+                    trafChildren.append(MP4CENC.buildSaioBox(offset: saioOffset))
+                }
+                let trafBox = MP4BoxWriter.box("traf") { writer in
+                    for childBytes in trafChildren { writer.writeBytes(childBytes) }
+                }
+                moofOffset += trafBox.count
+                body.writeBytes(trafBox)
+            }
+            return MP4BoxWriter.box("moof") { $0.writeBytes(body.data) }
+        }
+        let placeholder = buildMoof(dataOffsets: [Int32](repeating: 0, count: trafs.count))
+        var realOffsets: [Int32] = []
+        var runningOffset = placeholder.count + 8
+        for traf in trafs {
+            realOffsets.append(Int32(runningOffset))
+            runningOffset += traf.payloads.reduce(0) { $0 + $1.count }
+        }
+        let newMoof = buildMoof(dataOffsets: realOffsets)
+        var result = Data()
+        for box in top[0..<moofIndex] { result.append(cencBoxBytes(bytes, box)) }
+        result.append(newMoof)
+        result.append(MP4BoxWriter.box("mdat") { writer in
+            for traf in trafs {
+                for payload in traf.payloads { writer.writeBytes(payload) }
+            }
+        })
+        return result
     }
 }

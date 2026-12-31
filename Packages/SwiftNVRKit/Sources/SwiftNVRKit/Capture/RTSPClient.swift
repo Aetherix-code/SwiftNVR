@@ -275,8 +275,9 @@ public final class RTSPClient: @unchecked Sendable {
             setSessionID(header.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) })
         }
 
-        // Optional AAC audio track on interleaved channels 2-3. If the camera rejects the
-        // audio SETUP the video still plays, just without sound.
+        // Optional audio track (AAC, Opus or G.711) on interleaved channels 2-3; Opus is
+        // forwarded on channel 2 for CMAF pass-through even though it is not decoded here.
+        // If the camera rejects the audio SETUP the video still plays, just without sound.
         if let audio = info.audio {
             let audioSetup = try await request("SETUP", url: resolveControl(audio.control), headers: ["Transport": "RTP/AVP/TCP;unicast;interleaved=2-3"])
             if audioSetup.statusCode == 200 {

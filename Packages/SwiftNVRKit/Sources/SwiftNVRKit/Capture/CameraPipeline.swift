@@ -262,6 +262,57 @@ public struct AudioTapChunk: Sendable {
     }
 }
 
+/// One raw encoded audio packet handed to the pipeline's encoded-audio tap, before any
+/// PCM decoding. Fires for every Opus RTP packet (the RTP payload as-is) and for every
+/// AAC access unit produced by the MPEG4-GENERIC depacketizer (raw access unit, no ADTS
+/// framing), whenever the tap is set — independently of the recorder, the decoded
+/// `AudioTapChunk` tap and live audio preview. G.711 (PCMA/PCMU) has no encoded form here
+/// and never fires this tap; its PCM fallback remains the `AudioTapChunk` path.
+///
+/// `timestamp` is on the same monotonic presentation timeline as `EncodedVideoFrame.timestamp`
+/// and `AudioTapChunk.timestamp` (anchored on the last video presentation time before the
+/// first audio packet), so encoded audio can be muxed against the video ring directly.
+///
+/// `sampleRate`, `channels` and `audioSpecificConfig` are SDP metadata (from `info.audio`)
+/// attached by the pipeline so a consumer can build a CMAF audio track without a separate
+/// lookup; they default to `nil` for frames constructed synthetically.
+public struct EncodedAudioFrame: Sendable, Equatable {
+    public enum Codec: Sendable, Equatable, Hashable {
+        case opus
+        case aac
+    }
+
+    public let codec: Codec
+    /// Raw codec packet: Opus RTP payload as-is, or a raw AAC access unit without ADTS.
+    public let data: Data
+    public let timestamp: CMTime
+    /// SDP clock rate (Opus: 48000; AAC: the `rtpmap` rate), when known.
+    public let sampleRate: Int?
+    /// SDP channel count, when known.
+    public let channels: Int?
+    /// AAC AudioSpecificConfig from the SDP `config=` fmtp parameter; `nil` for Opus.
+    public let audioSpecificConfig: Data?
+
+    public init(
+        codec: Codec,
+        data: Data,
+        timestamp: CMTime,
+        sampleRate: Int? = nil,
+        channels: Int? = nil,
+        audioSpecificConfig: Data? = nil
+    ) {
+        self.codec = codec
+        self.data = data
+        self.timestamp = timestamp
+        self.sampleRate = sampleRate
+        self.channels = channels
+        self.audioSpecificConfig = audioSpecificConfig
+    }
+
+    public var isAAC: Bool { codec == .aac }
+    public var isOpus: Bool { codec == .opus }
+}
+
 // MARK: - Tracker
 
 /// Lightweight IoU tracker. Confirms a track after `minFramesToConfirm` matching frames and ends it
@@ -868,6 +919,7 @@ public final class CameraPipeline: @unchecked Sendable {
     private let previewSettingsBox = PreviewSettingsBox()
     private let videoTapBox = TapBox<EncodedVideoFrame>()
     private let audioTapBox = TapBox<AudioTapChunk>()
+    private let encodedAudioTapBox = TapBox<EncodedAudioFrame>()
     private let decodedFrameTapBox = TapBox<DecodedVideoFrame>()
     private let clientBox = ClientBox()
     private let audioCodecInfoBox = AudioCodecInfoBox()
@@ -986,6 +1038,19 @@ public final class CameraPipeline: @unchecked Sendable {
     /// until it is replaced or cleared; capture owners weakly.
     public func setAudioTap(_ tap: (@Sendable (AudioTapChunk) -> Void)?) {
         audioTapBox.set(tap)
+    }
+
+    /// Installs (or removes, with `nil`) a tap that receives every raw encoded audio packet
+    /// (Opus RTP payloads and AAC access units, without ADTS) before any PCM decoding,
+    /// independent of `recorder`, the decoded `setAudioTap` tap and live audio preview.
+    /// Unlike the decoded audio tap it fires whenever it is set, so a CMAF pass-through
+    /// consumer can run even when nothing decodes audio. G.711 (PCMA/PCMU) never fires it.
+    ///
+    /// Like the other taps the callback runs synchronously on the pipeline's reader task and
+    /// must return quickly; the pipeline retains the closure until it is replaced or cleared.
+    /// The tap stays installed across stream reconnects. Thread-safe: may be called at any time.
+    public func setEncodedAudioTap(_ tap: (@Sendable (EncodedAudioFrame) -> Void)?) {
+        encodedAudioTapBox.set(tap)
     }
 
     /// Installs (or removes, with `nil`) a tap that receives every decoded video frame as a
@@ -1354,9 +1419,40 @@ public final class CameraPipeline: @unchecked Sendable {
 
             if media.channel == 2 {
                 // Skip audio entirely when nothing consumes it: no recorder, no HomeKit
-                // audio tap and no live audio preview (the common case for cameras with
-                // recording off). Depacketizing/decoding 12 idle audio tracks is pure waste.
-                if recorder == nil && audioTapBox.current() == nil && !audioPreviewActive.current {
+                // audio tap, no encoded-audio tap and no live audio preview (the common
+                // case for cameras with recording off). Depacketizing/decoding 12 idle
+                // audio tracks is pure waste.
+                if recorder == nil && audioTapBox.current() == nil && encodedAudioTapBox.current() == nil && !audioPreviewActive.current {
+                    continue
+                }
+                // Opus has no decoder here: forward the raw RTP payload to the encoded
+                // tap (when set) and skip decoding entirely. Opus is captured for CMAF
+                // pass-through only.
+                if isOpusAudio {
+                    if includeAudio, let audio = info.audio, let encodedTap = encodedAudioTapBox.current(),
+                       let rtp = RTPParser.parse(media.payload),
+                       Int(rtp.payloadType) == audio.payloadType, !rtp.payload.isEmpty {
+                        if audioBaseTime == nil { audioBaseTime = lastVideoPresentationTime }
+                        if let last = lastAudioRTP {
+                            let delta = Int64(rtp.timestamp &- last)
+                            if delta > 0, delta <= Int64(audioClockRate) * 10 {
+                                lastAudioDeltaTicks = delta
+                            }
+                            audioElapsedTicks += lastAudioDeltaTicks
+                        }
+                        lastAudioRTP = rtp.timestamp
+                        let audioTimestamp = CMTimeAdd(
+                            audioBaseTime ?? .zero,
+                            CMTime(value: audioElapsedTicks, timescale: CMTimeScale(max(1, audioClockRate)))
+                        )
+                        encodedTap(EncodedAudioFrame(
+                            codec: .opus,
+                            data: Data(rtp.payload),
+                            timestamp: audioTimestamp,
+                            sampleRate: audio.clockRate,
+                            channels: audio.channels
+                        ))
+                    }
                     continue
                 }
                 // G.711 (PCMA/PCMU) audio, used by TP-Link/Tapo: one RTP packet is already a
@@ -1391,9 +1487,11 @@ public final class CameraPipeline: @unchecked Sendable {
                     continue
                 }
 
-                // AAC audio track. Decode each access unit to PCM, forward it to the app for live
-                // playback and to the recorder with a timestamp aligned to the video timeline.
-                if let result = audioDepacketizer?.push(media.payload), let audioDecoder {
+                // AAC audio track. Fire the encoded tap for each access unit first (raw,
+                // no ADTS, before PCM decoding), then decode each access unit to PCM,
+                // forward it to the app for live playback and to the recorder with a
+                // timestamp aligned to the video timeline.
+                if let result = audioDepacketizer?.push(media.payload) {
                     if audioBaseTime == nil { audioBaseTime = lastVideoPresentationTime }
                     if let last = lastAudioRTP {
                         let delta = Int64(result.timestamp &- last)
@@ -1404,22 +1502,41 @@ public final class CameraPipeline: @unchecked Sendable {
                     }
                     lastAudioRTP = result.timestamp
                     let base = audioBaseTime ?? .zero
-                    var frameOffsetTicks: Int64 = 0
-                    for frame in result.frames {
-                        if let chunk = audioDecoder.decode(frame), !chunk.isEmpty {
-                            let tickOffset = audioElapsedTicks + frameOffsetTicks
-                            let audioTimestamp = CMTimeAdd(
-                                base,
-                                CMTime(value: tickOffset, timescale: CMTimeScale(max(1, audioClockRate)))
-                            )
-                            if let recorder {
-                                recorder.appendAudio(chunk, timestamp: audioTimestamp)
+                    if let encodedTap = encodedAudioTapBox.current() {
+                        // AAC-LC access units are 1024 samples, the frame length the
+                        // AACDecoder below is configured with.
+                        for (index, frame) in result.frames.enumerated() where !frame.isEmpty {
+                            encodedTap(EncodedAudioFrame(
+                                codec: .aac,
+                                data: Data(frame),
+                                timestamp: CMTimeAdd(
+                                    base,
+                                    CMTime(value: audioElapsedTicks + Int64(index) * 1024, timescale: CMTimeScale(max(1, audioClockRate)))
+                                ),
+                                sampleRate: info.audio?.clockRate,
+                                channels: info.audio?.channels,
+                                audioSpecificConfig: info.audio?.config
+                            ))
+                        }
+                    }
+                    if let audioDecoder {
+                        var frameOffsetTicks: Int64 = 0
+                        for frame in result.frames {
+                            if let chunk = audioDecoder.decode(frame), !chunk.isEmpty {
+                                let tickOffset = audioElapsedTicks + frameOffsetTicks
+                                let audioTimestamp = CMTimeAdd(
+                                    base,
+                                    CMTime(value: tickOffset, timescale: CMTimeScale(max(1, audioClockRate)))
+                                )
+                                if let recorder {
+                                    recorder.appendAudio(chunk, timestamp: audioTimestamp)
+                                }
+                                audioTapBox.current()?(AudioTapChunk(chunk: chunk, timestamp: audioTimestamp))
+                                if audioPreviewActive.current {
+                                    emit(continuation, status: statusBox.current, index: worker.frameIndex, audio: chunk)
+                                }
+                                frameOffsetTicks += Int64(Double(chunk.frameCount) * Double(audioClockRate) / max(chunk.sampleRate, 1))
                             }
-                            audioTapBox.current()?(AudioTapChunk(chunk: chunk, timestamp: audioTimestamp))
-                            if audioPreviewActive.current {
-                                emit(continuation, status: statusBox.current, index: worker.frameIndex, audio: chunk)
-                            }
-                            frameOffsetTicks += Int64(Double(chunk.frameCount) * Double(audioClockRate) / max(chunk.sampleRate, 1))
                         }
                     }
                 }
