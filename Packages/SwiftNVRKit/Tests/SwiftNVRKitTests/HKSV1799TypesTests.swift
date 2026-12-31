@@ -97,7 +97,8 @@ struct HKSV1799TypesTests {
         let sensorHex = "01 08 01 02 80 07 02 02 38 04"
             + " 02 10 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF"
             + " 03 01 01 04 01 01 05 2C " + streamHex
-        let expected = hex("01 01 01 02 50 " + sensorHex)
+        // Type 2's value is a list of type-1 sensor entries.
+        let expected = hex("01 01 01 02 52 01 50 " + sensorHex)
         #expect(value.encoded == expected)
     }
 
@@ -111,31 +112,40 @@ struct HKSV1799TypesTests {
             intent: .package,
             videoStreams: []
         )
+        // Type 2 carries a type-1 list of sensor entries, separated by
+        // empty type-0 items.
+        let sensorList = TLV8([
+            TLV8.Item(type: 0x01, value: first.encoded),
+            TLV8.Item(type: 0x00, value: Data()),
+            TLV8.Item(type: 0x01, value: second.encoded),
+        ]).encoded
         let handBuilt = TLV8([
             TLV8.Item(type: 0x01, byte: 1),
-            TLV8.Item(type: 0x02, value: first.encoded),
-            TLV8.Item(type: 0x00, value: Data()),
-            TLV8.Item(type: 0x02, value: second.encoded),
+            TLV8.Item(type: 0x02, value: sensorList),
         ]).encoded
         let decoded = try HKSV1799CameraCapabilities.decode(handBuilt)
         #expect(decoded == HKSV1799CameraCapabilities(sensors: [first, second]))
-        // A repeated item without a separator is malformed.
+        // A repeated entry without a separator is malformed.
         let unseparated = TLV8([
             TLV8.Item(type: 0x01, byte: 1),
-            TLV8.Item(type: 0x02, value: first.encoded),
-            TLV8.Item(type: 0x02, value: second.encoded),
+            TLV8.Item(type: 0x02, value: TLV8([
+                TLV8.Item(type: 0x01, value: first.encoded),
+                TLV8.Item(type: 0x01, value: second.encoded),
+            ]).encoded),
         ]).encoded
         #expect(throws: HKSV1799Error.self) {
             try HKSV1799CameraCapabilities.decode(unseparated)
         }
     }
 
-    @Test("capabilities encode separates repeated sensor items with type-0 items")
+    @Test("capabilities encode separates repeated sensor entries with type-0 items")
     func capabilitiesSeparators() throws {
         let value = HKSV1799CameraCapabilities(sensors: [sampleSensor(), sampleSensor()])
         let decoded = try TLV8(data: value.encoded)
-        #expect(decoded.items.filter { $0.type == 0x00 && $0.value.isEmpty }.count == 1)
-        #expect(decoded.items.filter { $0.type == 0x02 }.count == 2)
+        #expect(decoded.items.filter { $0.type == 0x02 }.count == 1)
+        let sensorList = try TLV8(data: decoded.items.first { $0.type == 0x02 }!.value)
+        #expect(sensorList.items.filter { $0.type == 0x00 && $0.value.isEmpty }.count == 1)
+        #expect(sensorList.items.filter { $0.type == 0x01 }.count == 2)
     }
 
     // MARK: - Stream tiers

@@ -804,9 +804,11 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(motion)
 
-        // Camera Motion Zones (8021), version 2, initially empty.
+        // Camera Motion Zones (8021), version 2, initially empty. Version is a
+        // required characteristic of this service.
         let zones = builder.service(HAPUUID.full("8021")) { node in
             [
+                node.characteristic(HAPCharacteristicType.version, [.pairedRead], .string, value: .string(HKSV1799Identifiers.versionString)),
                 node.characteristic(HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
                                     value: .int(1), minValue: 0, maxValue: 1, minStep: 1),
                 node.characteristic(HAPUUID.full("8022"), [.pairedRead, .pairedWrite, .notify], .tlv8,
@@ -815,23 +817,10 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(zones)
 
-        // Camera Recording Management (204), reduced 17.99 form: Active + Recording Audio Active.
-        let recording = builder.service(
-            HAPServiceType.cameraRecordingManagement,
-            linkedServices: [motion.iid]
-        ) { node in
-            [
-                node.characteristic(
-                    HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
-                    value: .int(0), minValue: 0, maxValue: 1, minStep: 1
-                ),
-                node.characteristic(
-                    HAPCharacteristicType.recordingAudioActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
-                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
-                ),
-            ]
-        }
-        services.append(recording)
+        // No Camera Recording Management (204): 17.99 recording goes through
+        // Camera Buffer Management (8000), and 204's required configuration
+        // characteristics are classic-HKSV only. HAP-python likewise omits
+        // 204 from HKSV3 cameras.
 
         // Camera Buffer Management (8000): buffer upload/activity/events + publishing point.
         let bufferManagement = builder.service(HAPUUID.full("8000")) { node in

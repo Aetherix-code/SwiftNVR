@@ -858,6 +858,15 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v12: 17.99 compliance fixes — Camera Motion Zones gains its
+            // required Version characteristic, classic recording management
+            // (204) is dropped, and Camera Capabilities sensors nest as a
+            // type-1 list inside type 2.
+            if homeKitBridge.liveProfileVersion < 12 {
+                homeKitBridge.liveProfileVersion = 12
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {

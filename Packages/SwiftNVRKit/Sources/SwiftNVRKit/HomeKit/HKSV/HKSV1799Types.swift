@@ -1107,9 +1107,14 @@ public struct HKSV1799CameraCapabilities: Sendable, Equatable {
     }
 
     public var encoded: Data {
-        TLV8([
+        // Type 2 carries a list of type-1 sensor entries (HAP-python
+        // CameraCapabilities.encode): the sensor TLVs are nested inside
+        // type-1 items, not written directly under type 2.
+        let sensorList = TLV8(HKSV1799TLV.listItems(0x01, sensors.map(\.encoded))).encoded
+        return TLV8([
             TLV8.Item(type: 0x01, byte: version),
-        ] + HKSV1799TLV.listItems(0x02, sensors.map(\.encoded))).encoded
+            TLV8.Item(type: 0x02, value: sensorList),
+        ]).encoded
     }
 
     public func encode() -> Data { encoded }
@@ -1118,7 +1123,10 @@ public struct HKSV1799CameraCapabilities: Sendable, Equatable {
         let field = "Camera Capabilities"
         let tlv = try HKSV1799TLV.decode(data, field: field)
         try HKSV1799TLV.validate(tlv, allowed: [0x01, 0x02], field: field)
-        let sensors = try HKSV1799TLV.nestedListEntries(from: tlv, type: 0x02, field: "\(field).Sensors")
+        // Type 2's value is a TLV list of type-1 sensor entries.
+        let sensorList = try HKSV1799TLV.requireData(tlv, 0x02, "\(field).Sensors")
+        let inner = try HKSV1799TLV.decode(sensorList, field: "\(field).Sensors")
+        let sensors = try HKSV1799TLV.nestedListEntries(from: inner, type: 0x01, field: "\(field).Sensors")
             .map { try HKSV1799SensorCapability(tlv: $0.encoded) }
         self.init(
             version: try HKSV1799TLV.optionalUInt8(tlv, 0x01, "\(field).Version") ?? HKSV1799Identifiers.capabilitiesVersion,
