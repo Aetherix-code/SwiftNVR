@@ -371,10 +371,12 @@ public actor HAPWebRTCSessionManager {
             return HKSV1799WebRTCSessionStatus(sessionID: sessionID, status: .error)
         }
         Self.log.notice("WebRTC ICE checks localUfrag=\(session.iceUfrag, privacy: .public) remoteUfrag=\(parsed.iceUfrag ?? "-", privacy: .public) remotePwd=\(parsed.icePwd != nil, privacy: .public)")
+        // MESSAGE-INTEGRITY is keyed with the *sender's* password: the
+        // relay rejects checks keyed with its own password.
         session.transport.beginICEChecks(
             localUfrag: session.iceUfrag,
             remoteUfrag: parsed.iceUfrag ?? session.iceUfrag,
-            remotePassword: parsed.icePwd ?? session.icePwd
+            remotePassword: session.icePwd
         )
         session.state = .active
         session.timeoutTask?.cancel()
