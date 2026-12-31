@@ -311,7 +311,9 @@ public actor HAPDTLSServer {
 
         let serverHello = try makeServerHello(
             sessionID: hello.sessionID.isEmpty ? try Self.randomData(32) : hello.sessionID,
-            includeRenegotiationInfo: hello.extensions[65281] != nil
+            includeRenegotiationInfo: hello.extensions[65281] != nil,
+            includeExtendedMasterSecret: hello.extensions[23] != nil,
+            includeECPointFormat: hello.extensions[11] != nil
         )
         var flight = [serverHello]
 
@@ -339,7 +341,7 @@ public actor HAPDTLSServer {
         return datagram
     }
 
-    private func makeServerHello(sessionID: Data, includeRenegotiationInfo: Bool = false) throws -> Data {
+    private func makeServerHello(sessionID: Data, includeRenegotiationInfo: Bool = false, includeExtendedMasterSecret: Bool = false, includeECPointFormat: Bool = false) throws -> Data {
         guard let random = serverRandom else { throw HAPDTLSError.cryptoFailure }
         var body: [UInt8] = []
         Self.appendU16(Self.dtlsVersion, to: &body)
@@ -371,6 +373,18 @@ public actor HAPDTLSServer {
             // RFC 5746: echo an empty renegotiation_info extension when
             // the ClientHello carried one.
             Self.appendU16(65281, to: &extensions)
+            Self.appendU16(1, to: &extensions)
+            extensions.append(0)
+        }
+        if includeExtendedMasterSecret {
+            // RFC 7627: echo the (empty) extended_master_secret
+            // extension when the ClientHello carried one.
+            Self.appendU16(23, to: &extensions)
+            Self.appendU16(0, to: &extensions)
+        }
+        if includeECPointFormat {
+            // Echo ec_point_format advertising uncompressed points only.
+            Self.appendU16(11, to: &extensions)
             Self.appendU16(1, to: &extensions)
             extensions.append(0)
         }
