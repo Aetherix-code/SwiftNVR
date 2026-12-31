@@ -59,6 +59,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     private var hksvStates: [String: HKSVCameraRecordingState] = [:]
     private let hksv1799Handlers: [String: HKSV1799RecordingHandler]
     private let multiTierHandlers: [String: HAPMultiTierHandler]
+    private let webRTCHandlers: [String: HAPWebRTCHandler]
 
     init(
         database: HAPAccessoryDatabase,
@@ -73,7 +74,8 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         keyFrameRequest: @escaping @MainActor (String) -> Void,
         talkbackURL: @escaping @MainActor (String) -> RTSPURL? = { _ in nil },
         hksv1799Handlers: [String: HKSV1799RecordingHandler] = [:],
-        multiTierHandlers: [String: HAPMultiTierHandler] = [:]
+        multiTierHandlers: [String: HAPMultiTierHandler] = [:],
+        webRTCHandlers: [String: HAPWebRTCHandler] = [:]
     ) {
         self.database = database
         self.cameraIDByAID = cameraIDByAID
@@ -110,6 +112,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         self.talkbackURL = talkbackURL
         self.hksv1799Handlers = hksv1799Handlers
         self.multiTierHandlers = multiTierHandlers
+        self.webRTCHandlers = webRTCHandlers
     }
 
     // MARK: - HKSV 17.99 handlers
@@ -143,6 +146,57 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     nonisolated func feedMultiTierAudio(cameraID: String, tap: AudioTapChunk) {
         guard let handler = multiTierHandlers[cameraID] else { return }
         Task { await handler.feedAudio(tap) }
+    }
+
+    // MARK: - WebRTC (00008033) feeds
+
+    nonisolated func feedWebRTCVideo(cameraID: String, frame: EncodedVideoFrame) {
+        guard let handler = webRTCHandlers[cameraID] else { return }
+        Task { await handler.feedVideo(frame) }
+    }
+
+    nonisolated func feedWebRTCDecoded(cameraID: String, frame: DecodedVideoFrame) {
+        guard let handler = webRTCHandlers[cameraID] else { return }
+        Task { await handler.feedDecodedVideo(frame) }
+    }
+
+    nonisolated func feedWebRTCAudio(cameraID: String, tap: AudioTapChunk) {
+        guard let handler = webRTCHandlers[cameraID] else { return }
+        Task { await handler.feedAudio(tap) }
+    }
+
+    /// Handles a WebRTC characteristic write on service 8033.
+    func handleWebRTCWrite(_ request: HAPCharacteristicWriteRequest, cameraID: String) async -> HAPCharacteristicWriteResult {
+        guard let handler = webRTCHandlers[cameraID],
+              let service = serviceType(aid: request.aid, iid: request.iid), service == "8033",
+              case .tlv8(let data)? = request.value else { return .failure(.unableToCommunicate) }
+        do {
+            switch request.characteristic.type {
+            case "8053":
+                let response = await handler.solicitOffer(options: try HKSV1799SolicitOfferRequest(tlv: data).options)
+                return .success(.tlv8(response.encoded))
+            case "8054":
+                let request = try HKSV1799ProvideAnswerRequest(tlv: data)
+                let status = await handler.provideAnswer(sessionID: request.sessionID, sdpAnswer: request.sdpAnswer, candidates: request.candidates)
+                return .success(.tlv8(status.encoded))
+            case "8056":
+                let command = try HKSV1799WebRTCStreamingControlCommand(tlv: data)
+                let status = await handler.streamingControl(sessionID: command.sessionID, command: command.command)
+                return .success(.tlv8(status.encoded))
+            case "8058":
+                let request = try HKSV1799WebRTCReofferRequest(tlv: data)
+                let response = await handler.reoffer(sessionID: request.sessionID, sdpOffer: request.sdpOffer, options: request.options)
+                return .success(.tlv8(response.encoded))
+            case "805C":
+                let request = try HKSV1799WebRTCUpdateSessionRequest(tlv: data)
+                let status = await handler.updateSession(sessionID: request.sessionID, addKeys: request.receiveKeysToAdd, removeKIDs: request.receiveKIDsToRemove)
+                return .success(.tlv8(status.encoded))
+            default:
+                return .failure(.unableToCommunicate)
+            }
+        } catch {
+            return .failure(.invalidValueInRequest)
+        }
     }
 
     func setMotion1799(cameraID: String, active: Bool) async {
@@ -197,6 +251,11 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             if result != .failure(.unableToCommunicate) {
                 return result
             }
+        }
+        if let cameraID = cameraIDByAID[request.aid], let handler = webRTCHandlers[cameraID],
+           serviceType(aid: request.aid, iid: request.iid) == "8033",
+           request.characteristic.type == "8057" {
+            return .success(.uint(UInt64(await handler.activeSessionCount)))
         }
         let key = Self.key(aid: request.aid, iid: request.iid)
         if let override = overrides[key] {
@@ -257,6 +316,14 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 apply1799Notifications(outcome.notifications, aid: request.aid)
                 return outcome.result
             }
+        }
+        if let cameraID = cameraIDByAID[request.aid], webRTCHandlers[cameraID] != nil,
+           serviceType(aid: request.aid, iid: request.iid) == "8033" {
+            if request.characteristic.type == "8041", let enabled = Self.boolValue(request.value) {
+                await webRTCHandlers[cameraID]?.setStreamingAllowed(enabled)
+                return .success()
+            }
+            return await handleWebRTCWrite(request, cameraID: cameraID)
         }
         switch request.characteristic.type {
         case HAPCharacteristicType.identify:

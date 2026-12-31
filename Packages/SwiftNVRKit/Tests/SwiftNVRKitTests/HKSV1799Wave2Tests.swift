@@ -67,19 +67,29 @@ struct HKSV1799ProfileTests {
     @Test("17.99 accessory advertises services in the specified order")
     func serviceOrder() throws {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())
-        #expect(accessory.services.map(\.type) == ["3E", "110", "112", "8032", "8010", "85", "8021", "204", "8000", "8050", "8080", "8031"])
+        #expect(accessory.services.map(\.type) == ["3E", "110", "112", "8032", "8010", "85", "8021", "204", "8000", "8050", "8080", "8031", "8033"])
     }
 
-    @Test("17.99 accessory advertises multi-tier RTP but not WebRTC")
-    func noWebRTC() {
+    @Test("17.99 accessory advertises multi-tier RTP and WebRTC")
+    func webRTCAdvertised() {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799(streamCount: 8, isDoorbell: true))
         let types = accessory.services.map(\.type)
         #expect(types.contains("8031")) // Camera Multi-Tier RTP Stream Management
         #expect(types.contains("8032")) // Camera Global Operating Mode (required by the guide)
-        #expect(!types.contains("8033")) // WebRTC arrives in a later phase
+        #expect(types.contains("8033")) // Camera WebRTC Stream Management
         // Extra RTP slots and the doorbell pair still appear.
         #expect(types.filter { $0 == "110" }.count == 8)
         #expect(types.last == "121")
+    }
+
+    @Test("WebRTC service carries solicit-offer, answer, control, reoffer, update and tier characteristics")
+    func webRTCCharacteristics() {
+        let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())
+        #expect(h1799CharTypes(accessory, serviceType: "8033") == [
+            "8053", "8054", "8056", "8057", "8058", "805C", "8059", "805A", "8041", "805B",
+        ])
+        #expect(h1799Char(accessory, serviceType: "8033", characteristicType: "8053")?.perms.contains(.writeResponse) == true)
+        #expect(h1799Char(accessory, serviceType: "8033", characteristicType: "8057")?.perms.contains(.notify) == true)
     }
 
     @Test("17.99 buffer, key and certificate characteristics carry write-response perms")
