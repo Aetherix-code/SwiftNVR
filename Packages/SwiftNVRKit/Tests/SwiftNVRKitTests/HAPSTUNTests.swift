@@ -81,7 +81,7 @@ struct HAPSTUNTests {
         #expect(fingerprintValue == (HAPSTUN.crc32(fingerprintInput) ^ 0x55112233))
     }
 
-    @Test("Binding request carries USERNAME, remote-keyed integrity and fingerprint")
+    @Test("Binding request carries USERNAME and remote-keyed integrity, no fingerprint")
     func bindingRequest() throws {
         let packet = [UInt8](HAPSTUN.bindingRequest(username: "localU:remoteU", remotePassword: "remote-secret"))
         #expect(UInt16(packet[0]) << 8 | UInt16(packet[1]) == 0x0001)
@@ -108,14 +108,7 @@ struct HAPSTUNTests {
             }
         }
         #expect(integrity == Data(expected))
-        let fingerprint = [UInt8](try #require(attrs.first(where: { $0.type == 0x8028 })?.value))
-        let fingerprintValue = UInt32(fingerprint[0]) << 24 | UInt32(fingerprint[1]) << 16 | UInt32(fingerprint[2]) << 8 | UInt32(fingerprint[3])
-        // Requests use the relay's final-length fingerprint rule.
-        var fingerprintInput = Array(packet[..<(packet.count - 8)])
-        let finalLength = UInt16(fingerprintInput.count - 20 + 8)
-        fingerprintInput[2] = UInt8((finalLength >> 8) & 0xFF)
-        fingerprintInput[3] = UInt8(finalLength & 0xFF)
-        #expect(fingerprintValue == (HAPSTUN.crc32(Data(fingerprintInput)) ^ 0x55112233))
+        #expect(!attrs.contains { $0.type == 0x8028 })
     }
 
     @Test("CRC-32 matches the standard check value for \"123456789\"")

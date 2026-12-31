@@ -107,16 +107,10 @@ public enum HAPSTUN {
             }
         }
         appendAttribute(&packet, type: messageIntegrityType, value: Data(digest))
-        // The relay validates FINGERPRINT over the prefix with the header
-        // Length set to the *final* length (including the attribute),
-        // not the RFC 5389 prefix-length rule used for responses.
-        let totalLength = UInt16(packet.count - 20 + 8)
-        packet[2] = UInt8((totalLength >> 8) & 0xFF)
-        packet[3] = UInt8(totalLength & 0xFF)
-        let fingerprint = crc32(packet) ^ fingerprintXOR
-        appendAttribute(&packet, type: fingerprintType, value: Data([
-            UInt8((fingerprint >> 24) & 0xFF), UInt8((fingerprint >> 16) & 0xFF), UInt8((fingerprint >> 8) & 0xFF), UInt8(fingerprint & 0xFF),
-        ]))
+        // No FINGERPRINT: the relay rejects both fingerprint conventions
+        // with 400 "bad fingerprint", and FINGERPRINT is optional in
+        // requests. Responses still carry it.
+        let totalLength = UInt16(packet.count - 20)
         packet[2] = UInt8((totalLength >> 8) & 0xFF)
         packet[3] = UInt8(totalLength & 0xFF)
         return packet
