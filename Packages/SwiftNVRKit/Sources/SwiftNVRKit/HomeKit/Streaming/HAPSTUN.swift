@@ -88,7 +88,7 @@ public enum HAPSTUN {
     /// `username` is supplied by the caller (the relay expects
     /// `remoteUfrag:localUfrag`); the request is signed with the password
     /// the caller supplies.
-    public static func bindingRequest(username: String, remotePassword: String, tieBreaker: UInt64) -> Data {
+    public static func bindingRequest(username: String, remotePassword: String, tieBreaker: UInt64, nominate: Bool = false) -> Data {
         var packet = Data([
             UInt8(bindingRequestType >> 8), UInt8(bindingRequestType & 0xFF),
             0, 0, // length, patched below
@@ -112,6 +112,12 @@ public enum HAPSTUN {
             UInt8((tieBreaker >> 24) & 0xFF), UInt8((tieBreaker >> 16) & 0xFF),
             UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
         ]))
+        if nominate {
+            // USE-CANDIDATE: regular nomination of this pair (RFC 8445
+            // §8.1.1). Against an ICE-lite peer the first check does not
+            // nominate; the relay starts DTLS only after this one.
+            appendAttribute(&packet, type: 0x0025, value: Data())
+        }
         // As aioice does: HMAC over the prefix only, with the header
         // Length set to include the integrity attribute (+24).
         var integrityInput = packet

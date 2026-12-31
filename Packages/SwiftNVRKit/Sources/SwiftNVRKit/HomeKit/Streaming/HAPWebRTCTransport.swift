@@ -28,6 +28,11 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private var icePassword: String?
     private var iceCheckTask: Task<Void, Never>?
     private var iceConnected = false
+    private var iceNominatedSent = false
+    private var iceLocalUfrag: String?
+    private var iceRemoteUfrag: String?
+    private var iceRemotePassword: String?
+    private var iceTieBreaker: UInt64 = 0
     private var loggedFirstRequest = false
 
     public func configureICE(password: String) {
@@ -44,12 +49,23 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
         lock.withLock {
             iceCheckTask?.cancel()
             iceConnected = false
+            iceNominatedSent = false
+            iceLocalUfrag = localUfrag
+            iceRemoteUfrag = remoteUfrag
+            iceRemotePassword = remotePassword
+            iceTieBreaker = tieBreaker
             iceCheckTask = Task { [weak self] in
                 guard let self else { return }
                 while !Task.isCancelled {
                     let done = self.lock.withLock { self.iceConnected }
                     guard !done, let destination = self.lock.withLock({ self.destination }) else {
                         if done { return }
+                        try? await Task.sleep(for: .milliseconds(200))
+                        continue
+                    }
+                    // Awaiting the nominated check's response; it is
+                    // sent once, from the Binding success handler.
+                    if self.lock.withLock({ self.iceNominatedSent }) {
                         try? await Task.sleep(for: .milliseconds(200))
                         continue
                     }
@@ -169,10 +185,31 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
             Self.log.error("WebRTC STUN binding error from \(source.address, privacy: .public):\(source.port, privacy: .public) hex=\(hex, privacy: .public)")
             return
         }
-        // A Binding *response* to our own check: connectivity is proven,
-        // stop checking and let DTLS proceed.
+        // A Binding *response* to our own check. The first success only
+        // proves reachability; against an ICE-lite peer the pair is not
+        // selected until a nominated check (USE-CANDIDATE) succeeds, so
+        // send one now and let DTLS proceed after its response.
         if datagram.count >= 20, datagram[0] == 0x01, datagram[1] == 0x01,
            datagram[4] == 0x21, datagram[5] == 0x12, datagram[6] == 0xA4, datagram[7] == 0x42 {
+            let nominatedSent = lock.withLock {
+                if iceNominatedSent { return true }
+                iceNominatedSent = true
+                return false
+            }
+            if !nominatedSent {
+                let credentials = lock.withLock { (iceLocalUfrag, iceRemoteUfrag, iceRemotePassword, iceTieBreaker) }
+                if let localUfrag = credentials.0, let remoteUfrag = credentials.1, let remotePassword = credentials.2 {
+                    let request = HAPSTUN.bindingRequest(
+                        username: "\(remoteUfrag):\(localUfrag)",
+                        remotePassword: remotePassword,
+                        tieBreaker: credentials.3,
+                        nominate: true
+                    )
+                    Self.log.notice("WebRTC ICE nominating pair via \(source.address, privacy: .public):\(source.port, privacy: .public)")
+                    sendRaw(request, to: source)
+                }
+                return
+            }
             let wasConnected = lock.withLock { iceConnected }
             if !wasConnected {
                 lock.withLock { iceConnected = true }
