@@ -231,7 +231,13 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
             lock.withLock { if destination == nil { destination = source } }
         }
         let wasComplete = await dtls.isHandshakeComplete
-        guard let outgoing = try? await dtls.handleDatagram(datagram) else { return }
+        let outgoing: [Data]
+        do {
+            outgoing = try await dtls.handleDatagram(datagram)
+        } catch {
+            Self.log.error("WebRTC DTLS datagram rejected error=\(String(describing: error), privacy: .public) head=\(head, privacy: .public)")
+            return
+        }
         if wasComplete {
             // Decrypted inbound SRTP (talkback receive is out of scope).
             return

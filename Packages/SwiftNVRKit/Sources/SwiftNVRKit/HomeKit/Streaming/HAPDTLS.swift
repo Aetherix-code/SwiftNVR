@@ -1,6 +1,7 @@
 import CommonCrypto
 import CryptoKit
 import Foundation
+import os
 import Security
 
 // DTLS 1.2 server for DTLS-SRTP (WebRTC), standalone: no sockets. The caller
@@ -163,6 +164,7 @@ private enum HAPDTLSDer {
 // MARK: - Server
 
 public actor HAPDTLSServer {
+    private static let dtlsLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
     public static let cipherSuite: UInt16 = 0xC02B // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
     public static let dtlsVersion: UInt16 = 0xFEFD // DTLS 1.2
     public static let curveID: UInt16 = 0x0017 // secp256r1
@@ -271,7 +273,9 @@ public actor HAPDTLSServer {
             throw HAPDTLSError.unsupportedCipherSuite
         }
         guard let useSRTP = hello.extensions[14] else { throw HAPDTLSError.missingExtension(14) }
-        guard try Self.useSRTPProfiles(useSRTP).contains(Self.srtpProfile) else {
+        let offeredProfiles = try Self.useSRTPProfiles(useSRTP)
+        Self.dtlsLog.notice("HAPDTLS ClientHello cipherSuites=\(hello.cipherSuites.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) srtpProfiles=\(offeredProfiles.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) extTypes=\(Array(hello.extensions.keys).sorted().map(String.init).joined(separator: ","), privacy: .public)")
+        guard offeredProfiles.contains(Self.srtpProfile) else {
             throw HAPDTLSError.missingSRTPProfile
         }
         guard let groups = hello.extensions[10] else { throw HAPDTLSError.missingExtension(10) }
