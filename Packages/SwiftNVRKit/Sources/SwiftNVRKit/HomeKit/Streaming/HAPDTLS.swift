@@ -311,8 +311,11 @@ public actor HAPDTLSServer {
         clientSessionID = hello.sessionID
         serverRandom = try Self.makeServerRandom()
 
+        // Always mint a fresh session ID: echoing the ClientHello's ID
+        // signals resumption to BoringSSL, which aborts with
+        // illegal_parameter when there is no cached session.
         let serverHello = try makeServerHello(
-            sessionID: hello.sessionID.isEmpty ? try Self.randomData(32) : hello.sessionID,
+            sessionID: try Self.randomData(32),
             includeRenegotiationInfo: hello.extensions[65281] != nil,
             includeExtendedMasterSecret: hello.extensions[23] != nil,
             includeECPointFormat: hello.extensions[11] != nil
