@@ -474,6 +474,19 @@ struct HKSV1799TypesTests {
         #expect(try HKSV1799RTPStreamingControlResponse.decode(unknownSession.encoded) == unknownSession)
     }
 
+    @Test("RTP streaming control decodes the hub's variable-length integer payload")
+    func rtpStreamingControlHubPayload() throws {
+        // Captured from a real hub: tier IDs as one byte, SSRCs as four bytes.
+        let data = Data(hexString: "0110553e11bf89434f089e4f6a00bfb49eb50201020301030404feefb40a0501010604b413b929")!
+        let decoded = try HKSV1799RTPStreamingControlCommand.decode(data)
+        #expect(decoded.sessionID.uuidString == "553E11BF-8943-4F08-9E4F-6A00BFB49EB5")
+        #expect(decoded.command == .start)
+        #expect(decoded.videoTier == 3)
+        #expect(decoded.videoSSRC == 0x0AB4EFFE)
+        #expect(decoded.audioTier == 1)
+        #expect(decoded.audioSSRC == 0x29B913B4)
+    }
+
     // MARK: - WebRTC
 
     @Test("WebRTC solicit offer request and response round-trip")

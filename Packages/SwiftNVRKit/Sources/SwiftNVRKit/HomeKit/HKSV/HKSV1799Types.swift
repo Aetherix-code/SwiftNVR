@@ -209,36 +209,37 @@ private enum HKSV1799TLV {
         return HAPTLV.littleEndian(UInt16.self, data)
     }
 
+    /// HAP TLV integers are variable-length little-endian (1...N bytes,
+    /// zero-extended); controllers send e.g. stream tier IDs as one byte.
+    static func littleEndianInteger(_ data: Data, maxBytes: Int, field: String) throws -> UInt64 {
+        guard !data.isEmpty, data.count <= maxBytes else {
+            throw HKSV1799Error.invalidFieldLength(field: field, expected: "1...\(maxBytes)", actual: data.count)
+        }
+        var value: UInt64 = 0
+        for byte in data.reversed() {
+            value = (value << 8) | UInt64(byte)
+        }
+        return value
+    }
+
     static func requireUInt32LE(_ tlv: TLV8, _ type: UInt8, _ field: String) throws -> UInt32 {
         let data = try requireData(tlv, type, field)
-        guard data.count == 4 else {
-            throw HKSV1799Error.invalidFieldLength(field: field, expected: "4", actual: data.count)
-        }
-        return HAPTLV.littleEndian(UInt32.self, data)
+        return UInt32(try littleEndianInteger(data, maxBytes: 4, field: field))
     }
 
     static func optionalUInt32LE(_ tlv: TLV8, _ type: UInt8, _ field: String) throws -> UInt32? {
         guard let data = try optionalData(tlv, type, field) else { return nil }
-        guard data.count == 4 else {
-            throw HKSV1799Error.invalidFieldLength(field: field, expected: "4", actual: data.count)
-        }
-        return HAPTLV.littleEndian(UInt32.self, data)
+        return UInt32(try littleEndianInteger(data, maxBytes: 4, field: field))
     }
 
     static func requireUInt64LE(_ tlv: TLV8, _ type: UInt8, _ field: String) throws -> UInt64 {
         let data = try requireData(tlv, type, field)
-        guard data.count == 8 else {
-            throw HKSV1799Error.invalidFieldLength(field: field, expected: "8", actual: data.count)
-        }
-        return HAPTLV.littleEndian(UInt64.self, data)
+        return try littleEndianInteger(data, maxBytes: 8, field: field)
     }
 
     static func optionalUInt64LE(_ tlv: TLV8, _ type: UInt8, _ field: String) throws -> UInt64? {
         guard let data = try optionalData(tlv, type, field) else { return nil }
-        guard data.count == 8 else {
-            throw HKSV1799Error.invalidFieldLength(field: field, expected: "8", actual: data.count)
-        }
-        return HAPTLV.littleEndian(UInt64.self, data)
+        return try littleEndianInteger(data, maxBytes: 8, field: field)
     }
 
     /// HAP booleans: any non-zero byte is `true` (the encoder always emits a single `0`/`1` byte).
