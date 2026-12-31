@@ -30,8 +30,6 @@ public actor HAPWebRTCHandler {
         let manager = HAPWebRTCSessionManager(
             videoTiers: tiers,
             codec: .h265,
-            localAddress: localAddressProvider(),
-            localPort: 9,
             transportFactory: { [localAddressProvider] in
                 // Fall back to a recording transport if the socket cannot
                 // bind (e.g. restricted address); sessions still negotiate.

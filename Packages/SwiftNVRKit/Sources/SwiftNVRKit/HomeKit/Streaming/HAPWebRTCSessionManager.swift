@@ -67,6 +67,10 @@ public protocol HAPWebRTCTransport: Sendable {
     /// SHA-256 fingerprint of the local DTLS certificate, as advertised in
     /// the offer's `a=fingerprint` line.
     var fingerprintSHA256: String { get }
+    /// Address and port the transport actually bound; ICE candidates must
+    /// advertise these, not a placeholder.
+    var localAddress: String { get }
+    var localPort: UInt16 { get }
     func start(peer: HAPWebRTCPeer) async throws
     func send(_ datagram: Data) async
     func stop() async
@@ -77,13 +81,21 @@ public final class HAPWebRTCNullTransport: HAPWebRTCTransport, @unchecked Sendab
     public static let fixedFingerprint = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
 
     public let fingerprintSHA256: String
+    public let localAddress: String
+    public let localPort: UInt16
     private let lock = NSLock()
     private var recorded: [Data] = []
     private var startedPeers: [HAPWebRTCPeer] = []
     private var stoppedFlag = false
 
-    public init(fingerprintSHA256: String = HAPWebRTCNullTransport.fixedFingerprint) {
+    public init(
+        fingerprintSHA256: String = HAPWebRTCNullTransport.fixedFingerprint,
+        localAddress: String = "127.0.0.1",
+        localPort: UInt16 = 9
+    ) {
         self.fingerprintSHA256 = fingerprintSHA256
+        self.localAddress = localAddress
+        self.localPort = localPort
     }
 
     public func start(peer: HAPWebRTCPeer) async {
@@ -167,8 +179,6 @@ public actor HAPWebRTCSessionManager {
     private let codec: HAPWebRTCCodec
     private let offeredVideoPT: UInt8
     private let offeredAudioPT: UInt8
-    private let localAddress: String
-    private let localPort: UInt16
     private let transportFactory: @Sendable () -> HAPWebRTCTransport
     private let maxSessions: Int
     private let answerTimeout: Duration
@@ -186,8 +196,6 @@ public actor HAPWebRTCSessionManager {
         codec: HAPWebRTCCodec = .h265,
         videoPayloadType: UInt8 = HKSV1799Identifiers.videoPayloadType,
         audioPayloadType: UInt8 = HKSV1799Identifiers.audioPayloadType,
-        localAddress: String = "127.0.0.1",
-        localPort: UInt16 = 9,
         transportFactory: @escaping @Sendable () -> HAPWebRTCTransport = { HAPWebRTCNullTransport() },
         maxSessions: Int = HAPWebRTCSessionManager.defaultMaxSessions,
         answerTimeout: Duration = HAPWebRTCSessionManager.defaultAnswerTimeout,
@@ -199,8 +207,6 @@ public actor HAPWebRTCSessionManager {
         self.codec = codec
         self.offeredVideoPT = videoPayloadType
         self.offeredAudioPT = audioPayloadType
-        self.localAddress = localAddress
-        self.localPort = localPort
         self.transportFactory = transportFactory
         self.maxSessions = max(1, maxSessions)
         self.answerTimeout = answerTimeout
@@ -250,7 +256,7 @@ public actor HAPWebRTCSessionManager {
             iceUfrag: ufrag,
             icePwd: pwd,
             fingerprintSHA256: fingerprint,
-            candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: localAddress, port: localPort)
+            candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: transport.localAddress, port: transport.localPort)
         )
         // Always return an SFrame key: hubs send an empty solicit (no
         // Options), yet expect the offer to carry the SFrame configuration
@@ -412,7 +418,7 @@ public actor HAPWebRTCSessionManager {
             iceUfrag: session.iceUfrag,
             icePwd: session.icePwd,
             fingerprintSHA256: session.fingerprintSHA256,
-            candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: localAddress, port: localPort)
+            candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: session.transport.localAddress, port: session.transport.localPort)
         )
         guard let answer = try? HAPWebRTCSDP.buildAnswer(offer: sdpOffer, params: params) else {
             return HKSV1799WebRTCReofferResponse(sessionID: sessionID, status: .error)

@@ -131,6 +131,19 @@ struct HAPWebRTCSessionManagerTests {
         #expect(await manager.activeSessionCount == 1)
     }
 
+    @Test("solicit offer advertises the transport's bound address and port as ICE candidates")
+    func solicitAdvertisesTransportPort() async {
+        let manager = HAPWebRTCSessionManager(
+            videoTiers: tiers,
+            codec: .h265,
+            transportFactory: { HAPWebRTCNullTransport(localAddress: "192.168.0.248", localPort: 54321) }
+        )
+        let response = await manager.solicitOffer(options: HKSV1799SolicitOfferOptions(sframeEnabled: false))
+        #expect(response.status == .success)
+        #expect(response.sdpOffer?.contains("a=candidate:1 1 UDP 2130706431 192.168.0.248 54321 typ host") == true)
+        #expect(response.sdpOffer?.contains(" 9 typ host") == false)
+    }
+
     @Test("solicit with a requested quality picks the smallest tier of that quality")
     func solicitRequestedQuality() async {
         let (manager, _) = makeManager()
