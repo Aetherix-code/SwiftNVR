@@ -82,6 +82,15 @@ struct HKSV1799ProfileTests {
         #expect(types.last == "121")
     }
 
+    @Test("multi-tier and WebRTC services are linked to each other")
+    func streamServicesLinked() {
+        let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())
+        let multiTier = try! #require(accessory.services.first(where: { $0.type == "8031" }))
+        let webRTC = try! #require(accessory.services.first(where: { $0.type == "8033" }))
+        #expect(multiTier.linkedServices == [webRTC.iid])
+        #expect(webRTC.linkedServices == [multiTier.iid])
+    }
+
     @Test("WebRTC service carries solicit-offer, answer, control, reoffer, update and tier characteristics")
     func webRTCCharacteristics() {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())

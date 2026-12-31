@@ -803,7 +803,7 @@ public enum HAPCameraAccessoryBuilder {
         // and StatusActive (00000075) plus the deterministic Sensor UUID (805B).
         // Handled by HAPMultiTierHandler; classic CameraRTPStreamManagement slots above
         // keep serving legacy live view.
-        let multiTierRTP = builder.service(HAPUUID.full("8031")) { node in
+        var multiTierRTP = builder.service(HAPUUID.full("8031")) { node in
             [
                 node.characteristic(
                     "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
@@ -829,12 +829,10 @@ public enum HAPCameraAccessoryBuilder {
                 ),
             ]
         }
-        services.append(multiTierRTP)
-
         // Camera WebRTC Stream Management (8033): solicit-offer / provide-answer /
         // streaming control / reoffer / update-session, session count, tiers and
         // Streaming Enabled. Handled by HAPWebRTCHandler.
-        let webRTC = builder.service(HAPUUID.full("8033")) { node in
+        var webRTC = builder.service(HAPUUID.full("8033")) { node in
             [
                 node.characteristic("8053", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
                 node.characteristic("8054", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
@@ -859,6 +857,12 @@ public enum HAPCameraAccessoryBuilder {
                 ),
             ]
         }
+        // The multi-tier and WebRTC services must be linked to each other:
+        // without the links a hub reads the camera's tiers and stops, and
+        // the viewer gets no picture (HKSV3 field testing).
+        multiTierRTP.linkedServices = [webRTC.iid]
+        webRTC.linkedServices = [multiTierRTP.iid]
+        services.append(multiTierRTP)
         services.append(webRTC)
 
         if streamCount > 1 {

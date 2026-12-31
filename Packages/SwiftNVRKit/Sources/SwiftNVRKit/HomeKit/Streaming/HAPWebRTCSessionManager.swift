@@ -223,14 +223,14 @@ public actor HAPWebRTCSessionManager {
     // MARK: Solicit Offer
 
     public func solicitOffer(options: WebRTCOfferOptions) -> HKSV1799SolicitOfferResponse {
-        solicitOffer(quality: options.quality, sframeEnabled: options.sframeEnabled)
+        solicitOffer(quality: options.quality)
     }
 
     public func solicitOffer(options: HKSV1799SolicitOfferOptions) -> HKSV1799SolicitOfferResponse {
-        solicitOffer(quality: nil, sframeEnabled: options.sframeEnabled)
+        solicitOffer(quality: nil)
     }
 
-    private func solicitOffer(quality: HKSV1799Quality?, sframeEnabled: Bool) -> HKSV1799SolicitOfferResponse {
+    private func solicitOffer(quality: HKSV1799Quality?) -> HKSV1799SolicitOfferResponse {
         guard streamingAllowed else {
             return HKSV1799SolicitOfferResponse(status: .error)
         }
@@ -252,23 +252,22 @@ public actor HAPWebRTCSessionManager {
             fingerprintSHA256: fingerprint,
             candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: localAddress, port: localPort)
         )
+        // Always return an SFrame key: hubs send an empty solicit (no
+        // Options), yet expect the offer to carry the SFrame configuration
+        // for the accessory-to-relay leg (HKSV3 field testing).
         var videoSender: HAPSFrameSender?
         var audioSender: HAPSFrameSender?
         var sframeConfiguration: HKSV1799SFrameConfiguration?
-        if sframeEnabled {
-            let key = HAPCrypto.randomBytes(HAPSFrame.homekitKeyLength)
-            let kid = HAPCrypto.randomBytes(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-            let videoSSRC = HAPRTPRandom.uint32()
-            let audioSSRC = HAPRTPRandom.uint32()
-            if let video = try? HAPSFrameSender(key: key, kid: kid, ssrc: videoSSRC, suite: .homekitVideo),
-               let audio = try? HAPSFrameSender(key: key, kid: kid, ssrc: audioSSRC, suite: .homekitAudio) {
-                videoSender = video
-                audioSender = audio
-                sframeConfiguration = HKSV1799SFrameConfiguration(key: key, kid: kid)
-            }
+        let key = HAPCrypto.randomBytes(HAPSFrame.homekitKeyLength)
+        let kid = HAPCrypto.randomBytes(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        let videoSSRC = HAPRTPRandom.uint32()
+        let audioSSRC = HAPRTPRandom.uint32()
+        if let video = try? HAPSFrameSender(key: key, kid: kid, ssrc: videoSSRC, suite: .homekitVideo),
+           let audio = try? HAPSFrameSender(key: key, kid: kid, ssrc: audioSSRC, suite: .homekitAudio) {
+            videoSender = video
+            audioSender = audio
+            sframeConfiguration = HKSV1799SFrameConfiguration(key: key, kid: kid)
         }
-        let videoSSRC = videoSender?.ssrc ?? HAPRTPRandom.uint32()
-        let audioSSRC = audioSender?.ssrc ?? HAPRTPRandom.uint32()
         var session = Session(
             state: .solicited,
             tier: tier,
