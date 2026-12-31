@@ -308,7 +308,10 @@ public actor HAPDTLSServer {
         clientSessionID = hello.sessionID
         serverRandom = try Self.makeServerRandom()
 
-        let serverHello = try makeServerHello(sessionID: hello.sessionID.isEmpty ? try Self.randomData(32) : hello.sessionID)
+        let serverHello = try makeServerHello(
+            sessionID: hello.sessionID.isEmpty ? try Self.randomData(32) : hello.sessionID,
+            includeRenegotiationInfo: hello.extensions[65281] != nil
+        )
         var flight = [serverHello]
 
         let certificateMessage = try makeCertificateMessage()
@@ -333,7 +336,7 @@ public actor HAPDTLSServer {
         return datagram
     }
 
-    private func makeServerHello(sessionID: Data) throws -> Data {
+    private func makeServerHello(sessionID: Data, includeRenegotiationInfo: Bool = false) throws -> Data {
         guard let random = serverRandom else { throw HAPDTLSError.cryptoFailure }
         var body: [UInt8] = []
         Self.appendU16(Self.dtlsVersion, to: &body)
@@ -360,6 +363,13 @@ public actor HAPDTLSServer {
             Self.appendU16(UInt16(type), to: &extensions)
             Self.appendU16(UInt16(value.count), to: &extensions)
             extensions += value
+        }
+        if includeRenegotiationInfo {
+            // RFC 5746: echo an empty renegotiation_info extension when
+            // the ClientHello carried one.
+            Self.appendU16(65281, to: &extensions)
+            Self.appendU16(1, to: &extensions)
+            extensions.append(0)
         }
         Self.appendU16(UInt16(extensions.count), to: &body)
         body += extensions
