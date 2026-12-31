@@ -162,6 +162,7 @@ struct HAPDTLSTests {
         var useSRTP: [UInt8] = []
         appendU16(UInt16(profiles.count * 2), to: &useSRTP)
         for profile in profiles { appendU16(profile, to: &useSRTP) }
+        useSRTP.append(0) // empty use_mki
         appendU16(14, to: &extensions); appendU16(UInt16(useSRTP.count), to: &extensions); extensions += useSRTP
         var groupData: [UInt8] = []
         appendU16(UInt16(groups.count * 2), to: &groupData)
