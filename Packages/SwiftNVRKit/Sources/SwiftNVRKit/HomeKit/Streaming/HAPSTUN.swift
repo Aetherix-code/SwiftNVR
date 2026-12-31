@@ -54,8 +54,11 @@ public enum HAPSTUN {
             // MESSAGE-INTEGRITY covers the header (with the length set to
             // include the integrity attribute itself) and all preceding
             // attributes, per the libwebrtc convention the relay uses.
+            // HMAC input includes the integrity attribute header (but not
+            // its value), with the header Length including the attribute.
             var integrityInput = response
-            let lengthIncludingIntegrity = UInt16(response.count - 20 + 24)
+            integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
+            let lengthIncludingIntegrity = UInt16(integrityInput.count - 20 + 20)
             integrityInput[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
             integrityInput[3] = UInt8(lengthIncludingIntegrity & 0xFF)
             var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
@@ -112,7 +115,8 @@ public enum HAPSTUN {
             UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
         ]))
         var integrityInput = packet
-        let lengthIncludingIntegrity = UInt16(packet.count - 20 + 24)
+        integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
+        let lengthIncludingIntegrity = UInt16(integrityInput.count - 20 + 20)
         integrityInput[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
         integrityInput[3] = UInt8(lengthIncludingIntegrity & 0xFF)
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
