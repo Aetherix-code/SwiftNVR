@@ -51,12 +51,13 @@ public enum HAPSTUN {
         appendAttribute(&response, type: xorMappedAddressType, value: addressValue)
 
         if let icePassword {
-            // MESSAGE-INTEGRITY covers the header (with the length adjusted
-            // to the attributes preceding it) and all preceding attributes.
+            // MESSAGE-INTEGRITY covers the header (with the length set to
+            // include the integrity attribute itself) and all preceding
+            // attributes, per the libwebrtc convention the relay uses.
             var integrityInput = response
-            let lengthBeforeIntegrity = UInt16(response.count - 20)
-            integrityInput[2] = UInt8(lengthBeforeIntegrity >> 8)
-            integrityInput[3] = UInt8(lengthBeforeIntegrity & 0xFF)
+            let lengthIncludingIntegrity = UInt16(response.count - 20 + 24)
+            integrityInput[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
+            integrityInput[3] = UInt8(lengthIncludingIntegrity & 0xFF)
             var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
             let keyBytes = [UInt8](icePassword.utf8)
             keyBytes.withUnsafeBytes { key in
@@ -111,9 +112,9 @@ public enum HAPSTUN {
             UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
         ]))
         var integrityInput = packet
-        let lengthBeforeIntegrity = UInt16(packet.count - 20)
-        integrityInput[2] = UInt8((lengthBeforeIntegrity >> 8) & 0xFF)
-        integrityInput[3] = UInt8(lengthBeforeIntegrity & 0xFF)
+        let lengthIncludingIntegrity = UInt16(packet.count - 20 + 24)
+        integrityInput[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
+        integrityInput[3] = UInt8(lengthIncludingIntegrity & 0xFF)
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
         let keyBytes = [UInt8](remotePassword.utf8)
         keyBytes.withUnsafeBytes { key in
