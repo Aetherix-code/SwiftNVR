@@ -357,7 +357,7 @@ struct HAPDTLSTests {
         #expect(try tbs.children[0].children[0].integerValue() == 2) // v3
         #expect((20...21).contains(tbs.children[1].content.count))
         #expect(try tbs.children[2].children[0].oidArcs() == [1, 2, 840, 10045, 4, 3, 2])
-        #expect(tbs.children[2].children[1].isNull)
+        #expect(tbs.children[2].children.count == 1) // no parameters for ECDSA (RFC 5480)
 
         for nameNode in [tbs.children[3], tbs.children[5]] {
             let attribute = nameNode.children[0].children[0]
