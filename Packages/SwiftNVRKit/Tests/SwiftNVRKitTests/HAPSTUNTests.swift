@@ -119,7 +119,7 @@ struct HAPSTUNTests {
         #expect(!attrs.contains { $0.type == 0x8028 })
     }
 
-    @Test("Nominated request carries an empty USE-CANDIDATE and no ICE-CONTROLLING")
+    @Test("Nominated request carries empty USE-CANDIDATE with ICE-CONTROLLED")
     func nominatedRequest() throws {
         let plain = [UInt8](HAPSTUN.bindingRequest(username: "remoteU:localU", remotePassword: "secret", tieBreaker: 1))
         #expect(!attributes(Data(plain)).contains { $0.type == 0x0025 })
@@ -128,6 +128,8 @@ struct HAPSTUNTests {
         let useCandidate = try #require(attributes(Data(nominated)).first(where: { $0.type == 0x0025 })?.value)
         #expect(useCandidate.isEmpty)
         #expect(!attributes(Data(nominated)).contains { $0.type == 0x8029 })
+        let controlled = [UInt8](try #require(attributes(Data(nominated)).first(where: { $0.type == 0x802a })?.value))
+        #expect(controlled == [0, 0, 0, 0, 0, 0, 0, 1])
     }
 
     @Test("CRC-32 matches the standard check value for \"123456789\"")

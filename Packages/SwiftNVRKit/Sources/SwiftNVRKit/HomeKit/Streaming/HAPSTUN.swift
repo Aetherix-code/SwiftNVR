@@ -108,9 +108,15 @@ public enum HAPSTUN {
             // USE-CANDIDATE: regular nomination of this pair (RFC 8445
             // §8.1.1). Against an ICE-lite peer the first check does not
             // nominate; the relay starts DTLS only after this one. The
-            // relay rejects USE-CANDIDATE together with ICE-CONTROLLING
-            // (error 565), so the nominated check carries no role
-            // attribute.
+            // relay rejects USE-CANDIDATE with ICE-CONTROLLING (565)
+            // and without any role attribute (400), so the nominated
+            // check carries USE-CANDIDATE with ICE-CONTROLLED.
+            appendAttribute(&packet, type: 0x802a, value: Data([
+                UInt8((tieBreaker >> 56) & 0xFF), UInt8((tieBreaker >> 48) & 0xFF),
+                UInt8((tieBreaker >> 40) & 0xFF), UInt8((tieBreaker >> 32) & 0xFF),
+                UInt8((tieBreaker >> 24) & 0xFF), UInt8((tieBreaker >> 16) & 0xFF),
+                UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
+            ]))
             appendAttribute(&packet, type: 0x0025, value: Data())
         } else {
             // ICE-CONTROLLING (RFC 8445): the camera is the controlling
