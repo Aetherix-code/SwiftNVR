@@ -304,6 +304,7 @@ public actor HAPDTLSServer {
 
         // Transcript covers the ClientHello exactly as received.
         transcript.update(data: payload)
+        Self.dtlsLog.notice("HAPDTLS client random hex=\([UInt8](hello.random).map { String(format: "%02x", $0) }.joined(), privacy: .public)")
         clientRandom = hello.random
         clientSessionID = hello.sessionID
         serverRandom = try Self.makeServerRandom()
