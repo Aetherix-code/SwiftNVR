@@ -287,6 +287,7 @@ public actor HAPDTLSServer {
             throw HAPDTLSError.unsupportedCipherSuite
         }
         guard let useSRTP = hello.extensions[14] else { throw HAPDTLSError.missingExtension(14) }
+        Self.dtlsLog.notice("HAPDTLS use_srtp raw hex=\([UInt8](useSRTP).map { String(format: "%02x", $0) }.joined(), privacy: .public) cipherSuites=\(hello.cipherSuites.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) extTypes=\(Array(hello.extensions.keys).sorted().map(String.init).joined(separator: ","), privacy: .public)")
         let offeredProfiles = try Self.useSRTPProfiles(useSRTP)
         Self.dtlsLog.notice("HAPDTLS ClientHello cipherSuites=\(hello.cipherSuites.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) srtpProfiles=\(offeredProfiles.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) extTypes=\(Array(hello.extensions.keys).sorted().map(String.init).joined(separator: ","), privacy: .public)")
         guard offeredProfiles.contains(Self.srtpProfile) else {
