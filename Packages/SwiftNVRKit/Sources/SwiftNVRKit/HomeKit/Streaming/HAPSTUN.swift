@@ -51,10 +51,11 @@ public enum HAPSTUN {
         appendAttribute(&response, type: xorMappedAddressType, value: addressValue)
 
         if let icePassword {
-            // RFC 5389 §15.4: HMAC covers the message up to (excluding)
-            // the MESSAGE-INTEGRITY attribute, with the header Length
-            // set to that prefix length.
+            // HMAC input includes the integrity attribute header (but
+            // not its value), with the header Length set to the prefix
+            // length (excluding the attribute).
             var integrityInput = response
+            integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
             let prefixLength = UInt16(response.count - 20)
             integrityInput[2] = UInt8((prefixLength >> 8) & 0xFF)
             integrityInput[3] = UInt8(prefixLength & 0xFF)
@@ -112,10 +113,11 @@ public enum HAPSTUN {
             UInt8((tieBreaker >> 24) & 0xFF), UInt8((tieBreaker >> 16) & 0xFF),
             UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
         ]))
-        // RFC 5389 §15.4: HMAC covers the message up to (excluding)
-        // the MESSAGE-INTEGRITY attribute, with the header Length
-        // set to that prefix length.
+        // HMAC input includes the integrity attribute header (but not
+        // its value), with the header Length set to the prefix length
+        // (excluding the attribute).
         var integrityInput = packet
+        integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
         let prefixLength = UInt16(packet.count - 20)
         integrityInput[2] = UInt8((prefixLength >> 8) & 0xFF)
         integrityInput[3] = UInt8(prefixLength & 0xFF)

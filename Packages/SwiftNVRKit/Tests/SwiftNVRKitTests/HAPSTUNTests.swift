@@ -60,7 +60,8 @@ struct HAPSTUNTests {
             offset += 4 + ((value.count + 3) & ~3)
         }
         var input = Data([UInt8](response.prefix(integrityOffset)))
-        let integrityPrefixLength = UInt16(input.count - 20)
+        input.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
+        let integrityPrefixLength = UInt16(input.count - 24)
         input[2] = UInt8((integrityPrefixLength >> 8) & 0xFF)
         input[3] = UInt8(integrityPrefixLength & 0xFF)
         var expected = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
@@ -105,7 +106,8 @@ struct HAPSTUNTests {
             offset += 4 + ((value.count + 3) & ~3)
         }
         var input = Array(packet[..<integrityOffset])
-        let integrityPrefixLength = UInt16(input.count - 20)
+        input.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
+        let integrityPrefixLength = UInt16(input.count - 24)
         input[2] = UInt8((integrityPrefixLength >> 8) & 0xFF)
         input[3] = UInt8(integrityPrefixLength & 0xFF)
         var expected = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
