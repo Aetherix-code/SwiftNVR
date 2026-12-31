@@ -256,6 +256,13 @@ public actor HAPWebRTCSessionManager {
         transport.configureICE(password: pwd)
         Self.log.notice("WebRTC solicit transport local=\(transport.localAddress, privacy: .public):\(transport.localPort, privacy: .public) candidates=\(HAPWebRTCICE.gatherHostCandidates(localAddress: transport.localAddress, port: transport.localPort).count, privacy: .public)")
         let sessionID = UUID()
+        // SSRCs belong to the offer's a=ssrc lines; the low sixteen bits
+        // identify the stream to the viewer, so keep them distinct.
+        var videoSSRC = HAPRTPRandom.uint32()
+        var audioSSRC = HAPRTPRandom.uint32()
+        while audioSSRC & 0xFFFF == videoSSRC & 0xFFFF {
+            audioSSRC = HAPRTPRandom.uint32()
+        }
         let offer = HAPWebRTCSDP.buildOffer(
             tier: tier,
             codec: codec,
@@ -264,7 +271,9 @@ public actor HAPWebRTCSessionManager {
             iceUfrag: ufrag,
             icePwd: pwd,
             fingerprintSHA256: fingerprint,
-            candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: transport.localAddress, port: transport.localPort)
+            candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: transport.localAddress, port: transport.localPort),
+            videoSSRC: videoSSRC,
+            audioSSRC: audioSSRC
         )
         // Always return an SFrame key: hubs send an empty solicit (no
         // Options), yet expect the offer to carry the SFrame configuration
@@ -274,8 +283,6 @@ public actor HAPWebRTCSessionManager {
         var sframeConfiguration: HKSV1799SFrameConfiguration?
         let key = HAPCrypto.randomBytes(HAPSFrame.homekitKeyLength)
         let kid = HAPCrypto.randomBytes(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-        let videoSSRC = HAPRTPRandom.uint32()
-        let audioSSRC = HAPRTPRandom.uint32()
         if let video = try? HAPSFrameSender(key: key, kid: kid, ssrc: videoSSRC, suite: .homekitVideo),
            let audio = try? HAPSFrameSender(key: key, kid: kid, ssrc: audioSSRC, suite: .homekitAudio) {
             videoSender = video
@@ -427,7 +434,9 @@ public actor HAPWebRTCSessionManager {
             iceUfrag: session.iceUfrag,
             icePwd: session.icePwd,
             fingerprintSHA256: session.fingerprintSHA256,
-            candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: session.transport.localAddress, port: session.transport.localPort)
+            candidates: HAPWebRTCICE.gatherHostCandidates(localAddress: session.transport.localAddress, port: session.transport.localPort),
+            videoSSRC: session.videoSSRC,
+            audioSSRC: session.audioSSRC
         )
         guard let answer = try? HAPWebRTCSDP.buildAnswer(offer: sdpOffer, params: params) else {
             return HKSV1799WebRTCReofferResponse(sessionID: sessionID, status: .error)

@@ -28,7 +28,9 @@ struct HAPWebRTCSDPTests {
             iceUfrag: "abcd1234",
             icePwd: "0123456789abcdef01234567",
             fingerprintSHA256: fingerprint,
-            candidates: candidates
+            candidates: candidates,
+            videoSSRC: 2890137601,
+            audioSSRC: 902114308
         )
     }
 
@@ -49,17 +51,25 @@ struct HAPWebRTCSDPTests {
         #expect(offerLines.contains("a=ice-ufrag:abcd1234"))
         #expect(offerLines.contains("a=ice-pwd:0123456789abcdef01234567"))
         #expect(offerLines.contains("a=fingerprint:sha-256 \(fingerprint)"))
-        #expect(offerLines.contains("a=setup:passive"))
+        #expect(offerLines.contains("a=setup:actpass"))
+        #expect(offerLines.contains("a=rtcp-mux"))
         #expect(offerLines.contains("a=candidate:1 1 UDP 2130706431 192.168.1.10 5004 typ host"))
     }
 
-    @Test("H.265 offer video section: rtpmap, fmtp, rid with max-br in bps, sendonly")
+    @Test("H.265 offer video section: rtpmap, rid, simulcast, ssrc, feedback, extensions, sendonly")
     func offerVideoSectionH265() {
         let offerLines = lines(HAPWebRTCSDP.buildOffer(params: params()))
         #expect(offerLines.contains("m=video 9 UDP/TLS/RTP/SAVPF 99"))
         #expect(offerLines.contains("a=rtpmap:99 H265/90000"))
-        #expect(offerLines.contains("a=fmtp:99 profile-space=0;profile-id=1;level-id=120"))
+        #expect(!offerLines.contains { $0.hasPrefix("a=fmtp:99") })
         #expect(offerLines.contains("a=rid:1 send max-width=1920;max-height=1080;max-fps=30;max-br=1800000"))
+        #expect(offerLines.contains("a=simulcast:send 1"))
+        #expect(offerLines.contains("a=ssrc:2890137601 cname:camera"))
+        #expect(offerLines.contains("a=rtcp-fb:99 nack"))
+        #expect(offerLines.contains("a=rtcp-fb:99 nack pli"))
+        #expect(offerLines.contains("a=rtcp-fb:99 ccm fir"))
+        #expect(offerLines.contains("a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid"))
+        #expect(offerLines.contains("a=extmap:2 urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id"))
         let videoIndex = offerLines.firstIndex(of: "m=video 9 UDP/TLS/RTP/SAVPF 99")!
         let audioIndex = offerLines.firstIndex { $0.hasPrefix("m=audio") }!
         #expect(offerLines[videoIndex..<audioIndex].contains("a=sendonly"))
@@ -76,8 +86,9 @@ struct HAPWebRTCSDPTests {
     func offerAudioSection() {
         let offerLines = lines(HAPWebRTCSDP.buildOffer(params: params()))
         #expect(offerLines.contains("m=audio 9 UDP/TLS/RTP/SAVPF 110"))
-        #expect(offerLines.contains("a=rtpmap:110 opus/48000/2"))
-        #expect(offerLines.contains("a=fmtp:110 minptime=20;useinbandfec=1;stereo=0;sprop-stereo=0"))
+        #expect(offerLines.contains("a=rtpmap:110 opus/48000"))
+        #expect(offerLines.contains("a=fmtp:110 minptime=20;useinbandfec=0"))
+        #expect(offerLines.contains("a=ssrc:902114308 cname:camera"))
         #expect(offerLines.contains("a=sendonly"))
     }
 
@@ -192,7 +203,7 @@ struct HAPWebRTCSDPTests {
         #expect(answerLines.contains("m=video 9 UDP/TLS/RTP/SAVPF 121"))
         #expect(answerLines.contains("m=audio 9 UDP/TLS/RTP/SAVPF 112"))
         #expect(answerLines.contains("a=rtpmap:121 H264/90000"))
-        #expect(answerLines.contains("a=rtpmap:112 opus/48000/2"))
+        #expect(answerLines.contains("a=rtpmap:112 opus/48000"))
         #expect(HAPWebRTCSDP.parseAnswer(try HAPWebRTCSDP.buildAnswer(offer: offer, params: params())).videoPT == 121)
     }
 

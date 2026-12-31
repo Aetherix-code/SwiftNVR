@@ -62,6 +62,11 @@ public struct HAPWebRTCVideoOfferParams: Sendable, Equatable {
     public var icePwd: String
     public var fingerprintSHA256: String
     public var candidates: [String]
+    /// SSRCs announced in the `a=ssrc` lines. Zero means "generate one when
+    /// building"; callers that also packetize must pass the SSRC they use,
+    /// and the low sixteen bits must differ between video and audio.
+    public var videoSSRC: UInt32
+    public var audioSSRC: UInt32
 
     public init(
         codec: HAPWebRTCCodec,
@@ -74,7 +79,9 @@ public struct HAPWebRTCVideoOfferParams: Sendable, Equatable {
         iceUfrag: String,
         icePwd: String,
         fingerprintSHA256: String,
-        candidates: [String] = []
+        candidates: [String] = [],
+        videoSSRC: UInt32 = 0,
+        audioSSRC: UInt32 = 0
     ) {
         self.codec = codec
         self.width = width
@@ -87,6 +94,8 @@ public struct HAPWebRTCVideoOfferParams: Sendable, Equatable {
         self.icePwd = icePwd
         self.fingerprintSHA256 = fingerprintSHA256
         self.candidates = candidates
+        self.videoSSRC = videoSSRC
+        self.audioSSRC = audioSSRC
     }
 
     /// Builds offer parameters from a supported-stream tier. `HKSV1799VideoStreamTier`
@@ -100,7 +109,9 @@ public struct HAPWebRTCVideoOfferParams: Sendable, Equatable {
         iceUfrag: String,
         icePwd: String,
         fingerprintSHA256: String,
-        candidates: [String] = []
+        candidates: [String] = [],
+        videoSSRC: UInt32 = 0,
+        audioSSRC: UInt32 = 0
     ) {
         self.init(
             codec: codec,
@@ -113,7 +124,9 @@ public struct HAPWebRTCVideoOfferParams: Sendable, Equatable {
             iceUfrag: iceUfrag,
             icePwd: icePwd,
             fingerprintSHA256: fingerprintSHA256,
-            candidates: candidates
+            candidates: candidates,
+            videoSSRC: videoSSRC,
+            audioSSRC: audioSSRC
         )
     }
 }
@@ -229,7 +242,10 @@ public enum HAPWebRTCSDP {
 
     // MARK: Offer
 
-    /// Builds an SDP offer for `params`.
+    /// Builds an SDP offer for `params`, in the form the away-viewing relay
+    /// accepts: one video section with `a=ssrc`, `a=rid` + `a=simulcast`,
+    /// RTP feedback, `rtcp-mux` and `sdes` header extensions, then one audio
+    /// section. Candidates go in the video section; H.265 carries no `fmtp`.
     public static func buildOffer(params: HAPWebRTCVideoOfferParams) -> String {
         var lines: [String] = [
             "v=0",
@@ -241,13 +257,11 @@ public enum HAPWebRTCSDP {
             "a=ice-ufrag:\(params.iceUfrag)",
             "a=ice-pwd:\(params.icePwd)",
             "a=fingerprint:sha-256 \(params.fingerprintSHA256)",
-            // The accessory runs the DTLS server; the hub must take the
-            // active role and initiate the handshake.
-            "a=setup:passive",
+            "a=setup:actpass",
+            "a=rtcp-mux",
         ]
-        lines.append(contentsOf: candidateLines(params.candidates))
-        lines.append(contentsOf: videoSection(params: params, payloadType: params.videoPT))
-        lines.append(contentsOf: audioSection(params: params, payloadType: params.audioPT))
+        lines.append(contentsOf: videoSection(params: params, payloadType: params.videoPT, isAnswer: false))
+        lines.append(contentsOf: audioSection(params: params, payloadType: params.audioPT, isAnswer: false))
         return lines.joined(separator: "\r\n") + "\r\n"
     }
 
@@ -261,7 +275,9 @@ public enum HAPWebRTCSDP {
         iceUfrag: String,
         icePwd: String,
         fingerprintSHA256: String,
-        candidates: [String] = []
+        candidates: [String] = [],
+        videoSSRC: UInt32 = 0,
+        audioSSRC: UInt32 = 0
     ) -> String {
         buildOffer(params: HAPWebRTCVideoOfferParams(
             tier: tier,
@@ -272,7 +288,9 @@ public enum HAPWebRTCSDP {
             iceUfrag: iceUfrag,
             icePwd: icePwd,
             fingerprintSHA256: fingerprintSHA256,
-            candidates: candidates
+            candidates: candidates,
+            videoSSRC: videoSSRC,
+            audioSSRC: audioSSRC
         ))
     }
 
@@ -303,8 +321,8 @@ public enum HAPWebRTCSDP {
             "a=setup:active",
         ]
         lines.append(contentsOf: candidateLines(params.candidates))
-        lines.append(contentsOf: videoSection(params: params, payloadType: videoPT))
-        lines.append(contentsOf: audioSection(params: params, payloadType: audioPT))
+        lines.append(contentsOf: videoSection(params: params, payloadType: videoPT, isAnswer: true))
+        lines.append(contentsOf: audioSection(params: params, payloadType: audioPT, isAnswer: true))
         return lines.joined(separator: "\r\n") + "\r\n"
     }
 
@@ -462,26 +480,48 @@ public enum HAPWebRTCSDP {
         return lines
     }
 
-    private static func videoSection(params: HAPWebRTCVideoOfferParams, payloadType: UInt8) -> [String] {
-        [
+    private static func videoSection(params: HAPWebRTCVideoOfferParams, payloadType: UInt8, isAnswer: Bool) -> [String] {
+        var lines: [String] = [
             "m=video 9 UDP/TLS/RTP/SAVPF \(payloadType)",
             "c=IN IP4 0.0.0.0",
             "a=mid:\(videoMid)",
+            isAnswer ? "a=recvonly" : "a=sendonly",
+            "a=rtcp-mux",
             "a=rtpmap:\(payloadType) \(params.codec.sdpName)/\(videoClockRate)",
-            "a=fmtp:\(payloadType) \(params.codec.fmtp)",
-            "a=rid:\(rid) send max-width=\(params.width);max-height=\(params.height);max-fps=\(params.fps);max-br=\(params.peakBitrateKbps * 1000)",
-            "a=sendonly",
         ]
+        if params.codec == .h264 {
+            lines.append("a=fmtp:\(payloadType) \(params.codec.fmtp)")
+        }
+        lines.append(contentsOf: [
+            "a=rtcp-fb:\(payloadType) nack",
+            "a=rtcp-fb:\(payloadType) nack pli",
+            "a=rtcp-fb:\(payloadType) ccm fir",
+            "a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid",
+            "a=extmap:2 urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
+            isAnswer
+                ? "a=rid:\(rid) recv"
+                : "a=rid:\(rid) send max-width=\(params.width);max-height=\(params.height);max-fps=\(params.fps);max-br=\(params.peakBitrateKbps * 1000)",
+            isAnswer ? "a=simulcast:recv \(rid)" : "a=simulcast:send \(rid)",
+            "a=ssrc:\(params.videoSSRC == 0 ? HAPRTPRandom.uint32() : params.videoSSRC) cname:camera",
+        ])
+        if !isAnswer {
+            lines.append(contentsOf: candidateLines(params.candidates))
+        }
+        return lines
     }
 
-    private static func audioSection(params: HAPWebRTCVideoOfferParams, payloadType: UInt8) -> [String] {
+    private static func audioSection(params: HAPWebRTCVideoOfferParams, payloadType: UInt8, isAnswer: Bool) -> [String] {
         [
             "m=audio 9 UDP/TLS/RTP/SAVPF \(payloadType)",
             "c=IN IP4 0.0.0.0",
             "a=mid:\(audioMid)",
-            "a=rtpmap:\(payloadType) opus/\(audioClockRate)/2",
-            "a=fmtp:\(payloadType) minptime=20;useinbandfec=1;stereo=0;sprop-stereo=0",
-            "a=sendonly",
+            isAnswer ? "a=recvonly" : "a=sendonly",
+            "a=rtcp-mux",
+            "a=rtpmap:\(payloadType) opus/\(audioClockRate)",
+            "a=fmtp:\(payloadType) minptime=20;useinbandfec=0",
+            "a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid",
+            "a=extmap:2 urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
+            "a=ssrc:\(params.audioSSRC == 0 ? HAPRTPRandom.uint32() : params.audioSSRC) cname:camera",
         ]
     }
 }
