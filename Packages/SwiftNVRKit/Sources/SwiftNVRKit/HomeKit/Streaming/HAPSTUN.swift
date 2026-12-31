@@ -104,19 +104,24 @@ public enum HAPSTUN {
             UInt8((priority >> 24) & 0xFF), UInt8((priority >> 16) & 0xFF),
             UInt8((priority >> 8) & 0xFF), UInt8(priority & 0xFF),
         ]))
-        // ICE-CONTROLING (RFC 8445): the camera is the controlling agent;
-        // the relay requires one of ICE-CONTROLING / ICE-CONTROLLED.
-        appendAttribute(&packet, type: 0x8029, value: Data([
-            UInt8((tieBreaker >> 56) & 0xFF), UInt8((tieBreaker >> 48) & 0xFF),
-            UInt8((tieBreaker >> 40) & 0xFF), UInt8((tieBreaker >> 32) & 0xFF),
-            UInt8((tieBreaker >> 24) & 0xFF), UInt8((tieBreaker >> 16) & 0xFF),
-            UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
-        ]))
         if nominate {
             // USE-CANDIDATE: regular nomination of this pair (RFC 8445
             // §8.1.1). Against an ICE-lite peer the first check does not
-            // nominate; the relay starts DTLS only after this one.
+            // nominate; the relay starts DTLS only after this one. The
+            // relay rejects USE-CANDIDATE together with ICE-CONTROLLING
+            // (error 565), so the nominated check carries no role
+            // attribute.
             appendAttribute(&packet, type: 0x0025, value: Data())
+        } else {
+            // ICE-CONTROLLING (RFC 8445): the camera is the controlling
+            // agent; the relay requires one of ICE-CONTROLLING /
+            // ICE-CONTROLLED on plain checks.
+            appendAttribute(&packet, type: 0x8029, value: Data([
+                UInt8((tieBreaker >> 56) & 0xFF), UInt8((tieBreaker >> 48) & 0xFF),
+                UInt8((tieBreaker >> 40) & 0xFF), UInt8((tieBreaker >> 32) & 0xFF),
+                UInt8((tieBreaker >> 24) & 0xFF), UInt8((tieBreaker >> 16) & 0xFF),
+                UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
+            ]))
         }
         // As aioice does: HMAC over the prefix only, with the header
         // Length set to include the integrity attribute (+24).
