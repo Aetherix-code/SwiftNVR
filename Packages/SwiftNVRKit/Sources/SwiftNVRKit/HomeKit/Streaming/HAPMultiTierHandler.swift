@@ -194,9 +194,14 @@ public actor HAPMultiTierHandler {
         case HAPCharacteristicType.supportedRTPConfiguration:
             return .success(.tlv8(HAPCameraAccessoryBuilder.hksv1799SupportedRTPConfiguration()))
         case HAPCharacteristicType.setupEndpoints:
-            return .success(.tlv8((lastSetupResponse ?? .failure(sessionID: nil, status: .error)).encoded))
+            // Before any Setup Endpoints write there is no response yet: read
+            // as null, not an error TLV (hubs treat an error here as a broken
+            // service and fall back to the classic stream service).
+            guard let lastSetupResponse else { return .successNull }
+            return .success(.tlv8(lastSetupResponse.encoded))
         case "8045":
-            return .success(.tlv8((lastControlResponse ?? HKSV1799RTPStreamingControlResponse(status: .error)).encoded))
+            guard let lastControlResponse else { return .successNull }
+            return .success(.tlv8(lastControlResponse.encoded))
         case "805B":
             return .success(.data(HAPUUIDBytes.data(from: sensorUUID)))
         default:
