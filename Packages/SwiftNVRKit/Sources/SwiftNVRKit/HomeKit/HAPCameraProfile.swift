@@ -666,18 +666,18 @@ public enum HAPCameraAccessoryBuilder {
                 ),
                 node.characteristic(HAPCharacteristicType.statusActive, [.pairedRead, .notify], .bool, value: .bool(true)),
                 node.characteristic(
-                    "8043", [.pairedRead], .tlv8,
+                    "8043", [.pairedRead, .notify], .tlv8,
                     value: .string(hksv1799SupportedVideoStreamTiers(spec: spec).encoded.base64EncodedString())
                 ),
                 node.characteristic(
-                    "8044", [.pairedRead], .tlv8,
+                    "8044", [.pairedRead, .notify], .tlv8,
                     value: .string(hksv1799SupportedAudioStreamTiers().encoded.base64EncodedString())
                 ),
                 node.characteristic(
                     HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8,
                     value: .string(hksv1799SupportedRTPConfiguration().base64EncodedString())
                 ),
-                node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite], .tlv8),
                 node.characteristic("8045", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
                 node.characteristic(
                     "805B", [.pairedRead], .data,
@@ -797,7 +797,7 @@ public enum HAPCameraAccessoryBuilder {
             [
                 node.characteristic(HAPCharacteristicType.motionDetected, [.pairedRead, .notify], .bool, value: .bool(false)),
                 node.characteristic(HAPCharacteristicType.statusActive, [.pairedRead, .notify], .bool, value: .bool(true)),
-                node.characteristic(HAPUUID.full("8086"), [.pairedRead], .tlv8,
+                node.characteristic(HAPUUID.full("8086"), [.pairedRead, .notify], .tlv8,
                                     value: .string(HKSV1799ContributingSensor.encodeList([HKSV1799ContributingSensor(sensorUUID: sensor)]).base64EncodedString())),
                 node.characteristic(HAPUUID.full("8087"), [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)),
             ]
@@ -811,7 +811,7 @@ public enum HAPCameraAccessoryBuilder {
                 node.characteristic(HAPCharacteristicType.version, [.pairedRead], .string, value: .string(HKSV1799Identifiers.versionString)),
                 node.characteristic(HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
                                     value: .int(1), minValue: 0, maxValue: 1, minStep: 1),
-                node.characteristic(HAPUUID.full("8022"), [.pairedRead, .pairedWrite, .notify], .tlv8,
+                node.characteristic(HAPUUID.full("8022"), [.pairedRead, .pairedWrite], .tlv8,
                                     value: .string(HKSV1799CameraZones(zones: []).encoded.base64EncodedString())),
             ]
         }
@@ -825,8 +825,8 @@ public enum HAPCameraAccessoryBuilder {
         // Camera Buffer Management (8000): buffer upload/activity/events + publishing point.
         let bufferManagement = builder.service(HAPUUID.full("8000")) { node in
             [
-                node.characteristic(HAPUUID.full("8013"), [.pairedWrite, .writeResponse], .tlv8),
-                node.characteristic(HAPUUID.full("8014"), [.pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8013"), [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8014"), [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
                 node.characteristic(HAPUUID.full("8015"), [.pairedRead, .notify], .uint32, value: .uint(0), minValue: 0, maxValue: Double(UInt32.max), minStep: 1),
                 node.characteristic(HAPUUID.full("8016"), [.pairedRead, .pairedWrite], .tlv8),
                 node.characteristic(HAPUUID.full("8017"), [.pairedWrite], .tlv8),
@@ -837,7 +837,7 @@ public enum HAPCameraAccessoryBuilder {
         // Camera Key Management (8050): key install (write-response) + current key ID.
         let keyManagement = builder.service(HAPUUID.full("8050")) { node in
             [
-                node.characteristic(HAPUUID.full("8051"), [.pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8051"), [.pairedWrite, .timedWrite], .tlv8),
                 node.characteristic(HAPUUID.full("8052"), [.pairedRead, .notify], .tlv8),
             ]
         }
@@ -846,8 +846,8 @@ public enum HAPCameraAccessoryBuilder {
         // Camera Client Certificate Management (8080): CSR + certificate install, status.
         let certificateManagement = builder.service(HAPUUID.full("8080")) { node in
             [
-                node.characteristic(HAPUUID.full("8081"), [.pairedWrite, .writeResponse], .tlv8),
-                node.characteristic(HAPUUID.full("8082"), [.pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8081"), [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPUUID.full("8082"), [.pairedRead, .pairedWrite, .timedWrite], .tlv8),
                 node.characteristic(HAPUUID.full("8083"), [.pairedRead, .notify], .tlv8,
                                     value: .string(HKSV1799CameraClientCertificateStatus(needsUpdate: true).encoded.base64EncodedString())),
             ]

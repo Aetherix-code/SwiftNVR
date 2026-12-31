@@ -867,6 +867,14 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v13: Align 17.99 characteristic permissions with the HAP spec
+            // (readable command characteristics, timed writes for key and
+            // certificate install, notify on tier/contributing-sensors).
+            if homeKitBridge.liveProfileVersion < 13 {
+                homeKitBridge.liveProfileVersion = 13
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {

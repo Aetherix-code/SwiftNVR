@@ -225,6 +225,10 @@ public actor HKSV1799RecordingHandler {
             return .success(.bool(streamingEnabled))
         case ("8033", "805B"):
             return .success(.data(HKSV1799PlainCharacteristics.encodeSensorUUID(sensorUUID)))
+        // Command characteristics carry no readable state; reads return null.
+        case ("8000", "8013"), ("8000", "8014"), ("8000", "8017"),
+             ("8050", "8051"), ("8080", "8081"), ("8080", "8082"):
+            return .successNull
         default:
             return .failure(.unableToCommunicate)
         }

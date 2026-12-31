@@ -105,19 +105,19 @@ struct HKSV1799ProfileTests {
         #expect(h1799Char(accessory, serviceType: "8033", characteristicType: "8057")?.perms.contains(.notify) == true)
     }
 
-    @Test("17.99 buffer, key and certificate characteristics carry write-response perms")
+    @Test("17.99 buffer, key and certificate characteristics carry spec perms")
     func writeResponsePerms() throws {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())
-        #expect(h1799Char(accessory, serviceType: "8000", characteristicType: "8013")?.perms == [.pairedWrite, .writeResponse])
-        #expect(h1799Char(accessory, serviceType: "8000", characteristicType: "8014")?.perms == [.pairedWrite, .writeResponse])
+        #expect(h1799Char(accessory, serviceType: "8000", characteristicType: "8013")?.perms == [.pairedRead, .pairedWrite, .writeResponse])
+        #expect(h1799Char(accessory, serviceType: "8000", characteristicType: "8014")?.perms == [.pairedRead, .pairedWrite, .writeResponse])
         #expect(h1799Char(accessory, serviceType: "8000", characteristicType: "8015")?.perms == [.pairedRead, .notify])
         #expect(h1799Char(accessory, serviceType: "8000", characteristicType: "8015")?.format == .uint32)
         #expect(h1799Char(accessory, serviceType: "8000", characteristicType: "8016")?.perms == [.pairedRead, .pairedWrite])
         #expect(h1799Char(accessory, serviceType: "8000", characteristicType: "8017")?.perms == [.pairedWrite])
-        #expect(h1799Char(accessory, serviceType: "8050", characteristicType: "8051")?.perms == [.pairedWrite, .writeResponse])
+        #expect(h1799Char(accessory, serviceType: "8050", characteristicType: "8051")?.perms == [.pairedWrite, .timedWrite])
         #expect(h1799Char(accessory, serviceType: "8050", characteristicType: "8052")?.perms == [.pairedRead, .notify])
-        #expect(h1799Char(accessory, serviceType: "8080", characteristicType: "8081")?.perms == [.pairedWrite, .writeResponse])
-        #expect(h1799Char(accessory, serviceType: "8080", characteristicType: "8082")?.perms == [.pairedWrite, .writeResponse])
+        #expect(h1799Char(accessory, serviceType: "8080", characteristicType: "8081")?.perms == [.pairedRead, .pairedWrite, .writeResponse])
+        #expect(h1799Char(accessory, serviceType: "8080", characteristicType: "8082")?.perms == [.pairedRead, .pairedWrite, .timedWrite])
         #expect(h1799Char(accessory, serviceType: "8080", characteristicType: "8083")?.perms == [.pairedRead, .notify])
     }
 
@@ -138,6 +138,16 @@ struct HKSV1799ProfileTests {
         #expect(h1799Char(accessory, serviceType: "8021", characteristicType: "37")?.value == .string(HKSV1799Identifiers.versionString))
         #expect(h1799CharTypes(accessory, serviceType: "8010") == ["8011", "37"])
         #expect(h1799Char(accessory, serviceType: "8010", characteristicType: "37")?.value == .string(HKSV1799Identifiers.versionString))
+    }
+
+    @Test("17.99 multi-tier, contributing-sensors and zones perms match the HAP spec")
+    func specPerms() {
+        let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())
+        #expect(h1799Char(accessory, serviceType: "8031", characteristicType: "8043")?.perms == [.pairedRead, .notify])
+        #expect(h1799Char(accessory, serviceType: "8031", characteristicType: "8044")?.perms == [.pairedRead, .notify])
+        #expect(h1799Char(accessory, serviceType: "8031", characteristicType: "118")?.perms == [.pairedRead, .pairedWrite])
+        #expect(h1799Char(accessory, serviceType: "85", characteristicType: "8086")?.perms == [.pairedRead, .notify])
+        #expect(h1799Char(accessory, serviceType: "8021", characteristicType: "8022")?.perms == [.pairedRead, .pairedWrite])
     }
 
     @Test("17.99 capabilities decode to one primary sensor with derived tiers")

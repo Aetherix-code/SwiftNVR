@@ -257,8 +257,8 @@ struct HAPMultiTierTierTests {
         #expect(service.characteristics.first(where: { $0.type == "8041" })?.perms
                 == [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify])
         #expect(service.characteristics.first(where: { $0.type == "75" })?.perms == [.pairedRead, .notify])
-        #expect(service.characteristics.first(where: { $0.type == "8043" })?.perms == [.pairedRead])
-        #expect(service.characteristics.first(where: { $0.type == "118" })?.perms == [.pairedRead, .pairedWrite, .writeResponse])
+        #expect(service.characteristics.first(where: { $0.type == "8043" })?.perms == [.pairedRead, .notify])
+        #expect(service.characteristics.first(where: { $0.type == "118" })?.perms == [.pairedRead, .pairedWrite])
         #expect(service.characteristics.first(where: { $0.type == "8045" })?.perms == [.pairedRead, .pairedWrite, .writeResponse])
         let videoChar = try #require(service.characteristics.first(where: { $0.type == "8043" }))
         guard case .string(let base64)? = videoChar.value, let data = Data(base64Encoded: base64) else {
