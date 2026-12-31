@@ -84,25 +84,18 @@ struct HAPDTLSTests {
         return (bytes[0], u16(bytes, at: 4), Data(bytes[12...]))
     }
 
-    // Independent TLS PRF (RFC 5246 §2.11, SHA-256), written for the tests.
+    // Independent TLS 1.2 PRF (RFC 5246 §2.11, SHA-256), written for
+    // the tests: a single P_hash over the whole secret. The split-half
+    // XOR form is TLS 1.1 only.
     private func prf(secret: Data, label: String, seed: Data, length: Int) -> Data {
-        func pHash(key: Data, input: Data) -> Data {
-            var output = Data()
-            var a = Data(HMAC<SHA256>.authenticationCode(for: input, using: SymmetricKey(data: key)))
-            while output.count < length {
-                output += Data(HMAC<SHA256>.authenticationCode(for: a + input, using: SymmetricKey(data: key)))
-                a = Data(HMAC<SHA256>.authenticationCode(for: a, using: SymmetricKey(data: key)))
-            }
-            return Data(output.prefix(length))
-        }
-        let half = secret.count / 2
-        let first = secret.count % 2 == 1 ? Data(secret.prefix(half + 1)) : Data(secret.prefix(half))
-        let second = Data(secret.dropFirst(first.count))
+        var output = Data()
         let input = Data(label.utf8) + seed
-        var result = pHash(key: first, input: input)
-        let other = pHash(key: second, input: input)
-        for index in result.indices { result[index] ^= other[index] }
-        return result
+        var a = Data(HMAC<SHA256>.authenticationCode(for: input, using: SymmetricKey(data: secret)))
+        while output.count < length {
+            output += Data(HMAC<SHA256>.authenticationCode(for: a + input, using: SymmetricKey(data: secret)))
+            a = Data(HMAC<SHA256>.authenticationCode(for: a, using: SymmetricKey(data: secret)))
+        }
+        return Data(output.prefix(length))
     }
 
     private func transcriptHash(_ wires: [Data]) -> Data {
@@ -120,22 +113,48 @@ struct HAPDTLSTests {
         return Data(nonce)
     }
 
-    private func encryptGCM(key: Data, salt: Data, epoch: UInt16, sequence: UInt64, plaintext: Data) throws -> Data {
+    private func explicitNonce(epoch: UInt16, sequence: UInt64) -> Data {
+        var nonce: [UInt8] = []
+        appendU16(epoch, to: &nonce)
+        for shift in stride(from: 40, through: 0, by: -8) {
+            nonce.append(UInt8((sequence >> shift) & 0xff))
+        }
+        return Data(nonce)
+    }
+
+    // RFC 5246 §6.2.3.3 additional data: seq_num + type + version +
+    // plaintext length (not the wire record header layout).
+    private func aeadAdditionalData(type: UInt8, epoch: UInt16, sequence: UInt64, plaintextLength: Int) -> Data {
+        var aad: [UInt8] = []
+        appendU16(epoch, to: &aad)
+        for shift in stride(from: 40, through: 0, by: -8) {
+            aad.append(UInt8((sequence >> shift) & 0xff))
+        }
+        aad.append(type)
+        appendU16(0xFEFD, to: &aad)
+        appendU16(UInt16(plaintextLength), to: &aad)
+        return Data(aad)
+    }
+
+    private func encryptGCM(type: UInt8, key: Data, salt: Data, epoch: UInt16, sequence: UInt64, plaintext: Data) throws -> Data {
+        let explicit = explicitNonce(epoch: epoch, sequence: sequence)
         let sealed = try AES.GCM.seal(
             plaintext,
             using: SymmetricKey(data: key),
-            nonce: try AES.GCM.Nonce(data: gcmNonce(salt: salt, epoch: epoch, sequence: sequence))
+            nonce: try AES.GCM.Nonce(data: gcmNonce(salt: salt, epoch: epoch, sequence: sequence)),
+            authenticating: aeadAdditionalData(type: type, epoch: epoch, sequence: sequence, plaintextLength: plaintext.count)
         )
-        return Data(sealed.ciphertext + sealed.tag)
+        return explicit + Data(sealed.ciphertext + sealed.tag)
     }
 
-    private func decryptGCM(key: Data, salt: Data, epoch: UInt16, sequence: UInt64, payload: Data) throws -> Data {
+    private func decryptGCM(type: UInt8, key: Data, salt: Data, epoch: UInt16, sequence: UInt64, payload: Data) throws -> Data {
         let box = try AES.GCM.SealedBox(
             nonce: try AES.GCM.Nonce(data: gcmNonce(salt: salt, epoch: epoch, sequence: sequence)),
-            ciphertext: payload.prefix(payload.count - 16),
+            ciphertext: payload.dropFirst(8).prefix(payload.count - 8 - 16),
             tag: payload.suffix(16)
         )
-        return try AES.GCM.open(box, using: SymmetricKey(data: key))
+        let aad = aeadAdditionalData(type: type, epoch: epoch, sequence: sequence, plaintextLength: payload.count - 8 - 16)
+        return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
     }
 
     // MARK: - ClientHello builder
@@ -228,7 +247,7 @@ struct HAPDTLSTests {
 
         let certificateBody = parseHandshake(records[1].payload).body
         let certificateBytes = [UInt8](certificateBody)
-        #expect(Int(u24(certificateBytes, at: 0)) == certificateBody.count - 6)
+        #expect(Int(u24(certificateBytes, at: 0)) == certificateBody.count - 3)
         #expect(Data(certificateBytes[6...]) == server.certificateDER)
 
         let keyExchangeBody = parseHandshake(records[2].payload).body
@@ -303,6 +322,7 @@ struct HAPDTLSTests {
         if tamperFinished { verifyData[0] ^= 0xff }
         let finishedWire = handshake(type: 20, sequence: 2, body: verifyData)
         let encryptedFinished = try encryptGCM(
+            type: 22,
             key: derived.clientWriteKey, salt: derived.clientWriteIV,
             epoch: 1, sequence: 0, plaintext: finishedWire
         )
@@ -315,6 +335,7 @@ struct HAPDTLSTests {
         #expect(records.map(\.type) == [20, 22])
         #expect(records[0].epoch == 0 && records[1].epoch == 1)
         let serverFinishedWire = try decryptGCM(
+            type: 22,
             key: derived.serverWriteKey, salt: derived.serverWriteIV,
             epoch: 1, sequence: records[1].sequence, payload: records[1].payload
         )
@@ -334,6 +355,16 @@ struct HAPDTLSTests {
             clientWriteIV: derived.clientWriteIV,
             serverWriteIV: derived.serverWriteIV
         )
+    }
+
+    // MARK: - PRF
+
+    @Test("TLS 1.2 PRF matches the GnuTLS sha256_test2 vector (single P_hash, no split)")
+    func prfVector() {
+        let key = hexData("34204a9df0be6eb4e925a8027cf6c602")
+        let seed = hexData("98b2c40bcd664c83bb920c18201a6395")
+        let expected = hexData("afa9312453c22fa83d2b511b372d73a402a2a62873239a51fade45082faf3fd2bb7ffb3e9bf36e28b3141aaba484005332a9f9e388a4d329f1587a4b317da07708ea1ba95a53f8786724bd83ce4b03af")
+        #expect(prf(secret: key, label: "test label", seed: seed, length: expected.count) == expected)
     }
 
     // MARK: - Certificate
@@ -527,6 +558,7 @@ struct HAPDTLSTests {
             // The server Finished already consumed epoch-1 sequence 0.
             #expect(records[0].sequence == UInt64(sequence) + 1)
             let opened = try decryptGCM(
+                type: 23,
                 key: completed.serverWriteKey, salt: completed.serverWriteIV,
                 epoch: 1, sequence: records[0].sequence, payload: records[0].payload
             )
@@ -537,6 +569,7 @@ struct HAPDTLSTests {
         for sequence in [UInt64(0), 1] {
             let plaintext = Data("client-\(sequence)".utf8)
             let encrypted = try encryptGCM(
+                type: 23,
                 key: completed.clientWriteKey, salt: completed.clientWriteIV,
                 epoch: 1, sequence: sequence, plaintext: plaintext
             )

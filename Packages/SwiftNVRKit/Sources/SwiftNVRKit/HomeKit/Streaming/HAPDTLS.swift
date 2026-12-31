@@ -167,6 +167,7 @@ private enum HAPDTLSDer {
 
 public actor HAPDTLSServer {
     private static let dtlsLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
+
     public static let cipherSuite: UInt16 = 0xC02B // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
     public static let dtlsVersion: UInt16 = 0xFEFD // DTLS 1.2
 
@@ -289,7 +290,6 @@ public actor HAPDTLSServer {
             throw HAPDTLSError.unsupportedCipherSuite
         }
         guard let useSRTP = hello.extensions[14] else { throw HAPDTLSError.missingExtension(14) }
-        Self.dtlsLog.notice("HAPDTLS use_srtp raw hex=\([UInt8](useSRTP).map { String(format: "%02x", $0) }.joined(), privacy: .public) cipherSuites=\(hello.cipherSuites.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) extTypes=\(Array(hello.extensions.keys).sorted().map(String.init).joined(separator: ","), privacy: .public)")
         let offeredProfiles = try Self.useSRTPProfiles(useSRTP)
         Self.dtlsLog.notice("HAPDTLS ClientHello cipherSuites=\(hello.cipherSuites.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) srtpProfiles=\(offeredProfiles.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) extTypes=\(Array(hello.extensions.keys).sorted().map(String.init).joined(separator: ","), privacy: .public)")
         guard offeredProfiles.contains(Self.srtpProfile) else {
@@ -306,7 +306,6 @@ public actor HAPDTLSServer {
 
         // Transcript covers the ClientHello exactly as received.
         transcript.update(data: payload)
-        Self.dtlsLog.notice("HAPDTLS client random hex=\([UInt8](hello.random).map { String(format: "%02x", $0) }.joined(), privacy: .public)")
         clientRandom = hello.random
         clientSessionID = hello.sessionID
         serverRandom = try Self.makeServerRandom()
@@ -316,8 +315,7 @@ public actor HAPDTLSServer {
         // illegal_parameter when there is no cached session.
         let serverHello = try makeServerHello(
             sessionID: try Self.randomData(32),
-            includeRenegotiationInfo: hello.extensions[65281] != nil,
-            includeExtendedMasterSecret: hello.extensions[23] != nil
+            includeRenegotiationInfo: hello.extensions[65281] != nil
         )
         var flight = [serverHello]
 
@@ -336,16 +334,14 @@ public actor HAPDTLSServer {
         flight.append(makeHandshakeMessage(type: 14, body: Data()))
 
         var datagram = Data()
-        for (index, handshake) in flight.enumerated() {
-            let record = nextEpoch0Record(type: 22, payload: handshake)
-            Self.dtlsLog.notice("HAPDTLS flight record \(index, privacy: .public) hex=\([UInt8](record).map { String(format: "%02x", $0) }.joined(), privacy: .public)")
-            datagram += record
+        for handshake in flight {
+            datagram += nextEpoch0Record(type: 22, payload: handshake)
         }
         phase = .awaitingClientKeyExchange
         return datagram
     }
 
-    private func makeServerHello(sessionID: Data, includeRenegotiationInfo: Bool = false, includeExtendedMasterSecret: Bool = false) throws -> Data {
+    private func makeServerHello(sessionID: Data, includeRenegotiationInfo: Bool = false) throws -> Data {
         guard let random = serverRandom else { throw HAPDTLSError.cryptoFailure }
         var body: [UInt8] = []
         Self.appendU16(Self.dtlsVersion, to: &body)
@@ -375,12 +371,9 @@ public actor HAPDTLSServer {
             Self.appendU16(1, to: &extensions)
             extensions.append(0)
         }
-        if includeExtendedMasterSecret {
-            // RFC 7627: echo the (empty) extended_master_secret
-            // extension when the ClientHello carried one.
-            Self.appendU16(23, to: &extensions)
-            Self.appendU16(0, to: &extensions)
-        }
+        // extended_master_secret (23) is deliberately not echoed: the
+        // master secret then uses the standard clientRandom +
+        // serverRandom derivation, which every client stack accepts.
         Self.appendU16(UInt16(extensions.count), to: &body)
         body += extensions
         return makeHandshakeMessage(type: 2, body: Data(body))
@@ -388,7 +381,9 @@ public actor HAPDTLSServer {
 
     private func makeCertificateMessage() throws -> Data {
         var body: [UInt8] = []
-        Self.appendU24(certificateDER.count, to: &body)
+        // The certificate_list length covers the per-certificate length
+        // prefix as well as the certificate itself.
+        Self.appendU24(certificateDER.count + 3, to: &body)
         Self.appendU24(certificateDER.count, to: &body)
         body += [UInt8](certificateDER)
         return makeHandshakeMessage(type: 11, body: Data(body))
@@ -451,7 +446,9 @@ public actor HAPDTLSServer {
             throw HAPDTLSError.keyAgreementFailed
         }
         guard sharedSecret.count == 32 else { throw HAPDTLSError.keyAgreementFailed }
-
+        // The extended_master_secret extension is deliberately not
+        // negotiated (see makeServerHello), so the standard
+        // clientRandom + serverRandom derivation applies.
         let derivedMaster = try Self.prf(
             secret: sharedSecret, label: "master secret",
             seed: clientRandom + serverRandom, length: 48
@@ -505,7 +502,7 @@ public actor HAPDTLSServer {
         }
         let plaintext: Data
         do {
-            plaintext = try Self.decryptGCM(key: key, salt: salt, epoch: 1, sequence: sequence, payload: payload)
+            plaintext = try Self.decryptGCM(key: key, salt: salt, type: 22, epoch: 1, sequence: sequence, payload: payload)
         } catch let error as HAPDTLSError {
             phase = .failed
             throw error
@@ -551,7 +548,7 @@ public actor HAPDTLSServer {
             throw HAPDTLSError.handshakeNotComplete
         }
         do {
-            return try Self.decryptGCM(key: key, salt: salt, epoch: 1, sequence: sequence, payload: payload)
+            return try Self.decryptGCM(key: key, salt: salt, type: 23, epoch: 1, sequence: sequence, payload: payload)
         } catch let error as HAPDTLSError {
             throw error
         } catch {
@@ -582,24 +579,59 @@ public actor HAPDTLSServer {
 
     private func nextEpoch1Record(type: UInt8, payload: Data, key: Data, salt: Data) throws -> Data {
         let sequence = writeSequenceEpoch1
+        // RFC 5246 §6.2.3.3: the AEAD additional data is
+        // seq_num + type + version + plaintext length (not the wire
+        // record header); the explicit nonce (epoch || sequence) is
+        // prepended to the ciphertext.
+        let explicitNonce = Self.explicitNonce(epoch: 1, sequence: sequence)
         let sealed = try AES.GCM.seal(
             payload,
             using: SymmetricKey(data: key),
-            nonce: try Self.gcmNonce(salt: salt, epoch: 1, sequence: sequence)
+            nonce: try Self.gcmNonce(salt: salt, epoch: 1, sequence: sequence),
+            authenticating: Self.aeadAdditionalData(type: type, epoch: 1, sequence: sequence, plaintextLength: payload.count)
         )
         writeSequenceEpoch1 &+= 1
-        return Self.record(type: type, epoch: 1, sequence: sequence, payload: Data(sealed.ciphertext + sealed.tag))
+        let header = Self.recordHeader(type: type, epoch: 1, sequence: sequence, length: explicitNonce.count + payload.count + 16)
+        return header + explicitNonce + Data(sealed.ciphertext + sealed.tag)
     }
 
-    private static func record(type: UInt8, epoch: UInt16, sequence: UInt64, payload: Data) -> Data {
+    private static func explicitNonce(epoch: UInt16, sequence: UInt64) -> Data {
+        var nonce: [UInt8] = []
+        appendU16(epoch, to: &nonce)
+        for shift in stride(from: 40, through: 0, by: -8) {
+            nonce.append(UInt8((sequence >> shift) & 0xff))
+        }
+        return Data(nonce)
+    }
+
+    private static func recordHeader(type: UInt8, epoch: UInt16, sequence: UInt64, length: Int) -> Data {
         var header: [UInt8] = [type]
         appendU16(dtlsVersion, to: &header)
         appendU16(epoch, to: &header)
         for shift in stride(from: 40, through: 0, by: -8) {
             header.append(UInt8((sequence >> shift) & 0xff))
         }
-        appendU16(UInt16(payload.count), to: &header)
-        return Data(header) + payload
+        appendU16(UInt16(length), to: &header)
+        return Data(header)
+    }
+
+    private static func record(type: UInt8, epoch: UInt16, sequence: UInt64, payload: Data) -> Data {
+        recordHeader(type: type, epoch: epoch, sequence: sequence, length: payload.count) + payload
+    }
+
+    // RFC 5246 §6.2.3.3 additional data: the 64-bit sequence number
+    // (epoch || sequence48), then type, version, and the plaintext
+    // length — distinct from the wire record header layout.
+    private static func aeadAdditionalData(type: UInt8, epoch: UInt16, sequence: UInt64, plaintextLength: Int) -> Data {
+        var aad: [UInt8] = []
+        appendU16(epoch, to: &aad)
+        for shift in stride(from: 40, through: 0, by: -8) {
+            aad.append(UInt8((sequence >> shift) & 0xff))
+        }
+        aad.append(type)
+        appendU16(dtlsVersion, to: &aad)
+        appendU16(UInt16(plaintextLength), to: &aad)
+        return Data(aad)
     }
 
     // RFC 5288: 12-byte nonce = salt[4] || nonce_explicit[8]; in DTLS
@@ -614,16 +646,24 @@ public actor HAPDTLSServer {
         return try AES.GCM.Nonce(data: Data(nonce))
     }
 
-    private static func decryptGCM(key: Data, salt: Data, epoch: UInt16, sequence: UInt64, payload: Data) throws -> Data {
-        guard payload.count >= 16 else { throw HAPDTLSError.decryptionFailed }
+    private static func decryptGCM(key: Data, salt: Data, type: UInt8, epoch: UInt16, sequence: UInt64, payload: Data) throws -> Data {
+        // RFC 5288: payload = explicit nonce (8) || ciphertext || tag (16).
+        guard payload.count >= 8 + 16 else { throw HAPDTLSError.decryptionFailed }
         let box: AES.GCM.SealedBox
         do {
+            // RFC 5288: the first 8 bytes are the peer's nonce_explicit,
+            // which need not equal epoch || sequence (it MAY be the
+            // sequence number; some stacks send a random value). Use
+            // the bytes as sent to build the nonce.
+            var nonce: [UInt8] = [UInt8](salt)
+            nonce += [UInt8](payload.prefix(8))
             box = try AES.GCM.SealedBox(
-                nonce: try gcmNonce(salt: salt, epoch: epoch, sequence: sequence),
-                ciphertext: payload.prefix(payload.count - 16),
+                nonce: try AES.GCM.Nonce(data: Data(nonce)),
+                ciphertext: payload.dropFirst(8).prefix(payload.count - 8 - 16),
                 tag: payload.suffix(16)
             )
-            return try AES.GCM.open(box, using: SymmetricKey(data: key))
+            let aad = aeadAdditionalData(type: type, epoch: epoch, sequence: sequence, plaintextLength: payload.count - 8 - 16)
+            return try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
         } catch let error as HAPDTLSError {
             throw error
         } catch {
@@ -730,23 +770,11 @@ public actor HAPDTLSServer {
 
     // MARK: PRF (RFC 5246 §2.11, SHA-256)
 
+    // RFC 5246 §2.11: the TLS 1.2 PRF is a single P_hash over the
+    // whole secret (the split-half XOR form is TLS 1.1 only).
     private static func prf(secret: Data, label: String, seed: Data, length: Int) throws -> Data {
         guard length > 0, !secret.isEmpty else { throw HAPDTLSError.cryptoFailure }
-        let secret1: Data
-        let secret2: Data
-        if secret.count % 2 == 1 {
-            secret1 = secret.prefix((secret.count + 1) / 2)
-            secret2 = secret.dropFirst((secret.count + 1) / 2)
-        } else {
-            secret1 = secret.prefix(secret.count / 2)
-            secret2 = secret.dropFirst(secret.count / 2)
-        }
-        let input = Data(label.utf8) + seed
-        let first = pHash(key: secret1, seed: input, length: length)
-        let second = pHash(key: secret2, seed: input, length: length)
-        var output = first
-        for index in first.indices { output[index] ^= second[index] }
-        return output
+        return pHash(key: secret, seed: Data(label.utf8) + seed, length: length)
     }
 
     private static func pHash(key: Data, seed: Data, length: Int) -> Data {
