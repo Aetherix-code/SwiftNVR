@@ -531,3 +531,4 @@ struct SQLiteHKSVIngestCredentialsStoreTests {
         #expect(HKSV1799RecordingHandler.hubTimeToBufferTime(ntpNow, latest: nil) == nil)
     }
 }
+
