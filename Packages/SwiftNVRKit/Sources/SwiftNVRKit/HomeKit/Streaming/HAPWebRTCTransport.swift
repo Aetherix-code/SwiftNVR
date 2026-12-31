@@ -112,6 +112,8 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     }
 
     private func handleInbound(_ datagram: Data, source: (address: String, port: UInt16)) async {
+        let head = datagram.prefix(4).map { String(format: "%02x", $0) }.joined()
+        Self.log.notice("WebRTC inbound from \(source.address, privacy: .public):\(source.port, privacy: .public) bytes=\(datagram.count, privacy: .public) head=\(head, privacy: .public)")
         // ICE connectivity checks arrive as STUN Binding requests; answer
         // them before anything reaches the DTLS layer.
         if !source.address.isEmpty, let password = lock.withLock({ icePassword }),

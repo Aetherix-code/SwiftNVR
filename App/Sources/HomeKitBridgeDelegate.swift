@@ -175,7 +175,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             switch request.characteristic.type {
             case "8053":
                 let response = await handler.solicitOffer(options: try HKSV1799SolicitOfferRequest(tlv: data).options)
-                let candidate = response.sdpOffer?.split(separator: "\n").first { $0.hasPrefix("a=candidate:") } ?? "-"
+                let candidate = response.sdpOffer?.components(separatedBy: .newlines).first { $0.hasPrefix("a=candidate:") } ?? "-"
                 homeKitDelegateLog.notice("WebRTC solicitOffer camera=\(cameraID, privacy: .public) status=\(response.status.rawValue, privacy: .public) session=\(response.sessionID?.uuidString ?? "-", privacy: .public) offer=\(response.sdpOffer != nil, privacy: .public) candidate=\(candidate, privacy: .public)")
                 return .success(.tlv8(response.encoded))
             case "8054":
