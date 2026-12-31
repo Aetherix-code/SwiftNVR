@@ -317,8 +317,7 @@ public actor HAPDTLSServer {
         let serverHello = try makeServerHello(
             sessionID: try Self.randomData(32),
             includeRenegotiationInfo: hello.extensions[65281] != nil,
-            includeExtendedMasterSecret: hello.extensions[23] != nil,
-            includeECPointFormat: hello.extensions[11] != nil
+            includeExtendedMasterSecret: hello.extensions[23] != nil
         )
         var flight = [serverHello]
 
@@ -346,7 +345,7 @@ public actor HAPDTLSServer {
         return datagram
     }
 
-    private func makeServerHello(sessionID: Data, includeRenegotiationInfo: Bool = false, includeExtendedMasterSecret: Bool = false, includeECPointFormat: Bool = false) throws -> Data {
+    private func makeServerHello(sessionID: Data, includeRenegotiationInfo: Bool = false, includeExtendedMasterSecret: Bool = false) throws -> Data {
         guard let random = serverRandom else { throw HAPDTLSError.cryptoFailure }
         var body: [UInt8] = []
         Self.appendU16(Self.dtlsVersion, to: &body)
@@ -362,18 +361,13 @@ public actor HAPDTLSServer {
         Self.appendU16(2, to: &useSRTP)
         Self.appendU16(Self.srtpProfile, to: &useSRTP)
         useSRTP.append(0) // empty use_mki
-        var groups: [UInt8] = []
-        Self.appendU16(2, to: &groups)
-        Self.appendU16(Self.curveID, to: &groups)
-        var algorithms: [UInt8] = []
-        Self.appendU16(2, to: &algorithms)
-        Self.appendU16(Self.signatureAlgorithm, to: &algorithms)
+        // Only use_srtp is echoed unconditionally: signature_algorithms
+        // and supported_groups must not appear in a ServerHello, and
+        // ec_point_format is not required.
         var extensions: [UInt8] = []
-        for (type, value) in [(14, useSRTP), (10, groups), (13, algorithms)] {
-            Self.appendU16(UInt16(type), to: &extensions)
-            Self.appendU16(UInt16(value.count), to: &extensions)
-            extensions += value
-        }
+        Self.appendU16(14, to: &extensions)
+        Self.appendU16(UInt16(useSRTP.count), to: &extensions)
+        extensions += useSRTP
         if includeRenegotiationInfo {
             // RFC 5746: echo an empty renegotiation_info extension when
             // the ClientHello carried one.
@@ -386,12 +380,6 @@ public actor HAPDTLSServer {
             // extension when the ClientHello carried one.
             Self.appendU16(23, to: &extensions)
             Self.appendU16(0, to: &extensions)
-        }
-        if includeECPointFormat {
-            // Echo ec_point_format advertising uncompressed points only.
-            Self.appendU16(11, to: &extensions)
-            Self.appendU16(1, to: &extensions)
-            extensions.append(0)
         }
         Self.appendU16(UInt16(extensions.count), to: &body)
         body += extensions

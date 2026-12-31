@@ -223,8 +223,8 @@ struct HAPDTLSTests {
         #expect(serverHello.sessionID.count == 32)
         #expect(serverHello.sessionID != Data(repeating: 0x11, count: 32))
         #expect(serverHello.extensions[14].map { u16([UInt8]($0), at: 2) } == 0x0001)
-        #expect(serverHello.extensions[10].map { u16([UInt8]($0), at: 2) } == 0x0017)
-        #expect(serverHello.extensions[13].map { u16([UInt8]($0), at: 2) } == 0x0403)
+        #expect(serverHello.extensions[10] == nil)
+        #expect(serverHello.extensions[13] == nil)
 
         let certificateBody = parseHandshake(records[1].payload).body
         let certificateBytes = [UInt8](certificateBody)
