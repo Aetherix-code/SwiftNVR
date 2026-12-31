@@ -2253,7 +2253,9 @@ public struct HKSV1799SolicitOfferOptions: Sendable, Equatable {
         let field = "Solicit Offer Options"
         let tlv = try HKSV1799TLV.decode(data, field: field)
         try HKSV1799TLV.validate(tlv, allowed: [0x01], field: field)
-        self.init(sframeEnabled: try HKSV1799TLV.requireBool(tlv, 0x01, "\(field).SFrame Enabled"))
+        // An empty options TLV (or a missing flag) leaves SFrame enabled:
+        // the accessory always offers an SFrame configuration.
+        self.init(sframeEnabled: try HKSV1799TLV.optionalBool(tlv, 0x01, "\(field).SFrame Enabled") ?? true)
     }
 
     public static func decode(_ data: Data) throws -> HKSV1799SolicitOfferOptions {
@@ -2279,9 +2281,13 @@ public struct HKSV1799SolicitOfferRequest: Sendable, Equatable {
         let field = "Solicit Offer Request"
         let tlv = try HKSV1799TLV.decode(data, field: field)
         try HKSV1799TLV.validate(tlv, allowed: [0x01], field: field)
-        self.init(options: try HKSV1799SolicitOfferOptions(
-            tlv: HKSV1799TLV.requireData(tlv, 0x01, "\(field).Options")
-        ))
+        // Hubs send an empty solicit (no type 1); treat it as default
+        // options instead of rejecting the write.
+        guard let optionsData = try HKSV1799TLV.optionalData(tlv, 0x01, "\(field).Options") else {
+            self.init(options: HKSV1799SolicitOfferOptions(sframeEnabled: true))
+            return
+        }
+        self.init(options: try HKSV1799SolicitOfferOptions(tlv: optionsData))
     }
 
     public static func decode(_ data: Data) throws -> HKSV1799SolicitOfferRequest {

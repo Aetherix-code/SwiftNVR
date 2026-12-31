@@ -175,6 +175,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             switch request.characteristic.type {
             case "8053":
                 let response = await handler.solicitOffer(options: try HKSV1799SolicitOfferRequest(tlv: data).options)
+                homeKitDelegateLog.notice("WebRTC solicitOffer camera=\(cameraID, privacy: .public) status=\(response.status.rawValue, privacy: .public) session=\(response.sessionID?.uuidString ?? "-", privacy: .public) offer=\(response.sdpOffer != nil, privacy: .public)")
                 return .success(.tlv8(response.encoded))
             case "8054":
                 let request = try HKSV1799ProvideAnswerRequest(tlv: data)
@@ -196,6 +197,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 return .failure(.unableToCommunicate)
             }
         } catch {
+            homeKitDelegateLog.notice("WebRTC write parse failed camera=\(cameraID, privacy: .public) char=\(request.characteristic.type, privacy: .public) hex=\(data.hexString, privacy: .public) error=\(error, privacy: .public)")
             return .failure(.invalidValueInRequest)
         }
     }

@@ -493,6 +493,10 @@ struct HKSV1799TypesTests {
     func solicitOffer() throws {
         let request = HKSV1799SolicitOfferRequest(options: HKSV1799SolicitOfferOptions(sframeEnabled: true))
         #expect(try HKSV1799SolicitOfferRequest.decode(request.encoded) == request)
+        // Hubs send an empty solicit (no type 1) and empty options; both
+        // decode to default options instead of failing.
+        #expect(try HKSV1799SolicitOfferRequest.decode(Data()).options.sframeEnabled)
+        #expect(try HKSV1799SolicitOfferRequest.decode(TLV8([TLV8.Item(type: 0x01, value: Data())]).encoded).options.sframeEnabled)
 
         let response = HKSV1799SolicitOfferResponse(
             sessionID: sensorUUID,
