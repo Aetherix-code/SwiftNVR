@@ -306,9 +306,10 @@ public actor HAPMultiTierHandler {
     }
 
     private func handleRTPStreamingControl(_ value: HAPCharacteristicValue?) async -> HKSV1799WriteOutcome {
-        guard case .tlv8(let data)? = value,
-              let command = try? HKSV1799RTPStreamingControlCommand(tlv: data) else {
-            multiTierLog.notice("MultiTier RTPStreamingControl parse failed camera=\(self.cameraID, privacy: .public) hex=\(data.map { String(format: "%02x", $0) }.joined(separator: " "), privacy: .public)")
+        let payload: Data?
+        if case .tlv8(let data)? = value { payload = data } else { payload = nil }
+        guard let data = payload, let command = try? HKSV1799RTPStreamingControlCommand(tlv: data) else {
+            multiTierLog.notice("MultiTier RTPStreamingControl parse failed camera=\(self.cameraID, privacy: .public) hex=\(payload?.map { String(format: "%02x", $0) }.joined(separator: " ") ?? "<non-tlv8>", privacy: .public)")
             return .failure(.invalidValueInRequest)
         }
         multiTierLog.notice("MultiTier RTPStreamingControl camera=\(self.cameraID, privacy: .public) session=\(command.sessionID.uuidString, privacy: .public) command=\(command.command.rawValue, privacy: .public) videoTier=\(String(describing: command.videoTier), privacy: .public) audioTier=\(String(describing: command.audioTier), privacy: .public)")
