@@ -109,6 +109,11 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
         }
         // Reading already began in init; start only records the peer.
         beginReading()
+        if let dest = lock.withLock({ destination }) {
+            Self.log.notice("WebRTC transport peer set to \(dest.address, privacy: .public):\(dest.port, privacy: .public) local=\(localAddress, privacy: .public):\(localPort, privacy: .public)")
+        } else {
+            Self.log.error("WebRTC transport peer unset: no host candidate in answer local=\(localAddress, privacy: .public):\(localPort, privacy: .public)")
+        }
     }
 
     private func handleInbound(_ datagram: Data, source: (address: String, port: UInt16)) async {
