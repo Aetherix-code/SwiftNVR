@@ -110,10 +110,17 @@ struct HAPSTUNTests {
         #expect(integrity == Data(expected))
         let fingerprint = [UInt8](try #require(attrs.first(where: { $0.type == 0x8028 })?.value))
         let fingerprintValue = UInt32(fingerprint[0]) << 24 | UInt32(fingerprint[1]) << 16 | UInt32(fingerprint[2]) << 8 | UInt32(fingerprint[3])
+        // Requests use the relay's final-length fingerprint rule.
         var fingerprintInput = Array(packet[..<(packet.count - 8)])
-        fingerprintInput[2] = UInt8((UInt16(fingerprintInput.count - 20) >> 8) & 0xFF)
-        fingerprintInput[3] = UInt8(UInt16(fingerprintInput.count - 20) & 0xFF)
+        let finalLength = UInt16(fingerprintInput.count - 20 + 8)
+        fingerprintInput[2] = UInt8((finalLength >> 8) & 0xFF)
+        fingerprintInput[3] = UInt8(finalLength & 0xFF)
         #expect(fingerprintValue == (HAPSTUN.crc32(Data(fingerprintInput)) ^ 0x55112233))
+    }
+
+    @Test("CRC-32 matches the standard check value for \"123456789\"")
+    func crc32CheckValue() {
+        #expect(HAPSTUN.crc32(Data("123456789".utf8)) == 0xCBF4_3926)
     }
 
     @Test("Non-Binding and malformed datagrams get no response")
