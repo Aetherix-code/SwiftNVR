@@ -167,6 +167,12 @@ public actor HAPDTLSServer {
     private static let dtlsLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
     public static let cipherSuite: UInt16 = 0xC02B // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
     public static let dtlsVersion: UInt16 = 0xFEFD // DTLS 1.2
+
+    /// DTLS 1.2 stacks commonly put 0xFEFF (the DTLS 1.0 marker) in
+    /// record headers and ClientHello bodies; accept both.
+    static func isSupportedVersion(_ version: UInt16) -> Bool {
+        version == 0xFEFD || version == 0xFEFF
+    }
     public static let curveID: UInt16 = 0x0017 // secp256r1
     public static let signatureAlgorithm: UInt16 = 0x0403 // ecdsa_secp256r1_sha256
     public static let srtpProfile: UInt16 = 0x0001 // SRTP_AES128_CM_HMAC_SHA1_80
@@ -236,7 +242,7 @@ public actor HAPDTLSServer {
             let epoch = Self.u16(bytes, at: offset + 3)
             let sequence = Self.u48(bytes, at: offset + 5)
             let length = Int(Self.u16(bytes, at: offset + 11))
-            guard version == Self.dtlsVersion else { throw HAPDTLSError.unsupportedVersion(version) }
+            guard Self.isSupportedVersion(version) else { throw HAPDTLSError.unsupportedVersion(version) }
             guard bytes.count - offset - 13 >= length else { throw HAPDTLSError.truncatedRecord }
             let payload = Data(bytes[(offset + 13)..<(offset + 13 + length)])
             offset += 13 + length
@@ -630,7 +636,7 @@ public actor HAPDTLSServer {
             return Array(bytes[offset..<(offset + count)])
         }
         let version = bytes.count >= 2 ? u16(bytes, at: 0) : 0
-        guard version == dtlsVersion else { throw HAPDTLSError.unsupportedVersion(version) }
+        guard isSupportedVersion(version) else { throw HAPDTLSError.unsupportedVersion(version) }
         _ = try take(2)
         let random = Data(try take(32))
         let sessionID = Data(try take(Int(try take(1)[0])))
