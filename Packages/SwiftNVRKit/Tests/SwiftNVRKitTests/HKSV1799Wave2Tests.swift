@@ -64,6 +64,7 @@ struct HKSV1799ProfileTests {
         )
     }
 
+
     @Test("17.99 accessory advertises services in the specified order")
     func serviceOrder() throws {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())

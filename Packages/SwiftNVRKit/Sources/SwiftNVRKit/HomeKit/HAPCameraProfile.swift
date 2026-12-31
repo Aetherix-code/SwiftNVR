@@ -838,7 +838,7 @@ public enum HAPCameraAccessoryBuilder {
             [
                 node.characteristic(HAPUUID.full("8013"), [.pairedWrite, .writeResponse], .tlv8),
                 node.characteristic(HAPUUID.full("8014"), [.pairedWrite, .writeResponse], .tlv8),
-                node.characteristic(HAPUUID.full("8015"), [.pairedRead, .notify], .uint32, value: .uint(0)),
+                node.characteristic(HAPUUID.full("8015"), [.pairedRead, .notify], .uint32, value: .uint(0), minValue: 0, maxValue: Double(UInt32.max), minStep: 1),
                 node.characteristic(HAPUUID.full("8016"), [.pairedRead, .pairedWrite], .tlv8),
                 node.characteristic(HAPUUID.full("8017"), [.pairedWrite], .tlv8),
             ]
