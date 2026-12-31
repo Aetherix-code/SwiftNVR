@@ -54,7 +54,7 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
                         continue
                     }
                     let request = HAPSTUN.bindingRequest(
-                        username: "\(localUfrag):\(remoteUfrag)",
+                        username: "\(remoteUfrag):\(localUfrag)",
                         remotePassword: remotePassword,
                         tieBreaker: tieBreaker
                     )

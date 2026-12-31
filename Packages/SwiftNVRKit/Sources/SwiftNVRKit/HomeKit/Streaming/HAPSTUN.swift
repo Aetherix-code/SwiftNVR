@@ -51,11 +51,9 @@ public enum HAPSTUN {
         appendAttribute(&response, type: xorMappedAddressType, value: addressValue)
 
         if let icePassword {
-            // MESSAGE-INTEGRITY covers the header (with the length set to
-            // include the integrity attribute itself) and all preceding
-            // attributes, per the libwebrtc convention the relay uses.
             // HMAC input includes the integrity attribute header (but not
-            // its value), with the header Length including the attribute.
+            // its value), with the header Length set to include the
+            // integrity attribute itself (libwebrtc convention).
             var integrityInput = response
             integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
             let lengthIncludingIntegrity = UInt16(integrityInput.count - 20 + 20)
@@ -89,8 +87,9 @@ public enum HAPSTUN {
     }
 
     /// Builds a Binding request for outbound ICE connectivity checks.
-    /// `username` is `localUfrag:remoteUfrag`; the request is signed with
-    /// the *remote* peer's ICE password, as RFC 5245 requires for checks.
+    /// `username` is supplied by the caller (the relay expects
+    /// `remoteUfrag:localUfrag`); the request is signed with the password
+    /// the caller supplies.
     public static func bindingRequest(username: String, remotePassword: String, tieBreaker: UInt64) -> Data {
         var packet = Data([
             UInt8(bindingRequestType >> 8), UInt8(bindingRequestType & 0xFF),
