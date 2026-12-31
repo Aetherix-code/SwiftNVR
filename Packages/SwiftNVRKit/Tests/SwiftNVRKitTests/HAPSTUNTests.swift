@@ -60,10 +60,9 @@ struct HAPSTUNTests {
             offset += 4 + ((value.count + 3) & ~3)
         }
         var input = Data([UInt8](response.prefix(integrityOffset)))
-        input.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
-        let lengthIncludingIntegrity = UInt16(input.count - 20 + 20)
-        input[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
-        input[3] = UInt8(lengthIncludingIntegrity & 0xFF)
+        let integrityPrefixLength = UInt16(input.count - 20)
+        input[2] = UInt8((integrityPrefixLength >> 8) & 0xFF)
+        input[3] = UInt8(integrityPrefixLength & 0xFF)
         var expected = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
         let keyBytes = [UInt8]("ice-password".utf8)
         keyBytes.withUnsafeBytes { key in
@@ -106,10 +105,9 @@ struct HAPSTUNTests {
             offset += 4 + ((value.count + 3) & ~3)
         }
         var input = Array(packet[..<integrityOffset])
-        input.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
-        let lengthIncludingIntegrity = UInt16(input.count - 20 + 20)
-        input[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
-        input[3] = UInt8(lengthIncludingIntegrity & 0xFF)
+        let integrityPrefixLength = UInt16(input.count - 20)
+        input[2] = UInt8((integrityPrefixLength >> 8) & 0xFF)
+        input[3] = UInt8(integrityPrefixLength & 0xFF)
         var expected = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
         let keyBytes = [UInt8]("remote-secret".utf8)
         keyBytes.withUnsafeBytes { key in

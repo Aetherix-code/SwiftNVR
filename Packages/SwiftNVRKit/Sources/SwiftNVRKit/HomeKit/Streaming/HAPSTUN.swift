@@ -51,14 +51,13 @@ public enum HAPSTUN {
         appendAttribute(&response, type: xorMappedAddressType, value: addressValue)
 
         if let icePassword {
-            // HMAC input includes the integrity attribute header (but not
-            // its value), with the header Length set to include the
-            // integrity attribute itself (libwebrtc convention).
+            // RFC 5389 §15.4: HMAC covers the message up to (excluding)
+            // the MESSAGE-INTEGRITY attribute, with the header Length
+            // set to that prefix length.
             var integrityInput = response
-            integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
-            let lengthIncludingIntegrity = UInt16(integrityInput.count - 20 + 20)
-            integrityInput[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
-            integrityInput[3] = UInt8(lengthIncludingIntegrity & 0xFF)
+            let prefixLength = UInt16(response.count - 20)
+            integrityInput[2] = UInt8((prefixLength >> 8) & 0xFF)
+            integrityInput[3] = UInt8(prefixLength & 0xFF)
             var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
             let keyBytes = [UInt8](icePassword.utf8)
             keyBytes.withUnsafeBytes { key in
@@ -113,11 +112,13 @@ public enum HAPSTUN {
             UInt8((tieBreaker >> 24) & 0xFF), UInt8((tieBreaker >> 16) & 0xFF),
             UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
         ]))
+        // RFC 5389 §15.4: HMAC covers the message up to (excluding)
+        // the MESSAGE-INTEGRITY attribute, with the header Length
+        // set to that prefix length.
         var integrityInput = packet
-        integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
-        let lengthIncludingIntegrity = UInt16(integrityInput.count - 20 + 20)
-        integrityInput[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
-        integrityInput[3] = UInt8(lengthIncludingIntegrity & 0xFF)
+        let prefixLength = UInt16(packet.count - 20)
+        integrityInput[2] = UInt8((prefixLength >> 8) & 0xFF)
+        integrityInput[3] = UInt8(prefixLength & 0xFF)
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
         let keyBytes = [UInt8](remotePassword.utf8)
         keyBytes.withUnsafeBytes { key in
