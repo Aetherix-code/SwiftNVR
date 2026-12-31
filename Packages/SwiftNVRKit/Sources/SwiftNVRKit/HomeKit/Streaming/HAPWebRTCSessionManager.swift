@@ -1,5 +1,6 @@
 import CoreMedia
 import Foundation
+import os
 
 // MARK: - Offer options
 
@@ -147,6 +148,7 @@ public final class HAPWebRTCNullTransport: HAPWebRTCTransport, @unchecked Sendab
 /// rather than `privacyModeActive` (1): the manager only knows the global
 /// Streaming Enabled flag, not privacy-mode state.
 public actor HAPWebRTCSessionManager {
+    private static let log = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
     public enum State: Sendable, Equatable {
         case new
         case solicited
@@ -252,6 +254,7 @@ public actor HAPWebRTCSessionManager {
         let ufrag = Self.randomCredential(length: 8)
         let pwd = Self.randomCredential(length: 24)
         transport.configureICE(password: pwd)
+        Self.log.notice("WebRTC solicit transport local=\(transport.localAddress, privacy: .public):\(transport.localPort, privacy: .public) candidates=\(HAPWebRTCICE.gatherHostCandidates(localAddress: transport.localAddress, port: transport.localPort).count, privacy: .public)")
         let sessionID = UUID()
         let offer = HAPWebRTCSDP.buildOffer(
             tier: tier,
