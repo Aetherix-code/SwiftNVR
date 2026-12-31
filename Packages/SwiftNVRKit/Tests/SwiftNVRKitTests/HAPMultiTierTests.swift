@@ -220,10 +220,10 @@ struct HAPMultiTierTierTests {
         #expect(tiers.tiers.map(\.targetBitrateKbps) == [4500, 1700, 180])
     }
 
-    @Test("1080p H.264 tiers use the H.264 codec")
+    @Test("1080p H.264 source still advertises H.265 live tiers")
     func tiers1080H264() throws {
         let tiers = HAPCameraAccessoryBuilder.hksv1799SupportedVideoStreamTiers(spec: spec(resolution: "1920×1080", codec: "H.264"))
-        #expect(tiers.codec == .h264)
+        #expect(tiers.codec == .h265)
         #expect(tiers.tiers.map { "\($0.width)×\($0.height)" } == ["1920×1080", "1280×720", "640×360"])
     }
 
@@ -265,7 +265,7 @@ struct HAPMultiTierTierTests {
             Issue.record("8043 has no base64 value"); return
         }
         let decoded = try HKSV1799SupportedVideoStreamTiers(tlv: data)
-        #expect(decoded.codec == .h264)
+        #expect(decoded.codec == .h265)
         #expect(decoded.tiers.map(\.id) == [1, 2, 3])
         let sensorChar = try #require(service.characteristics.first(where: { $0.type == "805B" }))
         guard case .string(let sensorBase64)? = sensorChar.value, let sensorData = Data(base64Encoded: sensorBase64) else {
@@ -310,6 +310,25 @@ struct HAPMultiTierStreamerTests {
             audioSRTPKeys: audioKeys,
             transport: transport
         )
+    }
+
+    @Test("pass-through requires tier codec to match the native source codec")
+    func passThroughRequiresCodecMatch() {
+        let tier = HKSV1799VideoStreamTier(id: 1, quality: .high, targetBitrateKbps: 4500, width: 3840, height: 2160, frameRate: 30)
+        func configuration(nativeCodec: HKSV1799VideoCodec) -> HAPMultiTierStreamerConfiguration {
+            HAPMultiTierStreamerConfiguration(
+                videoTier: tier,
+                audioTier: nil,
+                codec: .h265,
+                nativeWidth: 3840, nativeHeight: 2160,
+                nativeCodec: nativeCodec,
+                videoSSRC: 1111, audioSSRC: 2222
+            )
+        }
+        // H.265 source at native resolution passes through; an H.264 source
+        // must transcode even though the resolution matches.
+        #expect(configuration(nativeCodec: .h265).isPassThrough)
+        #expect(!configuration(nativeCodec: .h264).isPassThrough)
     }
 
     @Test("pass-through packetizes keyframes and waits for one before deltas")

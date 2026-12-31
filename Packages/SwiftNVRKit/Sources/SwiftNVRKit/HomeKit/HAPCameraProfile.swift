@@ -380,23 +380,30 @@ public enum HAPCameraAccessoryBuilder {
         ]).encoded
     }
 
-    /// Video codec advertised for a 17.99 camera: HEVC when the camera's codec string
-    /// mentions H.265/HEVC, H.264 otherwise.
-    public static func hksv1799VideoCodec(forCodec codec: String) -> HKSV1799VideoCodec {
+    /// Codec of the camera's native capture stream: HEVC when the camera's codec
+    /// string mentions H.265/HEVC, H.264 otherwise. Used to decide pass-through
+    /// vs. transcode in the live paths; recording buffers stay source-codec.
+    public static func hksv1799SourceVideoCodec(forCodec codec: String) -> HKSV1799VideoCodec {
         let lowered = codec.lowercased()
         return lowered.contains("265") || lowered.contains("hevc") ? .h265 : .h264
     }
 
-    public static func hksv1799VideoCodec(for spec: HAPCameraAccessorySpec) -> HKSV1799VideoCodec {
-        hksv1799VideoCodec(forCodec: spec.codec)
+    public static func hksv1799SourceVideoCodec(for spec: HAPCameraAccessorySpec) -> HKSV1799VideoCodec {
+        hksv1799SourceVideoCodec(forCodec: spec.codec)
     }
+
+    /// Live video codec for 17.99 cameras: always H.265. A camera sourcing H.265
+    /// passes through natively; a camera sourcing H.264 is decoded and
+    /// re-encoded to H.265 by the live paths (multi-tier / WebRTC).
+    public static let hksv1799LiveVideoCodec: HKSV1799VideoCodec = .h265
 
     /// Supported Video Stream Tiers (`8043`) for a 17.99 camera: the derived
     /// `hksv1799VideoTiers(from:)` ladder, numbered 1...n in high-to-low order with
     /// payload type 99 and target bitrate taken from the guide's average bitrate.
+    /// Live tiers are always H.265 (see `hksv1799LiveVideoCodec`).
     public static func hksv1799SupportedVideoStreamTiers(spec: HAPCameraAccessorySpec) -> HKSV1799SupportedVideoStreamTiers {
         HKSV1799SupportedVideoStreamTiers(
-            codec: hksv1799VideoCodec(for: spec),
+            codec: hksv1799LiveVideoCodec,
             payloadType: HKSV1799Identifiers.videoPayloadType,
             tiers: hksv1799VideoTiers(from: spec.streaming).enumerated().map { index, tier in
                 HKSV1799VideoStreamTier(
@@ -647,31 +654,9 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(information)
 
-        // Classic RTP live view, identical slots to the classic profile.
-        let streamingStatus = TLV8([TLV8.Item(type: 0x01, value: Data([0x00]))]).encoded
-        let streamingStatusValue = streamingStatus.base64EncodedString()
-        let videoConfigurationValue = supportedVideoStreamConfiguration(spec.streaming).base64EncodedString()
-        let audioConfigurationValue = supportedAudioStreamConfiguration(spec.streaming).base64EncodedString()
-        let rtpConfigurationValue = supportedRTPConfiguration(cryptoSuites: spec.streaming.srtpCryptoSuites).base64EncodedString()
-        let streamCount = max(1, min(spec.streamCount, 16))
-        func makeRTPStreamService() -> HAPService {
-            builder.service(HAPServiceType.cameraRTPStreamManagement) { node in
-                [
-                    node.characteristic(
-                        HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
-                        value: .int(1), minValue: 0, maxValue: 1, minStep: 1
-                    ),
-                    node.characteristic(HAPCharacteristicType.streamingStatus, [.pairedRead, .notify], .tlv8, value: .string(streamingStatusValue)),
-                    node.characteristic(HAPCharacteristicType.supportedVideoStreamConfiguration, [.pairedRead], .tlv8, value: .string(videoConfigurationValue)),
-                    node.characteristic(HAPCharacteristicType.supportedAudioStreamConfiguration, [.pairedRead], .tlv8, value: .string(audioConfigurationValue)),
-                    node.characteristic(HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8, value: .string(rtpConfigurationValue)),
-                    node.characteristic(HAPCharacteristicType.selectedRTPStreamConfiguration, [.pairedRead, .pairedWrite], .tlv8),
-                    node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite], .tlv8),
-                ]
-            }
-        }
-        services.append(makeRTPStreamService())
-
+        // Live view is multi-tier (8031) / WebRTC (8033) only: the classic
+        // Camera RTP Stream Management services are H.264-only, so 17.99
+        // cameras do not advertise them.
         let microphone = builder.service(HAPServiceType.microphone) { node in
             [
                 node.characteristic(HAPCharacteristicType.mute, [.pairedRead, .pairedWrite, .notify], .bool, value: .bool(false)),
@@ -853,12 +838,6 @@ public enum HAPCameraAccessoryBuilder {
             ]
         }
         services.append(webRTC)
-
-        if streamCount > 1 {
-            for _ in 1..<streamCount {
-                services.append(makeRTPStreamService())
-            }
-        }
 
         if spec.isDoorbell {
             let speaker = builder.service(HAPServiceType.speaker) { node in
