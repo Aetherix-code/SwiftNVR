@@ -985,6 +985,7 @@ final class AppModel {
             let cameraIDs = Self.cameraIDByAID(in: accessoryDatabase)
             var hksv1799Handlers: [String: HKSV1799RecordingHandler] = [:]
             var multiTierHandlers: [String: HAPMultiTierHandler] = [:]
+            var webRTCHandlers: [String: HAPWebRTCHandler] = [:]
             var hksv1799SensorSizes: [String: (width: Int, height: Int)] = [:]
             for camera in cameras where camera.homeKitEnabled && camera.hksvVersion == .new17_99 {
                 let size = HAPLegacyStreamingProfile.parseResolution(camera.resolution)
@@ -1008,6 +1009,11 @@ final class AppModel {
                     codec: camera.codec
                 )
                 multiTierHandlers[camera.id] = HAPMultiTierHandler(spec: spec, sensorUUID: sensorUUID)
+                webRTCHandlers[camera.id] = HAPWebRTCHandler(
+                    spec: spec,
+                    sensorUUID: sensorUUID,
+                    localAddressProvider: { HAPNetwork.localIPv4Addresses().first ?? "127.0.0.1" }
+                )
                 hksv1799SensorSizes[camera.id] = (width: width, height: height)
             }
             let mediaRouter = homeKitMediaRouter
@@ -1071,7 +1077,8 @@ final class AppModel {
                     return url
                 },
                 hksv1799Handlers: hksv1799Handlers,
-                multiTierHandlers: multiTierHandlers
+                multiTierHandlers: multiTierHandlers,
+                webRTCHandlers: webRTCHandlers
             )
             let port = UInt16(clamping: homeKitBridge.port)
             let configuration = HAPServerConfiguration(name: homeKitBridge.name, port: port, maxPairings: 16)
@@ -1360,6 +1367,7 @@ final class AppModel {
             router.handleVideo(cameraID: cameraID, frame: frame)
             delegate?.feed1799Video(cameraID: cameraID, frame: frame)
             delegate?.feedMultiTierVideo(cameraID: cameraID, frame: frame)
+            delegate?.feedWebRTCVideo(cameraID: cameraID, frame: frame)
         }
         // Decoded frames feed the live-view transcoder (when a HomeKit live stream is active)
         // and the HKSV recording pipeline (when recording is armed), sharing one scaled frame
@@ -1372,12 +1380,14 @@ final class AppModel {
                 hksv: recorder
             )
             delegate?.feedMultiTierDecoded(cameraID: cameraID, frame: DecodedVideoFrame(pixelBuffer: pixelBuffer, timestamp: timestamp))
+            delegate?.feedWebRTCDecoded(cameraID: cameraID, frame: DecodedVideoFrame(pixelBuffer: pixelBuffer, timestamp: timestamp))
         }
         pipeline.setAudioTap { tap in
             router.handleAudio(cameraID: cameraID, tap: tap)
             recorder?.feed(audio: tap.chunk, timestamp: tap.timestamp)
             delegate?.feed1799Audio(cameraID: cameraID, tap: tap)
             delegate?.feedMultiTierAudio(cameraID: cameraID, tap: tap)
+            delegate?.feedWebRTCAudio(cameraID: cameraID, tap: tap)
         }
     }
 

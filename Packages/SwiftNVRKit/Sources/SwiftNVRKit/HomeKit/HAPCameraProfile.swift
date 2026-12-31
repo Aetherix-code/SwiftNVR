@@ -824,6 +824,36 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(multiTierRTP)
 
+        // Camera WebRTC Stream Management (8033): solicit-offer / provide-answer /
+        // streaming control / reoffer / update-session, session count, tiers and
+        // Streaming Enabled. Handled by HAPWebRTCHandler.
+        let webRTC = builder.service(HAPUUID.full("8033")) { node in
+            [
+                node.characteristic("8053", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("8054", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("8056", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("8057", [.pairedRead, .notify], .uint8, value: .int(0), minValue: 0, maxValue: 255, minStep: 1),
+                node.characteristic("8058", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("805C", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(
+                    "8059", [.pairedRead, .notify], .tlv8,
+                    value: .string(hksv1799SupportedVideoStreamTiers(spec: spec).encoded.base64EncodedString())
+                ),
+                node.characteristic(
+                    "805A", [.pairedRead, .notify], .tlv8,
+                    value: .string(hksv1799SupportedAudioStreamTiers().encoded.base64EncodedString())
+                ),
+                node.characteristic(
+                    "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
+                ),
+                node.characteristic(
+                    "805B", [.pairedRead], .data,
+                    value: .string(HAPUUIDBytes.data(from: sensorUUID(forCameraID: spec.id)).base64EncodedString())
+                ),
+            ]
+        }
+        services.append(webRTC)
+
         if streamCount > 1 {
             for _ in 1..<streamCount {
                 services.append(makeRTPStreamService())

@@ -1,0 +1,150 @@
+import Foundation
+import Darwin
+
+public enum HAPWebRTCTransportError: Error, Sendable {
+    case socketFailed
+}
+
+/// DTLS-SRTP transport for one WebRTC session: a single bound UDP socket
+/// carrying DTLS (handshake + application data), with outbound RTP protected
+/// by SRTP using the server-side keys derived by `HAPDTLSServer` (RFC 5764
+/// exporter). Inbound application data (peer SRTP, e.g. talkback) is
+/// decrypted by the DTLS layer and currently dropped — talkback receive is
+/// out of scope for this send-only live-view implementation.
+public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
+    public let fingerprintSHA256: String
+    public let localAddress: String
+    public let localPort: UInt16
+
+    private let lock = NSLock()
+    private var socketFD: Int32 = -1
+    private var readSource: DispatchSourceRead?
+    private let dtls: HAPDTLSServer
+    private var srtp: HAPSRTPContext?
+    private var destination: (address: String, port: UInt16)?
+    private var started = false
+
+    public init(localAddress: String) throws {
+        let dtls = try HAPDTLSServer()
+        self.dtls = dtls
+        self.fingerprintSHA256 = dtls.fingerprintSHA256
+        self.localAddress = localAddress
+        let fd = socket(AF_INET, SOCK_DGRAM, 0)
+        guard fd >= 0 else { throw HAPWebRTCTransportError.socketFailed }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        guard inet_pton(AF_INET, localAddress, &addr.sin_addr) == 1 else {
+            close(fd)
+            throw HAPWebRTCTransportError.socketFailed
+        }
+        guard bind(fd, withUnsafePointer(to: &addr) { UnsafeRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 else {
+            close(fd)
+            throw HAPWebRTCTransportError.socketFailed
+        }
+        var bound = sockaddr_in()
+        var boundLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+        guard getsockname(fd, withUnsafeMutablePointer(to: &bound) { UnsafeMutableRawPointer($0).assumingMemoryBound(to: sockaddr.self) }, &boundLength) == 0 else {
+            close(fd)
+            throw HAPWebRTCTransportError.socketFailed
+        }
+        self.socketFD = fd
+        self.localPort = UInt16(bigEndian: bound.sin_port)
+    }
+
+    deinit {
+        stopSync()
+    }
+
+    public func start(peer: HAPWebRTCPeer) async throws {
+        lock.withLock {
+            guard !started else { return }
+            started = true
+            // Peer destination: first host candidate in the answer.
+            if let candidate = peer.candidates.first(where: { $0.candidate.contains(" typ host") }) ?? peer.candidates.first {
+                let parts = candidate.candidate.split(separator: " ").map(String.init)
+                if parts.count >= 6, let port = UInt16(parts[5]) {
+                    destination = (parts[4], port)
+                }
+            }
+        }
+        let source = DispatchSource.makeReadSource(fileDescriptor: socketFD, queue: .global(qos: .userInitiated))
+        lock.withLock { readSource = source }
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            var buffer = [UInt8](repeating: 0, count: 65_535)
+            let count = recv(socketFD, &buffer, buffer.count, 0)
+            guard count > 0 else { return }
+            let datagram = Data(buffer.prefix(count))
+            Task { await self.handleInbound(datagram) }
+        }
+        source.resume()
+    }
+
+    private func handleInbound(_ datagram: Data) async {
+        let wasComplete = await dtls.isHandshakeComplete
+        guard let outgoing = try? await dtls.handleDatagram(datagram) else { return }
+        if wasComplete {
+            // Decrypted inbound SRTP (talkback receive is out of scope).
+            return
+        }
+        for packet in outgoing {
+            sendRaw(packet)
+        }
+        if !wasComplete, await dtls.isHandshakeComplete, let pair = await dtls.srtpKeys {
+            lock.withLock {
+                srtp = HAPSRTPContext(keys: pair.server)
+            }
+        }
+    }
+
+    public func send(_ datagram: Data) async {
+        let (fd, destination) = lock.withLock { (socketFD, destination) }
+        guard fd >= 0, let destination else { return }
+        let protected: Data
+        do {
+            protected = try lock.withLock { () throws -> Data in
+                guard var context = srtp else { throw HAPDTLSError.handshakeNotComplete }
+                let out = try context.protect(datagram)
+                srtp = context
+                return out
+            }
+        } catch {
+            return
+        }
+        guard let record = try? await dtls.sendApplicationData(protected) else { return }
+        sendRaw(record, to: destination, fd: fd)
+    }
+
+    public func stop() async {
+        stopSync()
+    }
+
+    private func stopSync() {
+        lock.withLock {
+            readSource?.cancel()
+            readSource = nil
+            if socketFD >= 0 {
+                close(socketFD)
+                socketFD = -1
+            }
+            started = false
+        }
+    }
+
+    private func sendRaw(_ data: Data, to destination: (address: String, port: UInt16)? = nil, fd: Int32? = nil) {
+        let (target, descriptor) = lock.withLock { (destination ?? self.destination, fd ?? socketFD) }
+        guard let target, descriptor >= 0 else { return }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = target.port.bigEndian
+        guard inet_pton(AF_INET, target.address, &addr.sin_addr) == 1 else { return }
+        data.withUnsafeBytes { bytes in
+            _ = withUnsafePointer(to: &addr) { pointer in
+                sendto(descriptor, bytes.baseAddress, data.count, 0, UnsafeRawPointer(pointer).assumingMemoryBound(to: sockaddr.self), socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+    }
+}
