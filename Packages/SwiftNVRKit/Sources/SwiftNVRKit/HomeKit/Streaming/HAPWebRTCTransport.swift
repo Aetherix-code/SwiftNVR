@@ -14,6 +14,7 @@ public enum HAPWebRTCTransportError: Error, Sendable {
 /// out of scope for this send-only live-view implementation.
 public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private static let log = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
+    private static var loggedFirstRequest = false
     public let fingerprintSHA256: String
     public let localAddress: String
     public let localPort: UInt16
@@ -53,10 +54,14 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
                         continue
                     }
                     let request = HAPSTUN.bindingRequest(
-                        username: "\(remoteUfrag):\(localUfrag)",
+                        username: "\(localUfrag):\(remoteUfrag)",
                         remotePassword: remotePassword,
                         tieBreaker: tieBreaker
                     )
+                    if !Self.loggedFirstRequest {
+                        Self.loggedFirstRequest = true
+                        Self.log.notice("WebRTC first ICE check hex=\([UInt8](request).map { String(format: "%02x", $0) }.joined(), privacy: .public) localUfrag=\(localUfrag, privacy: .public) remoteUfrag=\(remoteUfrag, privacy: .public) password=\(remotePassword, privacy: .public)")
+                    }
                     self.sendRaw(request, to: destination)
                     try? await Task.sleep(for: .milliseconds(200))
                 }
