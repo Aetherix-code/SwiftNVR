@@ -235,6 +235,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     }
 
     func readCharacteristic(_ request: HAPCharacteristicReadRequest) async -> HAPCharacteristicReadResult {
+        homeKitDelegateLog.notice("HAP read aid=\(request.aid, privacy: .public) iid=\(request.iid, privacy: .public) char=\(request.characteristic.type, privacy: .public)")
         // HAP 9.75: event-only ProgrammableSwitchEvent reads always return null for IP accessories.
         if request.characteristic.type == HAPCharacteristicType.programmableSwitchEvent {
             return .successNull
@@ -297,6 +298,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     }
 
     func writeCharacteristic(_ request: HAPCharacteristicWriteRequest) async -> HAPCharacteristicWriteResult {
+        homeKitDelegateLog.notice("HAP write aid=\(request.aid, privacy: .public) iid=\(request.iid, privacy: .public) char=\(request.characteristic.type, privacy: .public) value=\(String(describing: request.value), privacy: .public)")
         if let cameraID = cameraIDByAID[request.aid], let handler = hksv1799Handlers[cameraID],
            let service = serviceType(aid: request.aid, iid: request.iid) {
             let outcome = await handler.handleWrite(serviceType: service, characteristic: request.characteristic, value: request.value, responseRequested: request.responseRequested)
