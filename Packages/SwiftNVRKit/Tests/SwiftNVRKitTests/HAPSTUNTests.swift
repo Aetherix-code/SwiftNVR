@@ -60,10 +60,9 @@ struct HAPSTUNTests {
             offset += 4 + ((value.count + 3) & ~3)
         }
         var input = Data([UInt8](response.prefix(integrityOffset)))
-        input.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
-        let integrityPrefixLength = UInt16(input.count - 24)
-        input[2] = UInt8((integrityPrefixLength >> 8) & 0xFF)
-        input[3] = UInt8(integrityPrefixLength & 0xFF)
+        let lengthIncludingIntegrity = UInt16(input.count - 20 + 24)
+        input[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
+        input[3] = UInt8(lengthIncludingIntegrity & 0xFF)
         var expected = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
         let keyBytes = [UInt8]("ice-password".utf8)
         keyBytes.withUnsafeBytes { key in
@@ -93,7 +92,7 @@ struct HAPSTUNTests {
         let priority = [UInt8](try #require(attrs.first(where: { $0.type == 0x0024 })?.value))
         #expect(priority.count == 4)
         let priorityValue = UInt32(priority[0]) << 24 | UInt32(priority[1]) << 16 | UInt32(priority[2]) << 8 | UInt32(priority[3])
-        #expect(priorityValue == ((126 << 24) | (65535 << 13) | ((256 - 1) << 8) | 255))
+        #expect(priorityValue == ((110 << 24) | (65535 << 13) | ((256 - 1) << 8) | 255))
         let controlling = [UInt8](try #require(attrs.first(where: { $0.type == 0x8029 })?.value))
         #expect(controlling.count == 8)
         #expect(controlling == [1, 2, 3, 4, 5, 6, 7, 8])
@@ -106,10 +105,9 @@ struct HAPSTUNTests {
             offset += 4 + ((value.count + 3) & ~3)
         }
         var input = Array(packet[..<integrityOffset])
-        input.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
-        let integrityPrefixLength = UInt16(input.count - 24)
-        input[2] = UInt8((integrityPrefixLength >> 8) & 0xFF)
-        input[3] = UInt8(integrityPrefixLength & 0xFF)
+        let lengthIncludingIntegrity = UInt16(input.count - 20 + 24)
+        input[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
+        input[3] = UInt8(lengthIncludingIntegrity & 0xFF)
         var expected = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
         let keyBytes = [UInt8]("remote-secret".utf8)
         keyBytes.withUnsafeBytes { key in

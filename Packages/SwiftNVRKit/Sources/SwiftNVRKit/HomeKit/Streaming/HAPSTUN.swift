@@ -51,14 +51,12 @@ public enum HAPSTUN {
         appendAttribute(&response, type: xorMappedAddressType, value: addressValue)
 
         if let icePassword {
-            // HMAC input includes the integrity attribute header (but
-            // not its value), with the header Length set to the prefix
-            // length (excluding the attribute).
+            // As aioice does: HMAC over the prefix only, with the header
+            // Length set to include the integrity attribute (+24).
             var integrityInput = response
-            integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
-            let prefixLength = UInt16(response.count - 20)
-            integrityInput[2] = UInt8((prefixLength >> 8) & 0xFF)
-            integrityInput[3] = UInt8(prefixLength & 0xFF)
+            let lengthIncludingIntegrity = UInt16(response.count - 20 + 24)
+            integrityInput[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
+            integrityInput[3] = UInt8(lengthIncludingIntegrity & 0xFF)
             var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
             let keyBytes = [UInt8](icePassword.utf8)
             keyBytes.withUnsafeBytes { key in
@@ -98,9 +96,10 @@ public enum HAPSTUN {
         ])
         packet.append(contentsOf: HAPCrypto.randomBytes(12))
         appendAttribute(&packet, type: 0x0006, value: Data(username.utf8))
-        // PRIORITY (RFC 5245 §4.7.2): host candidate, local preference
-        // 65535, component 1. The relay rejects checks without it.
-        let priority: UInt32 = (126 << 24) | (65535 << 13) | ((256 - 1) << 8) | 255
+        // PRIORITY (RFC 5245 §4.1.2.1): peer-reflexive type preference
+        // 110, local preference 65535, component 1, as aioice sends.
+        // The relay rejects checks without it.
+        let priority: UInt32 = (110 << 24) | (65535 << 13) | ((256 - 1) << 8) | 255
         appendAttribute(&packet, type: 0x0024, value: Data([
             UInt8((priority >> 24) & 0xFF), UInt8((priority >> 16) & 0xFF),
             UInt8((priority >> 8) & 0xFF), UInt8(priority & 0xFF),
@@ -113,14 +112,12 @@ public enum HAPSTUN {
             UInt8((tieBreaker >> 24) & 0xFF), UInt8((tieBreaker >> 16) & 0xFF),
             UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
         ]))
-        // HMAC input includes the integrity attribute header (but not
-        // its value), with the header Length set to the prefix length
-        // (excluding the attribute).
+        // As aioice does: HMAC over the prefix only, with the header
+        // Length set to include the integrity attribute (+24).
         var integrityInput = packet
-        integrityInput.append(contentsOf: [0x00, 0x08, 0x00, 0x14])
-        let prefixLength = UInt16(packet.count - 20)
-        integrityInput[2] = UInt8((prefixLength >> 8) & 0xFF)
-        integrityInput[3] = UInt8(prefixLength & 0xFF)
+        let lengthIncludingIntegrity = UInt16(packet.count - 20 + 24)
+        integrityInput[2] = UInt8((lengthIncludingIntegrity >> 8) & 0xFF)
+        integrityInput[3] = UInt8(lengthIncludingIntegrity & 0xFF)
         var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
         let keyBytes = [UInt8](remotePassword.utf8)
         keyBytes.withUnsafeBytes { key in
