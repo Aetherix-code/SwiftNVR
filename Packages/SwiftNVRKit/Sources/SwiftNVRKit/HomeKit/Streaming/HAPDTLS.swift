@@ -332,6 +332,7 @@ public actor HAPDTLSServer {
         for handshake in flight {
             datagram += nextEpoch0Record(type: 22, payload: handshake)
         }
+        Self.dtlsLog.notice("HAPDTLS server flight hex=\([UInt8](datagram).map { String(format: "%02x", $0) }.joined(), privacy: .public)")
         phase = .awaitingClientKeyExchange
         return datagram
     }
