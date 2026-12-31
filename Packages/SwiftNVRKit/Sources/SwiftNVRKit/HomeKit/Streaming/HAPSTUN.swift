@@ -84,7 +84,43 @@ public enum HAPSTUN {
         return response
     }
 
-    private static func appendAttribute(_ packet: inout Data, type: UInt16, value: Data) {
+    /// Builds a Binding request for outbound ICE connectivity checks.
+    /// `username` is `localUfrag:remoteUfrag`; the request is signed with
+    /// the *remote* peer's ICE password, as RFC 5245 requires for checks.
+    public static func bindingRequest(username: String, remotePassword: String) -> Data {
+        var packet = Data([
+            UInt8(bindingRequestType >> 8), UInt8(bindingRequestType & 0xFF),
+            0, 0, // length, patched below
+            UInt8((magicCookie >> 24) & 0xFF), UInt8((magicCookie >> 16) & 0xFF), UInt8((magicCookie >> 8) & 0xFF), UInt8(magicCookie & 0xFF),
+        ])
+        packet.append(contentsOf: HAPCrypto.randomBytes(12))
+        appendAttribute(&packet, type: 0x0006, value: Data(username.utf8))
+        var integrityInput = packet
+        let lengthBeforeIntegrity = UInt16(packet.count - 20)
+        integrityInput[2] = UInt8((lengthBeforeIntegrity >> 8) & 0xFF)
+        integrityInput[3] = UInt8(lengthBeforeIntegrity & 0xFF)
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
+        let keyBytes = [UInt8](remotePassword.utf8)
+        keyBytes.withUnsafeBytes { key in
+            integrityInput.withUnsafeBytes { message in
+                CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA1), key.baseAddress, key.count, message.baseAddress, integrityInput.count, &digest)
+            }
+        }
+        appendAttribute(&packet, type: messageIntegrityType, value: Data(digest))
+        let prefixLength = UInt16(packet.count - 20)
+        packet[2] = UInt8((prefixLength >> 8) & 0xFF)
+        packet[3] = UInt8(prefixLength & 0xFF)
+        let fingerprint = crc32(packet) ^ fingerprintXOR
+        appendAttribute(&packet, type: fingerprintType, value: Data([
+            UInt8((fingerprint >> 24) & 0xFF), UInt8((fingerprint >> 16) & 0xFF), UInt8((fingerprint >> 8) & 0xFF), UInt8(fingerprint & 0xFF),
+        ]))
+        let totalLength = UInt16(packet.count - 20)
+        packet[2] = UInt8((totalLength >> 8) & 0xFF)
+        packet[3] = UInt8(totalLength & 0xFF)
+        return packet
+    }
+
+    static func appendAttribute(_ packet: inout Data, type: UInt16, value: Data) {
         packet.append(UInt8(type >> 8))
         packet.append(UInt8(type & 0xFF))
         packet.append(UInt8(value.count >> 8))

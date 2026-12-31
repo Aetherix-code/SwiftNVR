@@ -74,6 +74,8 @@ public protocol HAPWebRTCTransport: Sendable {
     var localPort: UInt16 { get }
     /// Sets the ICE password used to sign STUN Binding responses.
     func configureICE(password: String)
+    /// Sends outbound Binding requests to the peer until a response arrives.
+    func beginICEChecks(localUfrag: String, remoteUfrag: String, remotePassword: String)
     func start(peer: HAPWebRTCPeer) async throws
     func send(_ datagram: Data) async
     func stop() async
@@ -102,6 +104,8 @@ public final class HAPWebRTCNullTransport: HAPWebRTCTransport, @unchecked Sendab
     }
 
     public func configureICE(password: String) {}
+
+    public func beginICEChecks(localUfrag: String, remoteUfrag: String, remotePassword: String) {}
 
     public func start(peer: HAPWebRTCPeer) async {
         lock.withLock { startedPeers.append(peer) }
@@ -366,6 +370,11 @@ public actor HAPWebRTCSessionManager {
             await endSession(sessionID)
             return HKSV1799WebRTCSessionStatus(sessionID: sessionID, status: .error)
         }
+        session.transport.beginICEChecks(
+            localUfrag: session.iceUfrag,
+            remoteUfrag: parsed.iceUfrag ?? session.iceUfrag,
+            remotePassword: parsed.icePwd ?? session.icePwd
+        )
         session.state = .active
         session.timeoutTask?.cancel()
         session.timeoutTask = nil

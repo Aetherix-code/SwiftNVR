@@ -26,9 +26,40 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private var destination: (address: String, port: UInt16)?
     private var started = false
     private var icePassword: String?
+    private var iceCheckTask: Task<Void, Never>?
+    private var iceConnected = false
 
     public func configureICE(password: String) {
         lock.withLock { icePassword = password }
+    }
+
+    /// Starts outbound ICE connectivity checks to the peer. The camera is
+    /// the controlling (ice-lite) agent, and the relay's public address
+    /// cannot reach the camera's LAN candidate, so the camera must check
+    /// out first; the relay answers Binding requests and then initiates
+    /// DTLS. Checks repeat until a Binding response arrives.
+    public func beginICEChecks(localUfrag: String, remoteUfrag: String, remotePassword: String) {
+        lock.withLock {
+            iceCheckTask?.cancel()
+            iceConnected = false
+            iceCheckTask = Task { [weak self] in
+                guard let self else { return }
+                while !Task.isCancelled {
+                    let done = self.lock.withLock { self.iceConnected }
+                    guard !done, let destination = self.lock.withLock({ self.destination }) else {
+                        if done { return }
+                        try? await Task.sleep(for: .milliseconds(200))
+                        continue
+                    }
+                    let request = HAPSTUN.bindingRequest(
+                        username: "\(localUfrag):\(remoteUfrag)",
+                        remotePassword: remotePassword
+                    )
+                    self.sendRaw(request, to: destination)
+                    try? await Task.sleep(for: .milliseconds(200))
+                }
+            }
+        }
     }
 
     public init(localAddress: String) throws {
@@ -120,6 +151,17 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private func handleInbound(_ datagram: Data, source: (address: String, port: UInt16)) async {
         let head = datagram.prefix(4).map { String(format: "%02x", $0) }.joined()
         Self.log.notice("WebRTC inbound from \(source.address, privacy: .public):\(source.port, privacy: .public) bytes=\(datagram.count, privacy: .public) head=\(head, privacy: .public)")
+        // A Binding *response* to our own check: connectivity is proven,
+        // stop checking and let DTLS proceed.
+        if datagram.count >= 20, datagram[0] == 0x01, datagram[1] == 0x01,
+           datagram[4] == 0x21, datagram[5] == 0x12, datagram[6] == 0xA4, datagram[7] == 0x42 {
+            let wasConnected = lock.withLock { iceConnected }
+            if !wasConnected {
+                lock.withLock { iceConnected = true }
+                Self.log.notice("WebRTC ICE connected via \(source.address, privacy: .public):\(source.port, privacy: .public)")
+            }
+            return
+        }
         // ICE connectivity checks arrive as STUN Binding requests; answer
         // them before anything reaches the DTLS layer.
         if !source.address.isEmpty, let password = lock.withLock({ icePassword }),
@@ -174,6 +216,8 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
 
     private func stopSync() {
         lock.withLock {
+            iceCheckTask?.cancel()
+            iceCheckTask = nil
             readSource?.cancel()
             readSource = nil
             if socketFD >= 0 {

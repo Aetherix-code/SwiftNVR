@@ -81,6 +81,41 @@ struct HAPSTUNTests {
         #expect(fingerprintValue == (HAPSTUN.crc32(fingerprintInput) ^ 0x55112233))
     }
 
+    @Test("Binding request carries USERNAME, remote-keyed integrity and fingerprint")
+    func bindingRequest() throws {
+        let packet = [UInt8](HAPSTUN.bindingRequest(username: "localU:remoteU", remotePassword: "remote-secret"))
+        #expect(UInt16(packet[0]) << 8 | UInt16(packet[1]) == 0x0001)
+        #expect(UInt16(packet[2]) << 8 | UInt16(packet[3]) == UInt16(packet.count - 20))
+        let attrs = attributes(Data(packet))
+        let username = try #require(attrs.first(where: { $0.type == 0x0006 })?.value)
+        #expect(String(decoding: username, as: UTF8.self) == "localU:remoteU")
+        let integrity = try #require(attrs.first(where: { $0.type == 0x0008 })?.value)
+        #expect(integrity.count == 20)
+        var offset = 20
+        var integrityOffset = packet.count
+        for (type, value) in attrs {
+            if type == 0x0008 { integrityOffset = offset; break }
+            offset += 4 + ((value.count + 3) & ~3)
+        }
+        var input = Array(packet[..<integrityOffset])
+        input[2] = UInt8((UInt16(input.count - 20) >> 8) & 0xFF)
+        input[3] = UInt8(UInt16(input.count - 20) & 0xFF)
+        var expected = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
+        let keyBytes = [UInt8]("remote-secret".utf8)
+        keyBytes.withUnsafeBytes { key in
+            input.withUnsafeBytes { message in
+                CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA1), key.baseAddress, key.count, message.baseAddress, input.count, &expected)
+            }
+        }
+        #expect(integrity == Data(expected))
+        let fingerprint = [UInt8](try #require(attrs.first(where: { $0.type == 0x8028 })?.value))
+        let fingerprintValue = UInt32(fingerprint[0]) << 24 | UInt32(fingerprint[1]) << 16 | UInt32(fingerprint[2]) << 8 | UInt32(fingerprint[3])
+        var fingerprintInput = Array(packet[..<(packet.count - 8)])
+        fingerprintInput[2] = UInt8((UInt16(fingerprintInput.count - 20) >> 8) & 0xFF)
+        fingerprintInput[3] = UInt8(UInt16(fingerprintInput.count - 20) & 0xFF)
+        #expect(fingerprintValue == (HAPSTUN.crc32(Data(fingerprintInput)) ^ 0x55112233))
+    }
+
     @Test("Non-Binding and malformed datagrams get no response")
     func ignoresOtherDatagrams() {
         #expect(HAPSTUN.bindingResponse(to: Data([0x00, 0x01]), sourceAddress: "192.168.0.191", sourcePort: 1, icePassword: "x") == nil)
