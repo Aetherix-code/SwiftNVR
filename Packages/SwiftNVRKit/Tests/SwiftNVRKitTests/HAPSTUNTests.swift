@@ -83,7 +83,7 @@ struct HAPSTUNTests {
 
     @Test("Binding request carries USERNAME and remote-keyed integrity, no fingerprint")
     func bindingRequest() throws {
-        let packet = [UInt8](HAPSTUN.bindingRequest(username: "localU:remoteU", remotePassword: "remote-secret"))
+        let packet = [UInt8](HAPSTUN.bindingRequest(username: "localU:remoteU", remotePassword: "remote-secret", tieBreaker: 0x0102030405060708))
         #expect(UInt16(packet[0]) << 8 | UInt16(packet[1]) == 0x0001)
         #expect(UInt16(packet[2]) << 8 | UInt16(packet[3]) == UInt16(packet.count - 20))
         let attrs = attributes(Data(packet))
@@ -93,6 +93,9 @@ struct HAPSTUNTests {
         #expect(priority.count == 4)
         let priorityValue = UInt32(priority[0]) << 24 | UInt32(priority[1]) << 16 | UInt32(priority[2]) << 8 | UInt32(priority[3])
         #expect(priorityValue == ((126 << 24) | (65535 << 13) | ((256 - 1) << 8) | 255))
+        let controlling = [UInt8](try #require(attrs.first(where: { $0.type == 0x8029 })?.value))
+        #expect(controlling.count == 8)
+        #expect(controlling == [1, 2, 3, 4, 5, 6, 7, 8])
         let integrity = try #require(attrs.first(where: { $0.type == 0x0008 })?.value)
         #expect(integrity.count == 20)
         var offset = 20

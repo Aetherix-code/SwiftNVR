@@ -87,7 +87,7 @@ public enum HAPSTUN {
     /// Builds a Binding request for outbound ICE connectivity checks.
     /// `username` is `localUfrag:remoteUfrag`; the request is signed with
     /// the *remote* peer's ICE password, as RFC 5245 requires for checks.
-    public static func bindingRequest(username: String, remotePassword: String) -> Data {
+    public static func bindingRequest(username: String, remotePassword: String, tieBreaker: UInt64) -> Data {
         var packet = Data([
             UInt8(bindingRequestType >> 8), UInt8(bindingRequestType & 0xFF),
             0, 0, // length, patched below
@@ -101,6 +101,14 @@ public enum HAPSTUN {
         appendAttribute(&packet, type: 0x0024, value: Data([
             UInt8((priority >> 24) & 0xFF), UInt8((priority >> 16) & 0xFF),
             UInt8((priority >> 8) & 0xFF), UInt8(priority & 0xFF),
+        ]))
+        // ICE-CONTROLING (RFC 8445): the camera is the controlling agent;
+        // the relay requires one of ICE-CONTROLING / ICE-CONTROLLED.
+        appendAttribute(&packet, type: 0x8029, value: Data([
+            UInt8((tieBreaker >> 56) & 0xFF), UInt8((tieBreaker >> 48) & 0xFF),
+            UInt8((tieBreaker >> 40) & 0xFF), UInt8((tieBreaker >> 32) & 0xFF),
+            UInt8((tieBreaker >> 24) & 0xFF), UInt8((tieBreaker >> 16) & 0xFF),
+            UInt8((tieBreaker >> 8) & 0xFF), UInt8(tieBreaker & 0xFF),
         ]))
         var integrityInput = packet
         let lengthBeforeIntegrity = UInt16(packet.count - 20)

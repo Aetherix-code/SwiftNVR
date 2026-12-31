@@ -39,6 +39,7 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     /// out first; the relay answers Binding requests and then initiates
     /// DTLS. Checks repeat until a Binding response arrives.
     public func beginICEChecks(localUfrag: String, remoteUfrag: String, remotePassword: String) {
+        let tieBreaker = HAPCrypto.randomBytes(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
         lock.withLock {
             iceCheckTask?.cancel()
             iceConnected = false
@@ -53,7 +54,8 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
                     }
                     let request = HAPSTUN.bindingRequest(
                         username: "\(localUfrag):\(remoteUfrag)",
-                        remotePassword: remotePassword
+                        remotePassword: remotePassword,
+                        tieBreaker: tieBreaker
                     )
                     self.sendRaw(request, to: destination)
                     try? await Task.sleep(for: .milliseconds(200))
