@@ -151,6 +151,13 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private func handleInbound(_ datagram: Data, source: (address: String, port: UInt16)) async {
         let head = datagram.prefix(4).map { String(format: "%02x", $0) }.joined()
         Self.log.notice("WebRTC inbound from \(source.address, privacy: .public):\(source.port, privacy: .public) bytes=\(datagram.count, privacy: .public) head=\(head, privacy: .public)")
+        // A Binding *error* response: the relay rejected our check.
+        if datagram.count >= 20, datagram[0] == 0x01, datagram[1] == 0x11,
+           datagram[4] == 0x21, datagram[5] == 0x12, datagram[6] == 0xA4, datagram[7] == 0x42 {
+            let hex = [UInt8](datagram).map { String(format: "%02x", $0) }.joined()
+            Self.log.error("WebRTC STUN binding error from \(source.address, privacy: .public):\(source.port, privacy: .public) hex=\(hex, privacy: .public)")
+            return
+        }
         // A Binding *response* to our own check: connectivity is proven,
         // stop checking and let DTLS proceed.
         if datagram.count >= 20, datagram[0] == 0x01, datagram[1] == 0x01,
