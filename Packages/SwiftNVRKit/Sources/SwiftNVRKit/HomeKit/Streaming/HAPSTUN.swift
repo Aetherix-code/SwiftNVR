@@ -95,6 +95,13 @@ public enum HAPSTUN {
         ])
         packet.append(contentsOf: HAPCrypto.randomBytes(12))
         appendAttribute(&packet, type: 0x0006, value: Data(username.utf8))
+        // PRIORITY (RFC 5245 §4.7.2): host candidate, local preference
+        // 65535, component 1. The relay rejects checks without it.
+        let priority: UInt32 = (126 << 24) | (65535 << 13) | ((256 - 1) << 8) | 255
+        appendAttribute(&packet, type: 0x0024, value: Data([
+            UInt8((priority >> 24) & 0xFF), UInt8((priority >> 16) & 0xFF),
+            UInt8((priority >> 8) & 0xFF), UInt8(priority & 0xFF),
+        ]))
         var integrityInput = packet
         let lengthBeforeIntegrity = UInt16(packet.count - 20)
         integrityInput[2] = UInt8((lengthBeforeIntegrity >> 8) & 0xFF)

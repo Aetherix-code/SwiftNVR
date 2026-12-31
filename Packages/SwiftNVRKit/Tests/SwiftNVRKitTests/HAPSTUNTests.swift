@@ -89,6 +89,10 @@ struct HAPSTUNTests {
         let attrs = attributes(Data(packet))
         let username = try #require(attrs.first(where: { $0.type == 0x0006 })?.value)
         #expect(String(decoding: username, as: UTF8.self) == "localU:remoteU")
+        let priority = [UInt8](try #require(attrs.first(where: { $0.type == 0x0024 })?.value))
+        #expect(priority.count == 4)
+        let priorityValue = UInt32(priority[0]) << 24 | UInt32(priority[1]) << 16 | UInt32(priority[2]) << 8 | UInt32(priority[3])
+        #expect(priorityValue == ((126 << 24) | (65535 << 13) | ((256 - 1) << 8) | 255))
         let integrity = try #require(attrs.first(where: { $0.type == 0x0008 })?.value)
         #expect(integrity.count == 20)
         var offset = 20
