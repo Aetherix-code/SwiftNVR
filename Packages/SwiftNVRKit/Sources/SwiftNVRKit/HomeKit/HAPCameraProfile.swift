@@ -380,23 +380,30 @@ public enum HAPCameraAccessoryBuilder {
         ]).encoded
     }
 
-    /// Video codec advertised for a 17.99 camera: HEVC when the camera's codec string
-    /// mentions H.265/HEVC, H.264 otherwise.
-    public static func hksv1799VideoCodec(forCodec codec: String) -> HKSV1799VideoCodec {
+    /// Codec of the camera's native capture stream: HEVC when the camera's codec
+    /// string mentions H.265/HEVC, H.264 otherwise. Used to decide pass-through
+    /// vs. transcode in the live paths; recording buffers stay source-codec.
+    public static func hksv1799SourceVideoCodec(forCodec codec: String) -> HKSV1799VideoCodec {
         let lowered = codec.lowercased()
         return lowered.contains("265") || lowered.contains("hevc") ? .h265 : .h264
     }
 
-    public static func hksv1799VideoCodec(for spec: HAPCameraAccessorySpec) -> HKSV1799VideoCodec {
-        hksv1799VideoCodec(forCodec: spec.codec)
+    public static func hksv1799SourceVideoCodec(for spec: HAPCameraAccessorySpec) -> HKSV1799VideoCodec {
+        hksv1799SourceVideoCodec(forCodec: spec.codec)
     }
+
+    /// Live video codec for 17.99 cameras: always H.265. A camera sourcing H.265
+    /// passes through natively; a camera sourcing H.264 is decoded and
+    /// re-encoded to H.265 by the live paths (multi-tier / WebRTC).
+    public static let hksv1799LiveVideoCodec: HKSV1799VideoCodec = .h265
 
     /// Supported Video Stream Tiers (`8043`) for a 17.99 camera: the derived
     /// `hksv1799VideoTiers(from:)` ladder, numbered 1...n in high-to-low order with
     /// payload type 99 and target bitrate taken from the guide's average bitrate.
+    /// Live tiers are always H.265 (see `hksv1799LiveVideoCodec`).
     public static func hksv1799SupportedVideoStreamTiers(spec: HAPCameraAccessorySpec) -> HKSV1799SupportedVideoStreamTiers {
         HKSV1799SupportedVideoStreamTiers(
-            codec: hksv1799VideoCodec(for: spec),
+            codec: hksv1799LiveVideoCodec,
             payloadType: HKSV1799Identifiers.videoPayloadType,
             tiers: hksv1799VideoTiers(from: spec.streaming).enumerated().map { index, tier in
                 HKSV1799VideoStreamTier(

@@ -38,6 +38,9 @@ public actor HAPMultiTierHandler {
     private var lastControlResponse: HKSV1799RTPStreamingControlResponse?
     private let nativeWidth: Int
     private let nativeHeight: Int
+    /// Codec of the camera's native capture stream. Pass-through requires this
+    /// to match the tier codec; otherwise decoded frames are transcoded.
+    private let nativeCodec: HKSV1799VideoCodec
     private let localAddressProvider: @Sendable (HKSV1799EndpointAddress) -> String
 
     private struct Session {
@@ -69,6 +72,7 @@ public actor HAPMultiTierHandler {
         self.cameraID = cameraID
         self.sensorUUID = sensorUUID
         self.videoCodec = codec
+        self.nativeCodec = codec
         self.videoTiers = videoTiers.enumerated().map { index, tier in
             HKSV1799VideoStreamTier(
                 id: UInt32(index + 1),
@@ -89,7 +93,8 @@ public actor HAPMultiTierHandler {
 
     /// Builds a handler from the accessory spec: tiers from
     /// `hksv1799SupportedVideoStreamTiers(spec:)`, native size from the first
-    /// streaming resolution, codec from the spec's codec string.
+    /// streaming resolution. Live tiers are always H.265; the native codec
+    /// (from the spec's codec string) decides pass-through vs. transcode.
     public init(
         spec: HAPCameraAccessorySpec,
         sensorUUID: UUID,
@@ -99,7 +104,8 @@ public actor HAPMultiTierHandler {
     ) {
         self.cameraID = spec.id
         self.sensorUUID = sensorUUID
-        self.videoCodec = HAPCameraAccessoryBuilder.hksv1799VideoCodec(for: spec)
+        self.videoCodec = HAPCameraAccessoryBuilder.hksv1799LiveVideoCodec
+        self.nativeCodec = HAPCameraAccessoryBuilder.hksv1799SourceVideoCodec(for: spec)
         self.videoTiers = HAPCameraAccessoryBuilder.hksv1799SupportedVideoStreamTiers(spec: spec).tiers
         self.audioTiers = HAPCameraAccessoryBuilder.hksv1799SupportedAudioStreamTiers().tiers
         let native = spec.streaming.resolutions.first ?? .hd1080p30
@@ -334,7 +340,7 @@ public actor HAPMultiTierHandler {
                     codec: videoCodec,
                     nativeWidth: nativeWidth,
                     nativeHeight: nativeHeight,
-                    nativeCodec: videoCodec,
+                    nativeCodec: nativeCodec,
                     videoSSRC: session.response.videoSSRC ?? randomSSRC(excluding: usedSSRCs()),
                     audioSSRC: session.response.audioSSRC ?? randomSSRC(excluding: usedSSRCs()),
                     closeTransportOnStop: true
