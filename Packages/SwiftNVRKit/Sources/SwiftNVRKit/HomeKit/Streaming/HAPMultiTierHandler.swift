@@ -182,6 +182,7 @@ public actor HAPMultiTierHandler {
         case "8041":
             return .success(.bool(streamingEnabled))
         case HAPCharacteristicType.statusActive:
+            multiTierLog.notice("MultiTier StatusActive camera=\(self.cameraID, privacy: .public) value=\(statusActive, privacy: .public) streamingEnabled=\(streamingEnabled, privacy: .public) homeKitCameraActive=\(homeKitCameraActive, privacy: .public)")
             return .success(.bool(statusActive))
         case "8043":
             return .success(.tlv8(HKSV1799SupportedVideoStreamTiers(
