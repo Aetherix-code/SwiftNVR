@@ -654,6 +654,73 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(information)
 
+        // Camera Multi-Tier RTP Stream Management (8031): Setup Endpoints (00000118),
+        // tier advertisements, RTP Streaming Control (8045), Streaming Enabled (8041)
+        // and StatusActive (00000075) plus the deterministic Sensor UUID (805B).
+        // Handled by HAPMultiTierHandler; classic CameraRTPStreamManagement slots above
+        // keep serving legacy live view.
+        var multiTierRTP = builder.service(HAPUUID.full("8031")) { node in
+            [
+                node.characteristic(
+                    "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
+                ),
+                node.characteristic(HAPCharacteristicType.statusActive, [.pairedRead, .notify], .bool, value: .bool(true)),
+                node.characteristic(
+                    "8043", [.pairedRead], .tlv8,
+                    value: .string(hksv1799SupportedVideoStreamTiers(spec: spec).encoded.base64EncodedString())
+                ),
+                node.characteristic(
+                    "8044", [.pairedRead], .tlv8,
+                    value: .string(hksv1799SupportedAudioStreamTiers().encoded.base64EncodedString())
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8,
+                    value: .string(hksv1799SupportedRTPConfiguration().base64EncodedString())
+                ),
+                node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("8045", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(
+                    "805B", [.pairedRead], .data,
+                    value: .string(HAPUUIDBytes.data(from: sensorUUID(forCameraID: spec.id)).base64EncodedString())
+                ),
+            ]
+        }
+        // Camera WebRTC Stream Management (8033): solicit-offer / provide-answer /
+        // streaming control / reoffer / update-session, session count, tiers and
+        // Streaming Enabled. Handled by HAPWebRTCHandler.
+        var webRTC = builder.service(HAPUUID.full("8033")) { node in
+            [
+                node.characteristic("8053", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("8054", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("8056", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("8057", [.pairedRead, .notify], .uint8, value: .int(0), minValue: 0, maxValue: 255, minStep: 1),
+                node.characteristic("8058", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic("805C", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(
+                    "8059", [.pairedRead, .notify], .tlv8,
+                    value: .string(hksv1799SupportedVideoStreamTiers(spec: spec).encoded.base64EncodedString())
+                ),
+                node.characteristic(
+                    "805A", [.pairedRead, .notify], .tlv8,
+                    value: .string(hksv1799SupportedAudioStreamTiers().encoded.base64EncodedString())
+                ),
+                node.characteristic(
+                    "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
+                ),
+                node.characteristic(
+                    "805B", [.pairedRead], .data,
+                    value: .string(HAPUUIDBytes.data(from: sensorUUID(forCameraID: spec.id)).base64EncodedString())
+                ),
+            ]
+        }
+        // The multi-tier and WebRTC services must be linked to each other:
+        // without the links a hub reads the camera's tiers and stops, and
+        // the viewer gets no picture (HKSV3 field testing).
+        multiTierRTP.linkedServices = [webRTC.iid]
+        webRTC.linkedServices = [multiTierRTP.iid]
+        services.append(multiTierRTP)
+        services.append(webRTC)
+
         // Classic RTP live view, identical slots to the classic profile.
         let streamingStatus = TLV8([TLV8.Item(type: 0x01, value: Data([0x00]))]).encoded
         let streamingStatusValue = streamingStatus.base64EncodedString()
@@ -797,73 +864,6 @@ public enum HAPCameraAccessoryBuilder {
             ]
         }
         services.append(certificateManagement)
-
-        // Camera Multi-Tier RTP Stream Management (8031): Setup Endpoints (00000118),
-        // tier advertisements, RTP Streaming Control (8045), Streaming Enabled (8041)
-        // and StatusActive (00000075) plus the deterministic Sensor UUID (805B).
-        // Handled by HAPMultiTierHandler; classic CameraRTPStreamManagement slots above
-        // keep serving legacy live view.
-        var multiTierRTP = builder.service(HAPUUID.full("8031")) { node in
-            [
-                node.characteristic(
-                    "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
-                ),
-                node.characteristic(HAPCharacteristicType.statusActive, [.pairedRead, .notify], .bool, value: .bool(true)),
-                node.characteristic(
-                    "8043", [.pairedRead], .tlv8,
-                    value: .string(hksv1799SupportedVideoStreamTiers(spec: spec).encoded.base64EncodedString())
-                ),
-                node.characteristic(
-                    "8044", [.pairedRead], .tlv8,
-                    value: .string(hksv1799SupportedAudioStreamTiers().encoded.base64EncodedString())
-                ),
-                node.characteristic(
-                    HAPCharacteristicType.supportedRTPConfiguration, [.pairedRead], .tlv8,
-                    value: .string(hksv1799SupportedRTPConfiguration().base64EncodedString())
-                ),
-                node.characteristic(HAPCharacteristicType.setupEndpoints, [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
-                node.characteristic("8045", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
-                node.characteristic(
-                    "805B", [.pairedRead], .data,
-                    value: .string(HAPUUIDBytes.data(from: sensorUUID(forCameraID: spec.id)).base64EncodedString())
-                ),
-            ]
-        }
-        // Camera WebRTC Stream Management (8033): solicit-offer / provide-answer /
-        // streaming control / reoffer / update-session, session count, tiers and
-        // Streaming Enabled. Handled by HAPWebRTCHandler.
-        var webRTC = builder.service(HAPUUID.full("8033")) { node in
-            [
-                node.characteristic("8053", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
-                node.characteristic("8054", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
-                node.characteristic("8056", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
-                node.characteristic("8057", [.pairedRead, .notify], .uint8, value: .int(0), minValue: 0, maxValue: 255, minStep: 1),
-                node.characteristic("8058", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
-                node.characteristic("805C", [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
-                node.characteristic(
-                    "8059", [.pairedRead, .notify], .tlv8,
-                    value: .string(hksv1799SupportedVideoStreamTiers(spec: spec).encoded.base64EncodedString())
-                ),
-                node.characteristic(
-                    "805A", [.pairedRead, .notify], .tlv8,
-                    value: .string(hksv1799SupportedAudioStreamTiers().encoded.base64EncodedString())
-                ),
-                node.characteristic(
-                    "8041", [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify], .bool, value: .bool(true)
-                ),
-                node.characteristic(
-                    "805B", [.pairedRead], .data,
-                    value: .string(HAPUUIDBytes.data(from: sensorUUID(forCameraID: spec.id)).base64EncodedString())
-                ),
-            ]
-        }
-        // The multi-tier and WebRTC services must be linked to each other:
-        // without the links a hub reads the camera's tiers and stops, and
-        // the viewer gets no picture (HKSV3 field testing).
-        multiTierRTP.linkedServices = [webRTC.iid]
-        webRTC.linkedServices = [multiTierRTP.iid]
-        services.append(multiTierRTP)
-        services.append(webRTC)
 
         if streamCount > 1 {
             for _ in 1..<streamCount {
