@@ -179,7 +179,8 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
         let head = datagram.prefix(4).map { String(format: "%02x", $0) }.joined()
         Self.log.notice("WebRTC inbound from \(source.address, privacy: .public):\(source.port, privacy: .public) bytes=\(datagram.count, privacy: .public) head=\(head, privacy: .public)")
         if datagram.count >= 15, datagram[0] == 21 {
-            Self.log.error("WebRTC DTLS alert level=\(datagram[13], privacy: .public) description=\(datagram[14], privacy: .public) hex=\([UInt8](datagram).map { String(format: \"%02x\", $0) }.joined(), privacy: .public)")
+            let alertHex = [UInt8](datagram).map { String(format: "%02x", $0) }.joined()
+            Self.log.error("WebRTC DTLS alert level=\(datagram[13], privacy: .public) description=\(datagram[14], privacy: .public) hex=\(alertHex, privacy: .public)")
         }
         // A Binding *error* response: the relay rejected our check.
         if datagram.count >= 20, datagram[0] == 0x01, datagram[1] == 0x11,
