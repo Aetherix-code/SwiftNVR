@@ -23,6 +23,11 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private var srtp: HAPSRTPContext?
     private var destination: (address: String, port: UInt16)?
     private var started = false
+    private var icePassword: String?
+
+    public func configureICE(password: String) {
+        lock.withLock { icePassword = password }
+    }
 
     public init(localAddress: String) throws {
         let dtls = try HAPDTLSServer()
@@ -74,15 +79,35 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
         source.setEventHandler { [weak self] in
             guard let self else { return }
             var buffer = [UInt8](repeating: 0, count: 65_535)
-            let count = recv(socketFD, &buffer, buffer.count, 0)
+            var sender = sockaddr_in()
+            var senderLength = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let count = recvfrom(
+                socketFD, &buffer, buffer.count, 0,
+                withUnsafeMutablePointer(to: &sender) { UnsafeMutableRawPointer($0).assumingMemoryBound(to: sockaddr.self) },
+                &senderLength
+            )
             guard count > 0 else { return }
+            var sourceAddress = ""
+            var sourcePort: UInt16 = 0
+            var addressBuffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            if inet_ntop(AF_INET, &sender.sin_addr, &addressBuffer, socklen_t(addressBuffer.count)) != nil {
+                sourceAddress = String(cString: addressBuffer)
+            }
+            sourcePort = UInt16(bigEndian: sender.sin_port)
             let datagram = Data(buffer.prefix(count))
-            Task { await self.handleInbound(datagram) }
+            Task { await self.handleInbound(datagram, source: (address: sourceAddress, port: sourcePort)) }
         }
         source.resume()
     }
 
-    private func handleInbound(_ datagram: Data) async {
+    private func handleInbound(_ datagram: Data, source: (address: String, port: UInt16)) async {
+        // ICE connectivity checks arrive as STUN Binding requests; answer
+        // them before anything reaches the DTLS layer.
+        if !source.address.isEmpty, let password = lock.withLock({ icePassword }),
+           let response = HAPSTUN.bindingResponse(to: datagram, sourceAddress: source.address, sourcePort: source.port, icePassword: password) {
+            sendRaw(response, to: source)
+            return
+        }
         let wasComplete = await dtls.isHandshakeComplete
         guard let outgoing = try? await dtls.handleDatagram(datagram) else { return }
         if wasComplete {

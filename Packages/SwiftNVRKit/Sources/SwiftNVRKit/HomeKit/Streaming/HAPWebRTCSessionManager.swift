@@ -71,6 +71,8 @@ public protocol HAPWebRTCTransport: Sendable {
     /// advertise these, not a placeholder.
     var localAddress: String { get }
     var localPort: UInt16 { get }
+    /// Sets the ICE password used to sign STUN Binding responses.
+    func configureICE(password: String)
     func start(peer: HAPWebRTCPeer) async throws
     func send(_ datagram: Data) async
     func stop() async
@@ -97,6 +99,8 @@ public final class HAPWebRTCNullTransport: HAPWebRTCTransport, @unchecked Sendab
         self.localAddress = localAddress
         self.localPort = localPort
     }
+
+    public func configureICE(password: String) {}
 
     public func start(peer: HAPWebRTCPeer) async {
         lock.withLock { startedPeers.append(peer) }
@@ -247,6 +251,7 @@ public actor HAPWebRTCSessionManager {
         let fingerprint = transport.fingerprintSHA256
         let ufrag = Self.randomCredential(length: 8)
         let pwd = Self.randomCredential(length: 24)
+        transport.configureICE(password: pwd)
         let sessionID = UUID()
         let offer = HAPWebRTCSDP.buildOffer(
             tier: tier,
@@ -410,6 +415,7 @@ public actor HAPWebRTCSessionManager {
         guard parsed.isUsable, let videoPT = parsed.videoPT else {
             return HKSV1799WebRTCReofferResponse(sessionID: sessionID, status: .error)
         }
+        session.transport.configureICE(password: session.icePwd)
         let params = HAPWebRTCVideoOfferParams(
             tier: tier,
             codec: codec,
