@@ -59,6 +59,7 @@ public struct FrameCadenceEstimator: Sendable {
 /// long-run average for arbitrary source rates (for example 50 fps into a 30 fps profile).
 public struct FrameRateGate: Sendable {
     private var nextTarget: CMTime?
+    private var lastSeen: CMTime?
 
     public init() {}
 
@@ -66,6 +67,10 @@ public struct FrameRateGate: Sendable {
     public mutating func shouldAccept(_ timestamp: CMTime, framesPerSecond: Double) -> Bool {
         guard timestamp.isValid, timestamp.isNumeric,
               framesPerSecond.isFinite, framesPerSecond > 0 else { return true }
+        // A camera reconnect restarts its timeline; waiting for the old target would drop
+        // every frame until the new clock caught up, which can take hours.
+        if let lastSeen, CMTimeCompare(timestamp, lastSeen) < 0 { nextTarget = nil }
+        lastSeen = timestamp
         let interval = CMTime(seconds: 1.0 / framesPerSecond, preferredTimescale: 90_000)
         guard let target = nextTarget else {
             nextTarget = CMTimeAdd(timestamp, interval)
@@ -87,5 +92,6 @@ public struct FrameRateGate: Sendable {
 
     public mutating func reset() {
         nextTarget = nil
+        lastSeen = nil
     }
 }

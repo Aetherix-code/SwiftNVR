@@ -37,13 +37,13 @@ struct ONVIFMotionMonitorTests {
         #expect(ONVIFSOAPParser.subscriptionAddress(in: xml) == "http://192.168.0.169:8000/onvif/PullSubManager?Idx=123&Token=abc")
     }
 
-    @Test("parses motion notifications and ignores non-motion detector topics")
+    @Test("parses motion and camera detection notifications")
     func parsesMotionNotifications() {
         let xml = """
         <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
           <SOAP-ENV:Body><tev:PullMessagesResponse>
             <wsnt:NotificationMessage>
-              <wsnt:Topic>tns1:RuleEngine/MyRuleDetector/FaceDetect</wsnt:Topic>
+              <wsnt:Topic>tns1:RuleEngine/TamperDetector/Tamper</wsnt:Topic>
               <wsnt:Message><tt:Message><tt:Data><tt:SimpleItem Name="State" Value="true"/></tt:Data></tt:Message></wsnt:Message>
             </wsnt:NotificationMessage>
             <wsnt:NotificationMessage>
@@ -84,7 +84,7 @@ struct ONVIFMotionMonitorTests {
         #expect(ONVIFSOAPParser.parseMotionStates(from: Data(xml.utf8)) == [true, false])
     }
 
-    @Test("parses Reolink doorbell Visitor events and ignores other detectors")
+    @Test("parses Reolink doorbell Visitor and detection events")
     func parsesVisitorNotifications() {
         let xml = """
         <SOAP-ENV:Envelope xmlns:SOAP-ENV="http://www.w3.org/2003/05/soap-envelope" xmlns:tev="http://www.onvif.org/ver10/events/wsdl" xmlns:wsnt="http://docs.oasis-open.org/wsn/b-2" xmlns:tt="http://www.onvif.org/ver10/schema">
@@ -114,10 +114,13 @@ struct ONVIFMotionMonitorTests {
         """
         let data = Data(xml.utf8)
         #expect(ONVIFSOAPParser.parseVisitorStates(from: data) == [false, true, false])
-        #expect(ONVIFSOAPParser.parseMotionStates(from: data) == [true])
+        #expect(ONVIFSOAPParser.parseMotionStates(from: data) == [true, true])
         let combined = ONVIFSOAPParser.parseNotificationStates(from: data)
         #expect(combined.visitor == [false, true, false])
-        #expect(combined.motion == [true])
+        #expect(combined.motion.map(\.source) == [
+            "tns1:ruleengine/myruledetector/peopledetect",
+            "tns1:ruleengine/cellmotiondetector/motion",
+        ])
     }
 
     @Test("detects SOAP faults returned with an HTTP 200 status")

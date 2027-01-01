@@ -318,6 +318,7 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
     /// Enforces the hub-selected recording frame rate as an upper bound (e.g. a 50 fps camera
     /// recording at 30 fps).
     private var frameRateGate = FrameRateGate()
+    private var lastLoggedError: String?
     private var listeners: [UUID: AsyncStream<HKSVRecordingEvent>.Continuation] = [:]
     private let maxBufferedSegments: Int
     private let maxBufferedBytes: Int
@@ -854,5 +855,9 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
 
     private func recordError(_ message: String) {
         lastErrorDescription = message
+        // Once per distinct message: these can repeat on every frame.
+        guard message != lastLoggedError else { return }
+        lastLoggedError = message
+        hksvPipelineLog.error("HKSV pipeline error: \(message, privacy: .public)")
     }
 }

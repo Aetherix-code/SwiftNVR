@@ -63,6 +63,8 @@ enum HomeKitBridgeRuntime: Equatable {
 private struct HomeKitRecordingHandle {
     let pipeline: HKSVRecordingPipeline
     let configuration: HKSVRecordingPipelineConfiguration
+    /// Encoded frame count at the last stall check.
+    var checkedFrameCount: Int?
 }
 
 /// A recorded MP4 clip on disk.
@@ -382,6 +384,7 @@ final class AppModel {
     @ObservationIgnored private var homeKitDataStreamServer: HAPDataStreamServer?
     @ObservationIgnored private var homeKitDataStreamHandler: HKSVRecordingDataStreamHandler?
     @ObservationIgnored private var homeKitRecordingPipelines: [String: HomeKitRecordingHandle] = [:]
+    @ObservationIgnored private var homeKitRecorderWatchdog: Task<Void, Never>?
     @ObservationIgnored private var homeKitHKSVStates: [String: HKSVCameraRecordingState] = [:]
     @ObservationIgnored private var backupTask: Task<Void, Never>?
     /// Valid automatic backups in `AppPaths.backupsDirectory()`, newest first.
@@ -1360,15 +1363,8 @@ final class AppModel {
         }
         for (cameraID, handle) in homeKitRecordingPipelines {
             guard desired[cameraID] != handle.configuration else { continue }
-            homeKitRecordingPipelines.removeValue(forKey: cameraID)
             homeKitLog.notice("HKSV pipeline removed camera=\(cameraID, privacy: .public) desired=\(desired[cameraID] != nil, privacy: .public)")
-            Task { await handle.pipeline.stop() }
-            if let handler = homeKitDataStreamHandler {
-                Task { await handler.closeStream(cameraID: cameraID, reason: .notAllowed) }
-            }
-            if let cameraPipeline = pipelines[cameraID]?.pipeline {
-                installHomeKitTaps(on: cameraPipeline, cameraID: cameraID)
-            }
+            removeHomeKitRecordingPipeline(cameraID: cameraID, reason: .notAllowed)
         }
         for (cameraID, configuration) in desired where homeKitRecordingPipelines[cameraID] == nil {
             guard let pipeline = try? HKSVRecordingPipeline(configuration: configuration) else {
@@ -1385,6 +1381,51 @@ final class AppModel {
         // so unexposed cameras pay zero per-frame tap overhead.
         for (cameraID, handle) in pipelines {
             installHomeKitTaps(on: handle.pipeline, cameraID: cameraID)
+        }
+        if homeKitRecorderWatchdog == nil, !homeKitRecordingPipelines.isEmpty {
+            homeKitRecorderWatchdog = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(30))
+                    await self?.rebuildStalledHomeKitRecorders()
+                }
+            }
+        }
+    }
+
+    private func removeHomeKitRecordingPipeline(cameraID: String, reason: HDSCloseReason) {
+        guard let handle = homeKitRecordingPipelines.removeValue(forKey: cameraID) else { return }
+        Task { await handle.pipeline.stop() }
+        if let handler = homeKitDataStreamHandler {
+            Task { await handler.closeStream(cameraID: cameraID, reason: reason) }
+        }
+        if let cameraPipeline = pipelines[cameraID]?.pipeline {
+            installHomeKitTaps(on: cameraPipeline, cameraID: cameraID)
+        }
+    }
+
+    /// A recorder that stops encoding while its camera streams keeps serving the hub the same
+    /// old prebuffer, so replace it.
+    private func rebuildStalledHomeKitRecorders() async {
+        var stalled = false
+        for (cameraID, handle) in homeKitRecordingPipelines {
+            let frames = await handle.pipeline.encodedVideoFrameCount
+            let error = await handle.pipeline.lastErrorDescription
+            // The recorder may have been replaced while we were awaiting it.
+            guard homeKitRecordingPipelines[cameraID]?.pipeline === handle.pipeline else { continue }
+            guard cameraStatus[cameraID]?.isStreaming == true else {
+                homeKitRecordingPipelines[cameraID]?.checkedFrameCount = nil
+                continue
+            }
+            guard handle.checkedFrameCount == frames else {
+                homeKitRecordingPipelines[cameraID]?.checkedFrameCount = frames
+                continue
+            }
+            homeKitLog.error("HKSV pipeline stalled, rebuilding camera=\(cameraID, privacy: .public) frames=\(frames, privacy: .public) error=\(error ?? "none", privacy: .public)")
+            removeHomeKitRecordingPipeline(cameraID: cameraID, reason: .unexpectedFailure)
+            stalled = true
+        }
+        if stalled {
+            reconcileHomeKitRecordingPipelines()
         }
     }
 
@@ -2070,6 +2111,9 @@ final class AppModel {
                 // fall back to always-on detection for this camera.
                 startDetectionPipeline(for: camera)
             }
+            if !camera.forwardsCameraMotion, (liveTracks[cameraID] ?? []).isEmpty {
+                notifyHomeKitMotion(cameraID: cameraID, active: false)
+            }
         }
     }
 
@@ -2131,6 +2175,9 @@ final class AppModel {
         if detectionPipelines[cameraID] != nil {
             stopDetectionPipeline(for: cameraID, finalize: true)
         }
+        // Reconciling only notifies when the track list changes, so motion reported by the
+        // camera with no (or no new) track would otherwise stay on in HomeKit forever.
+        notifyHomeKitMotion(cameraID: cameraID, active: false)
     }
 
     /// Starts a second pipeline on the camera's low-resolution detection stream. It runs Vision

@@ -33,3 +33,18 @@ struct FrameCadenceEstimatorTests {
         #expect(estimator.estimatedFramesPerSecond == nil)
     }
 }
+
+@Suite("Frame rate gate")
+struct FrameRateGateTests {
+    @Test func acceptsFramesAgainWhenTheTimelineRestarts() {
+        var gate = FrameRateGate()
+        for second in 0..<3_600 {
+            _ = gate.shouldAccept(CMTime(value: CMTimeValue(second), timescale: 1), framesPerSecond: 30)
+        }
+        // A reconnected camera starts over at zero.
+        let accepted = (0..<30).filter {
+            gate.shouldAccept(CMTime(value: CMTimeValue($0), timescale: 30), framesPerSecond: 30)
+        }
+        #expect(accepted.count == 30)
+    }
+}

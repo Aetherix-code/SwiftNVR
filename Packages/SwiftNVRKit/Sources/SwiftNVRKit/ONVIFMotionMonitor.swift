@@ -184,6 +184,7 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
     private func pullLoop(subscriptionURL: URL) async -> PullLoopOutcome {
         var lastMotion: Bool?
         var lastTrueReport = Date.distantPast
+        var activeMotionSources: Set<String> = []
         var lastVisitor: Bool?
         var lastDoorbellReport = Date.distantPast
         var lastPullSuccess = Date()
@@ -207,9 +208,15 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
                 lastPullSuccess = Date()
                 hadSuccessfulPull = true
                 let parsed = ONVIFSOAPParser.parseNotificationStates(from: data)
-                let states = parsed.motion
-                for state in states {
-                    if state {
+                for change in parsed.motion {
+                    // Cameras report several independent sources (motion, person, vehicle, …);
+                    // motion lasts while any of them is active.
+                    if change.active {
+                        activeMotionSources.insert(change.source)
+                    } else {
+                        activeMotionSources.remove(change.source)
+                    }
+                    if change.active {
                         // Tapo streams repeated IsMotion=true notifications while motion
                         // continues. Periodically refresh the caller's liveness timer
                         // without flooding it with one callback per duplicate event.
@@ -219,7 +226,7 @@ public final class ONVIFMotionMonitor: @unchecked Sendable {
                             lastTrueReport = now
                             onMotion(true)
                         }
-                    } else if lastMotion != false {
+                    } else if activeMotionSources.isEmpty, lastMotion != false {
                         lastMotion = false
                         onMotion(false)
                     }
@@ -584,9 +591,15 @@ enum ONVIFSOAPParser {
         return decodeEntities(reason)
     }
 
+    /// One motion or detection source (the notification topic) turning on or off.
+    struct MotionChange: Equatable {
+        var source: String
+        var active: Bool
+    }
+
     /// Motion and doorbell states parsed from one PullMessages response, in order.
     struct NotificationStates {
-        var motion: [Bool] = []
+        var motion: [MotionChange] = []
         var visitor: [Bool] = []
     }
 
@@ -599,11 +612,11 @@ enum ONVIFSOAPParser {
         return NotificationStates(motion: delegate.states, visitor: delegate.visitorStates)
     }
 
-    /// Motion states from ONVIF PullMessages notifications, in order. Only motion-related
-    /// topics are considered; both `IsMotion` (CellMotionDetector/Motion) and `State`
+    /// Motion states from ONVIF PullMessages notifications, in order. Only motion and
+    /// camera-side detection (Reolink person, vehicle, …) topics are considered; both `IsMotion` (CellMotionDetector/Motion) and `State`
     /// (VideoSource/MotionAlarm) boolean items are understood.
     static func parseMotionStates(from data: Data) -> [Bool] {
-        parseNotificationStates(from: data).motion
+        parseNotificationStates(from: data).motion.map(\.active)
     }
 
     /// Doorbell/visitor states from ONVIF PullMessages notifications, in order. Reolink
@@ -637,7 +650,12 @@ private final class NotificationParser: NSObject, XMLParserDelegate {
         var items: [String: String] = [:]
     }
 
-    var states: [Bool] = []
+    /// Reolink's AI detections, which it does not always accompany with a motion event.
+    private static let detectionTopics = [
+        "peopledetect", "facedetect", "vehicledetect", "dogcatdetect", "myruledetector/package",
+    ]
+
+    var states: [ONVIFSOAPParser.MotionChange] = []
     var visitorStates: [Bool] = []
     private var current: Notification?
     private var elementStack: [String] = []
@@ -679,11 +697,11 @@ private final class NotificationParser: NSObject, XMLParserDelegate {
         } else if local == "NotificationMessage" {
             if let current {
                 let topic = current.topic.lowercased()
-                if topic.contains("motion") {
+                if topic.contains("motion") || Self.detectionTopics.contains(where: topic.contains) {
                     let raw = current.items["IsMotion"] ?? current.items["State"]
                         ?? current.items.values.first(where: { Self.parseBool($0) != nil })
                     if let raw, let value = Self.parseBool(raw) {
-                        states.append(value)
+                        states.append(ONVIFSOAPParser.MotionChange(source: topic, active: value))
                     }
                 } else if topic.contains("visitor") || topic.contains("doorbell") {
                     let raw = current.items["State"]
