@@ -612,3 +612,24 @@ struct HKSVRecordingOverloadTests {
         await pipeline.stop()
     }
 }
+
+@Suite("HKSV recording ingress")
+struct HKSVRecordingIngressTests {
+    @Test func keepsASingleDrainScheduledWhileFramesArePending() {
+        let ingress = HKSVRecordingIngress()
+        let item = HKSVRecordingIngress.VideoItem(
+            pixelBuffer: hksvMakePixelBuffer(width: 16, height: 16, frameIndex: 0),
+            timestamp: .zero
+        )
+        #expect(ingress.enqueueVideo(item))
+        _ = ingress.takeBatch(maxVideo: 32, maxAudio: 128)
+        #expect(!ingress.enqueueVideo(item))
+        // More work arrived during the batch: the running drain continues, and no new frame
+        // may start a second one alongside it.
+        #expect(ingress.finishDrain())
+        #expect(!ingress.enqueueVideo(item))
+        _ = ingress.takeBatch(maxVideo: 32, maxAudio: 128)
+        #expect(!ingress.finishDrain())
+        #expect(ingress.enqueueVideo(item))
+    }
+}

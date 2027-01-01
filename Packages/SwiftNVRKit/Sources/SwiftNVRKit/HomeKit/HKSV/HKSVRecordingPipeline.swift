@@ -188,7 +188,7 @@ public enum HKSVRecordingPipelineError: Error, LocalizedError, Sendable, Equatab
 // MARK: - Ingress queue
 
 /// Thread-safe, bounded hand-off from the synchronous camera taps to the recording actor.
-private final class HKSVRecordingIngress: @unchecked Sendable {
+final class HKSVRecordingIngress: @unchecked Sendable {
     struct VideoItem {
         let pixelBuffer: CVPixelBuffer
         let timestamp: CMTime
@@ -272,8 +272,9 @@ private final class HKSVRecordingIngress: @unchecked Sendable {
     func finishDrain() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        scheduled = false
-        return accepting && (!videoQueue.isEmpty || !audioQueue.isEmpty)
+        // Stays scheduled when the caller is to continue, so there is only ever one drain.
+        scheduled = accepting && (!videoQueue.isEmpty || !audioQueue.isEmpty)
+        return scheduled
     }
 
     func clearPending() {
