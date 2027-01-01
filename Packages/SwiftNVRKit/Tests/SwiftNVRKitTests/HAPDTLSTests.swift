@@ -163,7 +163,7 @@ struct HAPDTLSTests {
         random: Data = Data((0..<32).map { UInt8($0) }),
         sessionID: Data = Data(repeating: 0x11, count: 32),
         suites: [UInt16] = [0xC02B],
-        profiles: [UInt16] = [0x0001, 0x0002],
+        profiles: [UInt16] = [0x0007, 0x0001],
         groups: [UInt16] = [0x0017],
         algorithms: [UInt16] = [0x0403]
     ) -> Data {
@@ -241,7 +241,7 @@ struct HAPDTLSTests {
         #expect(serverHello.suite == 0xC02B)
         #expect(serverHello.sessionID.count == 32)
         #expect(serverHello.sessionID != Data(repeating: 0x11, count: 32))
-        #expect(serverHello.extensions[14].map { u16([UInt8]($0), at: 2) } == 0x0001)
+        #expect(serverHello.extensions[14].map { u16([UInt8]($0), at: 2) } == 0x0007)
         #expect(serverHello.extensions[10] == nil)
         #expect(serverHello.extensions[13] == nil)
 
@@ -464,18 +464,18 @@ struct HAPDTLSTests {
         }
         #expect(pair.client != pair.server)
         #expect(pair.client.masterKey.count == 16)
-        #expect(pair.client.masterSalt.count == 14)
+        #expect(pair.client.masterSalt.count == 12)
         #expect(pair.server.masterKey.count == 16)
-        #expect(pair.server.masterSalt.count == 14)
-        // RFC 5764 TLS exporter: context = protocol ID (0x0001) + cipher
-        // suite (0xC02B) + client_random + server_random.
-        var exporterContext = Data([0x00, 0x01, 0xC0, 0x2B]) + completed.clientRandom + completed.serverRandom
-        let exported = prf(secret: completed.masterSecret, label: "EXTRACTOR-dtls_srtp", seed: exporterContext, length: 60)
+        #expect(pair.server.masterSalt.count == 12)
+        // RFC 5764 §4.2 TLS exporter: the per-association context value is
+        // empty, so the seed is just client_random + server_random. The 56
+        // bytes are ordered client key, server key, client salt, server salt.
+        let exported = prf(secret: completed.masterSecret, label: "EXTRACTOR-dtls_srtp", seed: completed.clientRandom + completed.serverRandom, length: 56)
         let exportedBytes = [UInt8](exported)
         #expect(pair.client.masterKey == Data(exportedBytes[0..<16]))
-        #expect(pair.client.masterSalt == Data(exportedBytes[16..<30]))
-        #expect(pair.server.masterKey == Data(exportedBytes[30..<46]))
-        #expect(pair.server.masterSalt == Data(exportedBytes[46..<60]))
+        #expect(pair.server.masterKey == Data(exportedBytes[16..<32]))
+        #expect(pair.client.masterSalt == Data(exportedBytes[32..<44]))
+        #expect(pair.server.masterSalt == Data(exportedBytes[44..<56]))
     }
 
     @Test("tampered Finished is rejected")
@@ -494,7 +494,7 @@ struct HAPDTLSTests {
         }
         let badProfile = try HAPDTLSServer()
         await #expect(throws: HAPDTLSError.missingSRTPProfile) {
-            _ = try await badProfile.handleDatagram(makeClientHello(profiles: [0x0007]))
+            _ = try await badProfile.handleDatagram(makeClientHello(profiles: [0x0001]))
         }
         let badGroup = try HAPDTLSServer()
         await #expect(throws: HAPDTLSError.missingSupportedGroup) {

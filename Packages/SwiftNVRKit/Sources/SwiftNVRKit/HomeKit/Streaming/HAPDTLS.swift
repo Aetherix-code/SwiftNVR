@@ -1,7 +1,6 @@
 import CommonCrypto
 import CryptoKit
 import Foundation
-import os
 import Security
 
 // DTLS 1.2 server for DTLS-SRTP (WebRTC), standalone: no sockets. The caller
@@ -20,8 +19,8 @@ import Security
 //   GCM nonce, and RFC 5077 is about session resumption; the construction
 //   below is the one browsers/OpenSSL use.
 // - SRTP keys: derived through the RFC 5764 TLS exporter
-//   ("EXTRACTOR-dtls_srtp", context = SRTP protocol ID 0x0001 + cipher
-//   suite 0xC02B), returning client/server write key (16) + salt (14).
+//   ("EXTRACTOR-dtls_srtp", empty per-association context), returning
+//   client/server write key (16) + salt (12) for AEAD_AES_128_GCM.
 
 public enum HAPDTLSError: Error, Equatable, Sendable {
     case keyGenerationFailed
@@ -47,19 +46,6 @@ public enum HAPDTLSError: Error, Equatable, Sendable {
     case keyAgreementFailed
     case invalidKeyMaterialLength(Int)
     case cryptoFailure
-}
-
-/// SRTP master keys for both directions of one DTLS-SRTP association.
-/// `client` is the key material for packets *written by the client* (used to
-/// unprotect inbound SRTP) and `server` for packets written by this server.
-public struct HAPSRTPPair: Sendable, Equatable {
-    public let client: HAPSRTPKeys
-    public let server: HAPSRTPKeys
-
-    public init(client: HAPSRTPKeys, server: HAPSRTPKeys) {
-        self.client = client
-        self.server = server
-    }
 }
 
 // MARK: - DER (minimal, mirrored from HKSVIngestProvisioning's HKSVDer)
@@ -166,7 +152,6 @@ private enum HAPDTLSDer {
 // MARK: - Server
 
 public actor HAPDTLSServer {
-    private static let dtlsLog = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
 
     public static let cipherSuite: UInt16 = 0xC02B // TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
     public static let dtlsVersion: UInt16 = 0xFEFD // DTLS 1.2
@@ -178,7 +163,7 @@ public actor HAPDTLSServer {
     }
     public static let curveID: UInt16 = 0x0017 // secp256r1
     public static let signatureAlgorithm: UInt16 = 0x0403 // ecdsa_secp256r1_sha256
-    public static let srtpProfile: UInt16 = 0x0001 // SRTP_AES128_CM_HMAC_SHA1_80
+    public static let srtpProfile: UInt16 = 0x0007 // SRTP_AEAD_AES_128_GCM
 
     public nonisolated let certificateDER: Data
     public nonisolated let fingerprintSHA256: String
@@ -205,15 +190,15 @@ public actor HAPDTLSServer {
     private var serverWriteKey: Data?
     private var clientWriteIV: Data?
     private var serverWriteIV: Data?
-    private var pendingSRTPKeys: HAPSRTPPair?
-    private var storedSRTPKeys: HAPSRTPPair?
+    private var pendingSRTPKeys: HAPSRTPGCMPair?
+    private var storedSRTPKeys: HAPSRTPGCMPair?
     private var transcript: SHA256 = SHA256()
     private var writeSequenceEpoch0: UInt64 = 0
     private var writeSequenceEpoch1: UInt64 = 0
     private var nextHandshakeSequence: UInt16 = 0
 
     public var isHandshakeComplete: Bool { phase == .complete }
-    public var srtpKeys: HAPSRTPPair? { storedSRTPKeys }
+    public var srtpKeys: HAPSRTPGCMPair? { storedSRTPKeys }
 
     public init() throws {
         let material = try Self.makeSelfSignedCertificate()
@@ -291,7 +276,6 @@ public actor HAPDTLSServer {
         }
         guard let useSRTP = hello.extensions[14] else { throw HAPDTLSError.missingExtension(14) }
         let offeredProfiles = try Self.useSRTPProfiles(useSRTP)
-        Self.dtlsLog.notice("HAPDTLS ClientHello cipherSuites=\(hello.cipherSuites.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) srtpProfiles=\(offeredProfiles.map { String(format: "%04x", $0) }.joined(separator: ","), privacy: .public) extTypes=\(Array(hello.extensions.keys).sorted().map(String.init).joined(separator: ","), privacy: .public)")
         guard offeredProfiles.contains(Self.srtpProfile) else {
             throw HAPDTLSError.missingSRTPProfile
         }
@@ -350,7 +334,7 @@ public actor HAPDTLSServer {
         body += [UInt8](sessionID)
         Self.appendU16(Self.cipherSuite, to: &body)
         body.append(0) // compression: null
-        // use_srtp: one profile (0x0001), length-prefixed profile IDs
+        // use_srtp: one profile (0x0007), length-prefixed profile IDs
         // plus an empty u8-length-prefixed use_mki field, as BoringSSL
         // emits it.
         var useSRTP: [UInt8] = []
@@ -465,23 +449,22 @@ public actor HAPDTLSServer {
         clientWriteIV = Data(keyBytes[32..<36])
         serverWriteIV = Data(keyBytes[36..<40])
 
-        // SRTP keying material via the RFC 5764 TLS exporter ("EXTRACTOR-dtls_srtp"),
-        // as real WebRTC clients use. Context: SRTP protocol ID (0x0001) followed
-        // by the negotiated cipher suite (0xC02B). The exporter returns 60 bytes:
-        // client write key (16), client write salt (14), server write key (16),
-        // server write salt (14).
-        var exporterContext = Data([0x00, 0x01, 0xC0, 0x2B])
-        exporterContext += clientRandom + serverRandom
-        let exported = try Self.prf(secret: derivedMaster, label: "EXTRACTOR-dtls_srtp", seed: exporterContext, length: 60)
+        // SRTP keying material via the RFC 5764 TLS exporter
+        // ("EXTRACTOR-dtls_srtp"). The per-association context value is
+        // empty (RFC 5764 §4.2), so the exporter seed is just
+        // client_random + server_random (RFC 5705). The 56 exported bytes
+        // are ordered client write key (16), server write key (16),
+        // client write salt (12), server write salt (12).
+        let exported = try Self.prf(secret: derivedMaster, label: "EXTRACTOR-dtls_srtp", seed: clientRandom + serverRandom, length: 56)
         let exportedBytes = [UInt8](exported)
-        pendingSRTPKeys = try HAPSRTPPair(
-            client: HAPSRTPKeys(
+        pendingSRTPKeys = try HAPSRTPGCMPair(
+            client: HAPSRTPGCMKeys(
                 masterKey: Data(exportedBytes[0..<16]),
-                masterSalt: Data(exportedBytes[16..<30])
+                masterSalt: Data(exportedBytes[32..<44])
             ),
-            server: HAPSRTPKeys(
-                masterKey: Data(exportedBytes[30..<46]),
-                masterSalt: Data(exportedBytes[46..<60])
+            server: HAPSRTPGCMKeys(
+                masterKey: Data(exportedBytes[16..<32]),
+                masterSalt: Data(exportedBytes[44..<56])
             )
         )
         phase = .awaitingChangeCipherSpec

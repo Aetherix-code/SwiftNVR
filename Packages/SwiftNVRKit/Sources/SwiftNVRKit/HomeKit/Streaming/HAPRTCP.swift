@@ -82,6 +82,20 @@ public enum HAPRTCP {
         return data
     }
 
+    /// Whether a plaintext compound RTCP packet carries a Picture Loss
+    /// Indication (RFC 4585, PT 206 FMT 1) or Full Intra Request (RFC 5104,
+    /// PT 206 FMT 4).
+    public static func requestsKeyFrame(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        var offset = 0
+        while offset + 4 <= bytes.count, bytes[offset] >> 6 == 2 {
+            let format = bytes[offset] & 0x1F
+            if bytes[offset + 1] == 206, format == 1 || format == 4 { return true }
+            offset += 4 * ((Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3])) + 1)
+        }
+        return false
+    }
+
     /// Parses a plaintext RTCP packet or compound RTCP packet into its individual messages.
     public static func parse(_ data: Data) -> [HAPRTCPPacket] {
         let bytes = [UInt8](data)

@@ -78,6 +78,11 @@ public protocol HAPWebRTCTransport: Sendable {
     func beginICEChecks(localUfrag: String, remoteUfrag: String, remotePassword: String)
     func start(peer: HAPWebRTCPeer) async throws
     func send(_ datagram: Data) async
+    /// Protects and sends one compound RTCP packet.
+    func sendRTCP(_ packet: Data) async
+    /// Invoked when media can start flowing and whenever inbound RTCP carries
+    /// a FIR/PLI keyframe request.
+    func setKeyFrameRequestHandler(_ handler: (@Sendable () -> Void)?)
     func stop() async
 }
 
@@ -90,6 +95,8 @@ public final class HAPWebRTCNullTransport: HAPWebRTCTransport, @unchecked Sendab
     public let localPort: UInt16
     private let lock = NSLock()
     private var recorded: [Data] = []
+    private var recordedReports: [Data] = []
+    private var keyFrameHandler: (@Sendable () -> Void)?
     private var startedPeers: [HAPWebRTCPeer] = []
     private var stoppedFlag = false
 
@@ -113,6 +120,23 @@ public final class HAPWebRTCNullTransport: HAPWebRTCTransport, @unchecked Sendab
 
     public func send(_ datagram: Data) async {
         lock.withLock { recorded.append(datagram) }
+    }
+
+    public func sendRTCP(_ packet: Data) async {
+        lock.withLock { recordedReports.append(packet) }
+    }
+
+    public func setKeyFrameRequestHandler(_ handler: (@Sendable () -> Void)?) {
+        lock.withLock { keyFrameHandler = handler }
+    }
+
+    /// Simulates the peer asking for a keyframe.
+    public func requestKeyFrame() {
+        lock.withLock { keyFrameHandler }?()
+    }
+
+    public var reports: [Data] {
+        lock.withLock { recordedReports }
     }
 
     public func stop() async {
@@ -165,6 +189,12 @@ public actor HAPWebRTCSessionManager {
     public static let defaultAnswerTimeout: Duration = .seconds(30)
     public static let maxReceiveKeys = HAPSFrame.maxReceiveKeys
 
+    private struct ReportState {
+        var packetCount: UInt32 = 0
+        var octetCount: UInt32 = 0
+        var lastReport: Date?
+    }
+
     private struct Session {
         var state: State
         var tier: HKSV1799VideoStreamTier
@@ -176,11 +206,15 @@ public actor HAPWebRTCSessionManager {
         var icePwd: String
         var fingerprintSHA256: String
         var transport: HAPWebRTCTransport
-        var videoPacketizer: HAPH264RTPPacketizer?
-        var hevcPacketizer: HAPHEVCRTPPacketizer?
         var audioPacketizer: HAPOpusRTPPacketizer
-        var videoSender: HAPSFrameSender?
-        var audioSender: HAPSFrameSender?
+        var videoSender: HAPSFrameSender
+        var audioSender: HAPSFrameSender
+        var sframeConfiguration: HKSV1799SFrameConfiguration
+        var videoSequence = HAPRTPRandom.sequenceNumber()
+        /// Deltas are useless to a viewer until it holds a keyframe.
+        var awaitingKeyframe = true
+        var videoReport = ReportState()
+        var audioReport = ReportState()
         var receiveKeys: [UInt64: Data] = [:]
         var timeoutTask: Task<Void, Never>?
     }
@@ -200,6 +234,8 @@ public actor HAPWebRTCSessionManager {
     private var streamingAllowed = true
     private var audioEncoder: HAPAudioEncoder?
     private var audioEncoderFormat: (sampleRate: Int, channels: Int)?
+    /// Called when a peer's RTCP requests a keyframe (FIR/PLI).
+    private let onKeyFrameRequested: (@Sendable () -> Void)?
 
     public init(
         videoTiers: [HKSV1799VideoStreamTier],
@@ -211,7 +247,8 @@ public actor HAPWebRTCSessionManager {
         answerTimeout: Duration = HAPWebRTCSessionManager.defaultAnswerTimeout,
         answerTimeoutSleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         decodedFrameTransformer: (@Sendable (DecodedVideoFrame) async -> [EncodedVideoFrame])? = nil,
-        audioPacketProvider: (@Sendable (AudioTapChunk) async -> [Data])? = nil
+        audioPacketProvider: (@Sendable (AudioTapChunk) async -> [Data])? = nil,
+        onKeyFrameRequested: (@Sendable () -> Void)? = nil
     ) {
         self.videoTiers = videoTiers
         self.codec = codec
@@ -223,11 +260,15 @@ public actor HAPWebRTCSessionManager {
         self.answerTimeoutSleep = answerTimeoutSleep
         self.decodedFrameTransformer = decodedFrameTransformer
         self.audioPacketProvider = audioPacketProvider
+        self.onKeyFrameRequested = onKeyFrameRequested
     }
 
     /// Number of sessions not yet ended (the `NumberOfActiveSessions`
     /// characteristic value).
     public var activeSessionCount: Int { sessions.count }
+
+    /// Whether any session is connected and taking media.
+    public var hasActiveSessions: Bool { sessions.contains { $0.value.state == .active } }
 
     /// Whether new sessions may be solicited.
     public var isStreamingAllowed: Bool { streamingAllowed }
@@ -258,7 +299,6 @@ public actor HAPWebRTCSessionManager {
         let ufrag = Self.randomCredential(length: 8)
         let pwd = Self.randomCredential(length: 24)
         transport.configureICE(password: pwd)
-        Self.log.notice("WebRTC solicit transport local=\(transport.localAddress, privacy: .public):\(transport.localPort, privacy: .public) candidates=\(HAPWebRTCICE.gatherHostCandidates(localAddress: transport.localAddress, port: transport.localPort).count, privacy: .public)")
         let sessionID = UUID()
         // SSRCs belong to the offer's a=ssrc lines; the low sixteen bits
         // identify the stream to the viewer, so keep them distinct.
@@ -282,17 +322,13 @@ public actor HAPWebRTCSessionManager {
         // Always return an SFrame key: hubs send an empty solicit (no
         // Options), yet expect the offer to carry the SFrame configuration
         // for the accessory-to-relay leg (HKSV3 field testing).
-        var videoSender: HAPSFrameSender?
-        var audioSender: HAPSFrameSender?
-        var sframeConfiguration: HKSV1799SFrameConfiguration?
         let key = HAPCrypto.randomBytes(HAPSFrame.homekitKeyLength)
         let kid = HAPCrypto.randomBytes(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-        if let video = try? HAPSFrameSender(key: key, kid: kid, ssrc: videoSSRC, suite: .homekitVideo),
-           let audio = try? HAPSFrameSender(key: key, kid: kid, ssrc: audioSSRC, suite: .homekitAudio) {
-            videoSender = video
-            audioSender = audio
-            sframeConfiguration = HKSV1799SFrameConfiguration(key: key, kid: kid)
+        guard let videoSender = try? HAPSFrameSender(key: key, kid: kid, ssrc: videoSSRC, suite: .homekitVideo),
+              let audioSender = try? HAPSFrameSender(key: key, kid: kid, ssrc: audioSSRC, suite: .homekitAudio) else {
+            return HKSV1799SolicitOfferResponse(status: .error)
         }
+        let sframeConfiguration = HKSV1799SFrameConfiguration(key: key, kid: kid)
         var session = Session(
             state: .solicited,
             tier: tier,
@@ -304,11 +340,10 @@ public actor HAPWebRTCSessionManager {
             icePwd: pwd,
             fingerprintSHA256: fingerprint,
             transport: transport,
-            videoPacketizer: HAPH264RTPPacketizer(ssrc: videoSSRC, payloadType: offeredVideoPT),
-            hevcPacketizer: HAPHEVCRTPPacketizer(ssrc: videoSSRC, payloadType: offeredVideoPT),
             audioPacketizer: HAPOpusRTPPacketizer(ssrc: audioSSRC, payloadType: offeredAudioPT),
             videoSender: videoSender,
-            audioSender: audioSender
+            audioSender: audioSender,
+            sframeConfiguration: sframeConfiguration
         )
         let timeout = answerTimeout
         let sleep = answerTimeoutSleep
@@ -348,8 +383,6 @@ public actor HAPWebRTCSessionManager {
         session.state = .answering
         session.videoPT = videoPT
         session.audioPT = parsed.audioPT ?? session.audioPT
-        session.videoPacketizer = HAPH264RTPPacketizer(ssrc: session.videoSSRC, payloadType: videoPT)
-        session.hevcPacketizer = HAPHEVCRTPPacketizer(ssrc: session.videoSSRC, payloadType: videoPT)
         session.audioPacketizer = HAPOpusRTPPacketizer(ssrc: session.audioSSRC, payloadType: session.audioPT)
         sessions[sessionID] = session
 
@@ -370,7 +403,9 @@ public actor HAPWebRTCSessionManager {
             await endSession(sessionID)
             return HKSV1799WebRTCSessionStatus(sessionID: sessionID, status: .error)
         }
-        Self.log.notice("WebRTC ICE checks localUfrag=\(session.iceUfrag, privacy: .public) remoteUfrag=\(parsed.iceUfrag ?? "-", privacy: .public) remotePwd=\(parsed.icePwd != nil, privacy: .public)")
+        session.transport.setKeyFrameRequestHandler { [weak self] in
+            Task { await self?.keyFrameRequested(sessionID) }
+        }
         // MESSAGE-INTEGRITY is keyed with the *receiver's* (remote)
         // password, per ICE/RFC 5389 §15.4.
         session.transport.beginICEChecks(
@@ -430,19 +465,16 @@ public actor HAPWebRTCSessionManager {
         guard var session = sessions[sessionID] else {
             return HKSV1799WebRTCReofferResponse(sessionID: sessionID, status: .unknownSession)
         }
-        guard let tier = Self.remoteTier(from: videoTiers, quality: quality ?? session.tier.quality) else {
-            return HKSV1799WebRTCReofferResponse(sessionID: sessionID, status: .error)
-        }
         let parsed = HAPWebRTCSDP.parseAnswer(sdpOffer)
-        guard parsed.isUsable, let videoPT = parsed.videoPT else {
+        guard parsed.isUsable else {
             return HKSV1799WebRTCReofferResponse(sessionID: sessionID, status: .error)
         }
         session.transport.configureICE(password: session.icePwd)
         let params = HAPWebRTCVideoOfferParams(
-            tier: tier,
+            tier: session.tier,
             codec: codec,
-            videoPT: videoPT,
-            audioPT: parsed.audioPT ?? session.audioPT,
+            videoPT: session.videoPT,
+            audioPT: session.audioPT,
             iceUfrag: session.iceUfrag,
             icePwd: session.icePwd,
             fingerprintSHA256: session.fingerprintSHA256,
@@ -453,29 +485,16 @@ public actor HAPWebRTCSessionManager {
         guard let answer = try? HAPWebRTCSDP.buildAnswer(offer: sdpOffer, params: params) else {
             return HKSV1799WebRTCReofferResponse(sessionID: sessionID, status: .error)
         }
-        session.tier = tier
-        session.videoPT = videoPT
-        session.audioPT = parsed.audioPT ?? session.audioPT
-        session.videoPacketizer = HAPH264RTPPacketizer(ssrc: session.videoSSRC, payloadType: videoPT)
-        session.hevcPacketizer = HAPHEVCRTPPacketizer(ssrc: session.videoSSRC, payloadType: videoPT)
-        session.audioPacketizer = HAPOpusRTPPacketizer(ssrc: session.audioSSRC, payloadType: session.audioPT)
-        var sframeConfiguration: HKSV1799SFrameConfiguration?
-        if sframeEnabled {
-            let key = HAPCrypto.randomBytes(HAPSFrame.homekitKeyLength)
-            let kid = HAPCrypto.randomBytes(8).reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-            if let video = try? HAPSFrameSender(key: key, kid: kid, ssrc: session.videoSSRC, suite: .homekitVideo),
-               let audio = try? HAPSFrameSender(key: key, kid: kid, ssrc: session.audioSSRC, suite: .homekitAudio) {
-                session.videoSender = video
-                session.audioSender = audio
-                sframeConfiguration = HKSV1799SFrameConfiguration(key: key, kid: kid)
-            }
-        }
         sessions[sessionID] = session
+        // Hubs reoffer once the viewer is showing a picture.
+        Self.log.notice("WebRTC reoffer session=\(sessionID.uuidString, privacy: .public) videoPackets=\(session.videoReport.packetCount, privacy: .public)")
+        // A reoffer adds or changes the viewer's own sections only: the key,
+        // SFrame counters and sequence numbers of what we send carry on.
         return HKSV1799WebRTCReofferResponse(
             sessionID: sessionID,
             sdpAnswer: answer,
             status: .success,
-            sframeConfiguration: sframeConfiguration
+            sframeConfiguration: sframeEnabled ? session.sframeConfiguration : nil
         )
     }
 
@@ -516,29 +535,41 @@ public actor HAPWebRTCSessionManager {
 
     // MARK: Media feeds
 
-    /// Packetizes one encoded access unit for every active session whose
-    /// codec matches, SFrame-encrypting when the session has a send key.
+    /// Sends one encoded access unit to every active session: the whole frame
+    /// (each NAL unit preceded by its 4-byte length) is one SFrame
+    /// ciphertext, split across RTP packets. There is no codec-level RTP
+    /// packetization.
     public func feedVideo(_ frame: EncodedVideoFrame) async {
-        let ids = sessions.filter { $0.value.state == .active }.map(\.key)
-        for sessionID in ids {
-            guard var session = sessions[sessionID] else { continue }
-            let packets: [Data]
-            switch frame.codec {
-            case .h264:
-                guard codec == .h264, var packetizer = session.videoPacketizer else { continue }
-                let timestamp = Self.rtpTimestamp(frame.timestamp)
-                packets = packetizer.packetize(nalUnits: frame.nalUnits, timestamp: timestamp)
-                session.videoPacketizer = packetizer
-            case .hevc:
-                guard codec == .h265, var packetizer = session.hevcPacketizer else { continue }
-                let timestamp = Self.rtpTimestamp(frame.timestamp)
-                packets = packetizer.packetize(nalUnits: frame.nalUnits, timestamp: timestamp)
-                session.hevcPacketizer = packetizer
+        guard (frame.codec == .hevc) == (codec == .h265), !frame.nalUnits.isEmpty else { return }
+        var plaintext = Data()
+        for unit in frame.nalUnits {
+            withUnsafeBytes(of: UInt32(unit.count).bigEndian) { plaintext.append(contentsOf: $0) }
+            plaintext.append(unit)
+        }
+        let timestamp = Self.rtpTimestamp(frame.timestamp)
+        for sessionID in activeSessionIDs() {
+            guard var session = sessions[sessionID],
+                  !session.awaitingKeyframe || frame.isKeyframe,
+                  let protected = try? session.videoSender.protect(plaintext),
+                  let chunks = try? HAPSFrame.packetize(frame: protected) else { continue }
+            session.awaitingKeyframe = false
+            let packets = chunks.enumerated().map { index, chunk in
+                let header = HAPRTPHeader(
+                    marker: index == chunks.count - 1,
+                    payloadType: session.videoPT,
+                    sequenceNumber: session.videoSequence,
+                    timestamp: timestamp,
+                    ssrc: session.videoSSRC
+                )
+                session.videoSequence &+= 1
+                return header.encoded(payload: [UInt8](chunk))
             }
+            let report = Self.senderReport(&session.videoReport, ssrc: session.videoSSRC, timestamp: timestamp, packets: packets)
             sessions[sessionID] = session
             for packet in packets {
-                await sendVideo(sessionID: sessionID, packet: packet)
+                await session.transport.send(packet)
             }
+            if let report { await session.transport.sendRTCP(report) }
         }
     }
 
@@ -563,60 +594,59 @@ public actor HAPWebRTCSessionManager {
             opusPackets = encodeOpus(tap)
         }
         guard !opusPackets.isEmpty else { return }
-        let sessionIDs = sessions.filter { $0.value.state == .active }.map(\.key)
-        for sessionID in sessionIDs {
-            guard var session = sessions[sessionID] else { continue }
+        for sessionID in activeSessionIDs() {
             for opusPacket in opusPackets {
-                let packet = session.audioPacketizer.packetize(opusPacket)
+                guard var session = sessions[sessionID] else { continue }
+                let clear = session.audioPacketizer.packetize(opusPacket)
+                guard let header = HAPRTPHeader(packet: clear),
+                      let protected = try? session.audioSender.protect(Data(clear.dropFirst(HAPRTPHeader.length))),
+                      // One packet carries the whole ciphertext.
+                      let chunks = try? HAPSFrame.packetize(frame: protected), let payload = chunks.first, chunks.count == 1 else { continue }
+                let packet = HAPRTPHeader(
+                    marker: true,
+                    payloadType: header.payloadType,
+                    sequenceNumber: header.sequenceNumber,
+                    timestamp: header.timestamp,
+                    ssrc: header.ssrc
+                ).encoded(payload: [UInt8](payload))
+                let report = Self.senderReport(&session.audioReport, ssrc: header.ssrc, timestamp: header.timestamp, packets: [packet])
                 sessions[sessionID] = session
-                await sendAudio(sessionID: sessionID, packet: packet)
+                await session.transport.send(packet)
+                if let report { await session.transport.sendRTCP(report) }
             }
         }
     }
 
-    // MARK: Sending
-
-    private func sendVideo(sessionID: UUID, packet: Data) async {
-        guard let session = sessions[sessionID], let header = HAPRTPHeader(packet: packet) else { return }
-        let payload = Data(packet.dropFirst(HAPRTPHeader.length))
-        if var sender = session.videoSender {
-            guard let protected = try? sender.protect(payload),
-                  let chunks = try? HAPSFrame.packetize(frame: protected) else { return }
-            sessions[sessionID]?.videoSender = sender
-            await sendChunks(sessionID: sessionID, header: header, chunks: chunks)
-        } else {
-            await session.transport.send(packet)
-        }
+    private func activeSessionIDs() -> [UUID] {
+        sessions.filter { $0.value.state == .active }.map(\.key)
     }
 
-    private func sendAudio(sessionID: UUID, packet: Data) async {
-        guard let session = sessions[sessionID], let header = HAPRTPHeader(packet: packet) else { return }
-        let payload = Data(packet.dropFirst(HAPRTPHeader.length))
-        if var sender = session.audioSender {
-            guard let protected = try? sender.protect(payload),
-                  let chunks = try? HAPSFrame.packetize(frame: protected) else { return }
-            sessions[sessionID]?.audioSender = sender
-            await sendChunks(sessionID: sessionID, header: header, chunks: chunks)
-        } else {
-            await session.transport.send(packet)
-        }
+    /// Counts `packets` and returns a Sender Report when one is due (with the
+    /// first packet, then once a second). `timestamp` is what those packets
+    /// carry, mapped to the current wall clock.
+    private static func senderReport(_ state: inout ReportState, ssrc: UInt32, timestamp: UInt32, packets: [Data]) -> Data? {
+        state.packetCount &+= UInt32(packets.count)
+        state.octetCount &+= UInt32(packets.reduce(0) { $0 + $1.count - HAPRTPHeader.length })
+        let now = Date()
+        if let last = state.lastReport, now.timeIntervalSince(last) < 1 { return nil }
+        state.lastReport = now
+        let ntp = now.timeIntervalSince1970 + 2_208_988_800
+        return HAPRTCP.senderReportData(HAPRTCPSenderReport(
+            ssrc: ssrc,
+            ntpSeconds: UInt32(truncatingIfNeeded: Int64(ntp)),
+            ntpFraction: UInt32(ntp.truncatingRemainder(dividingBy: 1) * 4_294_967_296),
+            rtpTimestamp: timestamp,
+            packetCount: state.packetCount,
+            octetCount: state.octetCount
+        ))
     }
 
-    /// Sends SFrame descriptor chunks of one protected frame as RTP packets
-    /// sharing the original header fields; the marker is set only on the
-    /// last chunk.
-    private func sendChunks(sessionID: UUID, header: HAPRTPHeader, chunks: [Data]) async {
-        guard let session = sessions[sessionID] else { return }
-        for (index, chunk) in chunks.enumerated() {
-            let out = HAPRTPHeader(
-                marker: index == chunks.count - 1,
-                payloadType: header.payloadType,
-                sequenceNumber: header.sequenceNumber &+ UInt16(index),
-                timestamp: header.timestamp,
-                ssrc: header.ssrc
-            ).encoded(payload: [UInt8](chunk))
-            await session.transport.send(out)
-        }
+    /// Media became able to flow, or the peer sent FIR/PLI: the next frame
+    /// this session gets must be a keyframe.
+    private func keyFrameRequested(_ sessionID: UUID) {
+        guard sessions[sessionID] != nil else { return }
+        sessions[sessionID]?.awaitingKeyframe = true
+        onKeyFrameRequested?()
     }
 
     // MARK: Lifecycle helpers
@@ -628,6 +658,7 @@ public actor HAPWebRTCSessionManager {
 
     private func endSession(_ sessionID: UUID) async {
         guard let session = sessions.removeValue(forKey: sessionID) else { return }
+        Self.log.notice("WebRTC session ended session=\(sessionID.uuidString, privacy: .public) videoPackets=\(session.videoReport.packetCount, privacy: .public) audioPackets=\(session.audioReport.packetCount, privacy: .public)")
         session.timeoutTask?.cancel()
         await session.transport.stop()
     }
@@ -635,7 +666,7 @@ public actor HAPWebRTCSessionManager {
     // MARK: Helpers
 
     /// Smallest tier of `quality` (by area, then id), else the smallest tier.
-    private static func remoteTier(from tiers: [HKSV1799VideoStreamTier], quality: HKSV1799Quality) -> HKSV1799VideoStreamTier? {
+    static func remoteTier(from tiers: [HKSV1799VideoStreamTier], quality: HKSV1799Quality) -> HKSV1799VideoStreamTier? {
         let matching = tiers.filter { $0.quality == quality }
         let pool = matching.isEmpty ? tiers : matching
         return pool.min(by: { (UInt32($0.width) * UInt32($0.height), $0.id) < (UInt32($1.width) * UInt32($1.height), $1.id) })
@@ -648,9 +679,10 @@ public actor HAPWebRTCSessionManager {
         }
     }
 
+    /// RTP timestamps wrap modulo 2^32.
     private static func rtpTimestamp(_ time: CMTime) -> UInt32 {
-        guard time.isValid else { return 0 }
-        return UInt32(clamping: Int64(Double(CMTimeGetSeconds(time)) * 90_000))
+        guard time.isValid, time.isNumeric else { return 0 }
+        return UInt32(truncatingIfNeeded: Int64(CMTimeGetSeconds(time) * 90_000))
     }
 
     private func encodeOpus(_ tap: AudioTapChunk) -> [Data] {

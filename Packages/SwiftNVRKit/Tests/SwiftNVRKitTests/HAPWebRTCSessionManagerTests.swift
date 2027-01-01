@@ -239,21 +239,86 @@ struct HAPWebRTCSessionManagerTests {
         #expect(await manager.activeSessionCount == 0)
     }
 
-    @Test("reoffer adopts new payload types and returns an answer; SFrame key when enabled")
+    @Test("reoffer answers every section and keeps the key, payload types and sequence numbers")
     func reoffer() async {
-        let (manager, _) = makeManager()
-        let sessionID = await activate(manager)
-        let offer = answerSDP(videoPT: 121, audioPT: 112)
-        let response = await manager.reoffer(
-            sessionID: sessionID,
-            sdpOffer: offer,
-            options: HKSV1799SolicitOfferOptions(sframeEnabled: true)
-        )
+        let (manager, box) = makeManager()
+        let solicit = await manager.solicitOffer(options: HKSV1799SolicitOfferOptions(sframeEnabled: true))
+        let sessionID = solicit.sessionID!
+        _ = await manager.provideAnswer(sessionID: sessionID, sdpAnswer: answerSDP())
+        await manager.feedVideo(hevcKeyframe())
+        let offer = answerSDP() + """
+
+        m=audio 9 UDP/TLS/RTP/SAVPF 119
+        a=mid:2
+        a=rtpmap:119 opus/48000/2
+        a=sendonly
+        """
+        let response = await manager.reoffer(sessionID: sessionID, sdpOffer: offer, options: HKSV1799SolicitOfferOptions(sframeEnabled: true))
         #expect(response.status == .success)
-        #expect(response.sdpAnswer?.contains("m=video 9 UDP/TLS/RTP/SAVPF 121") == true)
-        #expect(response.sdpAnswer?.contains("m=audio 9 UDP/TLS/RTP/SAVPF 112") == true)
-        #expect(response.sframeConfiguration?.key.count == 32)
-        #expect(HAPWebRTCSDP.parseAnswer(response.sdpAnswer ?? "").videoPT == 121)
+        let answer = response.sdpAnswer ?? ""
+        #expect(answer.contains("a=group:BUNDLE 0 1 2"))
+        #expect(answer.components(separatedBy: "\r\nm=").count == 4)
+        #expect(answer.contains("m=video 9 UDP/TLS/RTP/SAVPF 120"))
+        #expect(answer.contains("m=audio 9 UDP/TLS/RTP/SAVPF 119"))
+        #expect(answer.contains("a=recvonly"))
+        #expect(response.sframeConfiguration == solicit.sframeConfiguration)
+        await manager.feedVideo(hevcKeyframe())
+        let sequences = box.all[0].datagrams.compactMap { HAPRTPHeader(packet: $0)?.sequenceNumber }
+        #expect(sequences.count == 2 && sequences[1] == sequences[0] &+ 1)
+    }
+
+    @Test("one frame is one SFrame ciphertext of length-prefixed NAL units, split across packets")
+    func wholeFrameSFrame() async throws {
+        let (manager, box) = makeManager()
+        let solicit = await manager.solicitOffer(options: HKSV1799SolicitOfferOptions(sframeEnabled: true))
+        _ = await manager.provideAnswer(sessionID: solicit.sessionID!, sdpAnswer: answerSDP())
+        let nals = [Data([0x40, 1, 2]), Data([0x26, 1]) + Data(repeating: 7, count: 3000)]
+        await manager.feedVideo(EncodedVideoFrame(nalUnits: nals, timestamp: CMTime(value: 1, timescale: 1), isKeyframe: true, codec: .hevc))
+        let datagrams = box.all[0].datagrams
+        #expect(datagrams.count == 3)
+        #expect(datagrams.map { $0[12] } == [0x80, 0x00, 0x40])
+        #expect(datagrams.map { HAPRTPHeader(packet: $0)!.marker } == [false, false, true])
+        let configuration = try #require(solicit.sframeConfiguration)
+        let keys = try HAPSFrame.deriveStreamKeys(
+            key: configuration.key, kid: configuration.kid,
+            ssrc: box.all[0].peers[0].videoSSRC, suite: .homekitVideo)
+        let sealed = datagrams.reduce(into: Data()) { $0.append($1.dropFirst(13)) }
+        let plaintext = try HAPSFrame.unprotect(keys: keys, suite: .homekitVideo, frame: sealed)
+        var expected = Data()
+        for nal in nals {
+            expected += Data([0, 0, UInt8(nal.count >> 8), UInt8(nal.count & 0xff)]) + nal
+        }
+        #expect(plaintext == expected)
+        #expect(box.all[0].reports.count == 1)
+    }
+
+    @Test("deltas wait for a keyframe, and a keyframe request waits for the next one")
+    func keyframeGating() async {
+        let (manager, box) = makeManager()
+        _ = await activate(manager)
+        let delta = EncodedVideoFrame(nalUnits: [Data([0x02, 1, 2])], timestamp: CMTime(value: 1, timescale: 30), isKeyframe: false, codec: .hevc)
+        await manager.feedVideo(delta)
+        #expect(box.all[0].datagrams.isEmpty)
+        await manager.feedVideo(hevcKeyframe())
+        await manager.feedVideo(delta)
+        #expect(box.all[0].datagrams.count == 2)
+        box.all[0].requestKeyFrame()
+        try? await Task.sleep(for: .milliseconds(100))
+        await manager.feedVideo(delta)
+        #expect(box.all[0].datagrams.count == 2)
+    }
+
+    @Test("video timestamps wrap at 2^32 instead of saturating")
+    func timestampWrap() async {
+        let (manager, box) = makeManager()
+        _ = await activate(manager)
+        await manager.feedVideo(EncodedVideoFrame(nalUnits: [Data([0x26, 1, 2])], timestamp: CMTime(value: 50_000, timescale: 1), isKeyframe: true, codec: .hevc))
+        let expected = UInt32(truncatingIfNeeded: Int64(4_500_000_000))
+        #expect(HAPRTPHeader(packet: box.all[0].datagrams[0])?.timestamp == expected)
+    }
+
+    private func hevcKeyframe() -> EncodedVideoFrame {
+        EncodedVideoFrame(nalUnits: [Data([0x26, 1, 2, 3])], timestamp: CMTime(value: 1, timescale: 1), isKeyframe: true, codec: .hevc)
     }
 
     @Test("updateSession stores receive keys up to the cap and removes KIDs")

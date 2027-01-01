@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Per-camera WebRTC (00008033) handler: owns a `HAPWebRTCSessionManager`
 /// backed by real DTLS-SRTP transports and translates HAP characteristic
@@ -9,10 +10,7 @@ public actor HAPWebRTCHandler {
     public let sensorUUID: UUID
 
     private let manager: HAPWebRTCSessionManager
-    /// HEVC encoder for H.264 sources (nil for H.265 sources, which pass
-    /// through via `feedVideo`).
-    private let hevcEncoder: HAPWebRTCHEVCEncoder?
-    private let localAddressProvider: @Sendable () -> String
+    private let encoder: HAPWebRTCHEVCEncoder
 
     public init(
         spec: HAPCameraAccessorySpec,
@@ -21,32 +19,29 @@ public actor HAPWebRTCHandler {
     ) {
         self.cameraID = spec.id
         self.sensorUUID = sensorUUID
-        self.localAddressProvider = localAddressProvider
         let tiers = HAPCameraAccessoryBuilder.hksv1799SupportedVideoStreamTiers(spec: spec).tiers
-        // Live is always H.265. An H.265 source passes through via feedVideo;
-        // an H.264 source is decoded and re-encoded to H.265 by the encoder
-        // (native-resolution HEVC; WebRTC sessions are not tier-reconfigured —
-        // multi-tier handles per-tier switching).
+        // The offer names one tier and the viewer holds the camera to it, so
+        // the stream is encoded to that size and bitrate whatever the source.
+        let tier = HAPWebRTCSessionManager.remoteTier(from: tiers, quality: .medium)
+        let managerBox = WebRTCManagerBox()
+        let encoder = HAPWebRTCHEVCEncoder(
+            width: Int(tier?.width ?? 1280), height: Int(tier?.height ?? 720),
+            averageBitRate: Int(tier?.targetBitrateKbps ?? 768) * 1000,
+            deliver: { frame in await managerBox.manager?.feedVideo(frame) }
+        )
+        self.encoder = encoder
         let manager = HAPWebRTCSessionManager(
             videoTiers: tiers,
             codec: .h265,
-            transportFactory: { [localAddressProvider] in
+            transportFactory: {
                 // Fall back to a recording transport if the socket cannot
                 // bind (e.g. restricted address); sessions still negotiate.
                 (try? HAPDTLSTransport(localAddress: localAddressProvider())) ?? HAPWebRTCNullTransport() as HAPWebRTCTransport
-            }
+            },
+            onKeyFrameRequested: { encoder.requestKeyFrame() }
         )
+        managerBox.manager = manager
         self.manager = manager
-        if HAPCameraAccessoryBuilder.hksv1799SourceVideoCodec(for: spec) == .h264 {
-            let native = spec.streaming.resolutions.first ?? .hd1080p30
-            self.hevcEncoder = HAPWebRTCHEVCEncoder(
-                width: Int(native.width), height: Int(native.height),
-                averageBitRate: max(1, Int(tiers.first?.targetBitrateKbps ?? 4500)) * 1000,
-                deliver: { frame in await manager.feedVideo(frame) }
-            )
-        } else {
-            self.hevcEncoder = nil
-        }
     }
 
     public var activeSessionCount: Int { get async { await manager.activeSessionCount } }
@@ -75,18 +70,14 @@ public actor HAPWebRTCHandler {
         await manager.updateSession(sessionID: sessionID, addKeys: addKeys, removeKIDs: removeKIDs)
     }
 
-    public func feedVideo(_ frame: EncodedVideoFrame) async {
-        await manager.feedVideo(frame)
-    }
-
     public func feedDecodedVideo(_ frame: DecodedVideoFrame) async {
-        // H.264 sources are encoded to H.265 here; for H.265 sources the
-        // encoded path already carries the stream, so this is a no-op.
-        if let hevcEncoder {
-            hevcEncoder.enqueue(frame)
+        guard await manager.hasActiveSessions else {
+            // Nobody is watching: release the encoder so it costs nothing and
+            // the next view starts from a fresh timeline and keyframe.
+            encoder.reset()
             return
         }
-        await manager.feedDecodedVideo(frame)
+        encoder.enqueue(frame)
     }
 
     public func feedAudio(_ tap: AudioTapChunk) async {
@@ -94,8 +85,15 @@ public actor HAPWebRTCHandler {
     }
 }
 
-/// Encodes decoded frames to HEVC at native resolution for WebRTC sessions
-/// whose camera sources H.264. Mirrors `HAPMultiTierStreamer`'s transcode
+/// Holder so the HEVC encoder's deliver closure can reach the session
+/// manager, which is created after the encoder (it captures the encoder
+/// for keyframe requests).
+private final class WebRTCManagerBox: @unchecked Sendable {
+    var manager: HAPWebRTCSessionManager?
+}
+
+/// Encodes decoded frames to HEVC at the offered tier for WebRTC sessions.
+/// Mirrors `HAPMultiTierStreamer`'s transcode
 /// path: the serial transcoder is fed with one stable, value-based output
 /// closure (its `drain` processes every pending item with the first
 /// enqueue's closure, so per-frame continuations would resume multiple
@@ -120,13 +118,31 @@ public final class HAPWebRTCHEVCEncoder: @unchecked Sendable {
         self.deliver = deliver
     }
 
+    /// Forces the next encoded frame to be a keyframe (peer FIR/PLI).
+    public func requestKeyFrame() {
+        lock.withLock { transcoder }?.requestKeyFrame()
+    }
+
+    public func reset() {
+        let old = lock.withLock {
+            let old = transcoder
+            transcoder = nil
+            return old
+        }
+        old?.stop()
+    }
+
     public func enqueue(_ frame: DecodedVideoFrame) {
+        let encodeWidth = width, encodeHeight = height, encodeBitRate = averageBitRate
         guard let encoder = lock.withLock({ () -> HAPMultiTierTranscoder? in
             if transcoder == nil {
                 transcoder = try? HAPMultiTierTranscoder(
-                    width: width, height: height, framesPerSecond: 30,
-                    averageBitRate: averageBitRate, codec: .h265
+                    width: encodeWidth, height: encodeHeight, framesPerSecond: 30,
+                    averageBitRate: encodeBitRate, codec: .h265
                 )
+                if transcoder == nil {
+                    Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit").error("WebRTC HEVC transcoder creation failed width=\(encodeWidth, privacy: .public) height=\(encodeHeight, privacy: .public)")
+                }
             }
             return transcoder
         }) else { return }

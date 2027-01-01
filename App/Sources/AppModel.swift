@@ -1401,7 +1401,6 @@ final class AppModel {
             router.handleVideo(cameraID: cameraID, frame: frame)
             delegate?.feed1799Video(cameraID: cameraID, frame: frame)
             delegate?.feedMultiTierVideo(cameraID: cameraID, frame: frame)
-            delegate?.feedWebRTCVideo(cameraID: cameraID, frame: frame)
         }
         // Decoded frames feed the live-view transcoder (when a HomeKit live stream is active)
         // and the HKSV recording pipeline (when recording is armed), sharing one scaled frame

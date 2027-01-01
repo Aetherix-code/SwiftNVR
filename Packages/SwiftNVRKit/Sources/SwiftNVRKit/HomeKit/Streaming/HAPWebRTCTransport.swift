@@ -7,11 +7,12 @@ public enum HAPWebRTCTransportError: Error, Sendable {
 }
 
 /// DTLS-SRTP transport for one WebRTC session: a single bound UDP socket
-/// carrying DTLS (handshake + application data), with outbound RTP protected
-/// by SRTP using the server-side keys derived by `HAPDTLSServer` (RFC 5764
-/// exporter). Inbound application data (peer SRTP, e.g. talkback) is
-/// decrypted by the DTLS layer and currently dropped — talkback receive is
-/// out of scope for this send-only live-view implementation.
+/// carrying the DTLS handshake and, once complete, raw SRTP/SRTCP media
+/// (DTLS is only for key negotiation; media is never wrapped in DTLS
+/// records). Outbound RTP is protected by SRTP using the server-side keys
+/// derived by `HAPDTLSServer` (RFC 5764 exporter). Inbound SRTP (peer
+/// talkback) is decrypted and dropped — talkback receive is out of scope —
+/// while inbound SRTCP carrying FIR/PLI requests a keyframe.
 public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private static let log = Logger(subsystem: "com.swiftnvr.SwiftNVR", category: "HomeKit")
     public let fingerprintSHA256: String
@@ -22,7 +23,11 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private var socketFD: Int32 = -1
     private var readSource: DispatchSourceRead?
     private let dtls: HAPDTLSServer
-    private var srtp: HAPSRTPContext?
+    // SRTP sender state is per SSRC; video and audio each have their own.
+    private var srtpKeys: HAPSRTPGCMKeys?
+    private var srtpSenders: [UInt32: HAPSRTPGCMSender] = [:]
+    private var rtcpReceiver: HAPSRTCPGCMReceiver?
+    private var keyFrameRequestHandler: (@Sendable () -> Void)?
     private var destination: (address: String, port: UInt16)?
     private var started = false
     private var icePassword: String?
@@ -33,7 +38,6 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
     private var iceRemoteUfrag: String?
     private var iceRemotePassword: String?
     private var iceTieBreaker: UInt64 = 0
-    private var loggedFirstRequest = false
 
     public func configureICE(password: String) {
         lock.withLock { icePassword = password }
@@ -74,14 +78,6 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
                         remotePassword: remotePassword,
                         tieBreaker: tieBreaker
                     )
-                    let shouldLog = self.lock.withLock {
-                        if self.loggedFirstRequest { return false }
-                        self.loggedFirstRequest = true
-                        return true
-                    }
-                    if shouldLog {
-                        Self.log.notice("WebRTC first ICE check hex=\([UInt8](request).map { String(format: "%02x", $0) }.joined(), privacy: .public) localUfrag=\(localUfrag, privacy: .public) remoteUfrag=\(remoteUfrag, privacy: .public) password=\(remotePassword, privacy: .public)")
-                    }
                     self.sendRaw(request, to: destination)
                     try? await Task.sleep(for: .milliseconds(200))
                 }
@@ -177,16 +173,10 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
 
     private func handleInbound(_ datagram: Data, source: (address: String, port: UInt16)) async {
         let head = datagram.prefix(4).map { String(format: "%02x", $0) }.joined()
-        Self.log.notice("WebRTC inbound from \(source.address, privacy: .public):\(source.port, privacy: .public) bytes=\(datagram.count, privacy: .public) head=\(head, privacy: .public)")
-        if datagram.count >= 15, datagram[0] == 21 {
-            let alertHex = [UInt8](datagram).map { String(format: "%02x", $0) }.joined()
-            Self.log.error("WebRTC DTLS alert level=\(datagram[13], privacy: .public) description=\(datagram[14], privacy: .public) hex=\(alertHex, privacy: .public)")
-        }
         // A Binding *error* response: the relay rejected our check.
         if datagram.count >= 20, datagram[0] == 0x01, datagram[1] == 0x11,
            datagram[4] == 0x21, datagram[5] == 0x12, datagram[6] == 0xA4, datagram[7] == 0x42 {
-            let hex = [UInt8](datagram).map { String(format: "%02x", $0) }.joined()
-            Self.log.error("WebRTC STUN binding error from \(source.address, privacy: .public):\(source.port, privacy: .public) hex=\(hex, privacy: .public)")
+            Self.log.error("WebRTC STUN binding error from \(source.address, privacy: .public):\(source.port, privacy: .public)")
             return
         }
         // A Binding *response* to our own check. The first success only
@@ -225,7 +215,6 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
         // them before anything reaches the DTLS layer.
         if !source.address.isEmpty, let password = lock.withLock({ icePassword }),
            let response = HAPSTUN.bindingResponse(to: datagram, sourceAddress: source.address, sourcePort: source.port, icePassword: password) {
-            Self.log.notice("WebRTC STUN binding response to \(source.address, privacy: .public):\(source.port, privacy: .public) local=\(self.localAddress, privacy: .public):\(self.localPort, privacy: .public)")
             sendRaw(response, to: source)
             return
         }
@@ -234,45 +223,91 @@ public final class HAPDTLSTransport: HAPWebRTCTransport, @unchecked Sendable {
         if !source.address.isEmpty {
             lock.withLock { if destination == nil { destination = source } }
         }
-        let wasComplete = await dtls.isHandshakeComplete
-        let outgoing: [Data]
-        do {
-            outgoing = try await dtls.handleDatagram(datagram)
-        } catch {
-            Self.log.error("WebRTC DTLS datagram rejected error=\(String(describing: error), privacy: .public) head=\(head, privacy: .public)")
-            return
-        }
-        if wasComplete {
-            // Decrypted inbound SRTP (talkback receive is out of scope).
-            return
-        }
-        for packet in outgoing {
-            sendRaw(packet)
-        }
-        if !wasComplete, await dtls.isHandshakeComplete, let pair = await dtls.srtpKeys {
-            Self.log.notice("WebRTC DTLS handshake complete from \(source.address, privacy: .public):\(source.port, privacy: .public)")
-            lock.withLock {
-                srtp = HAPSRTPContext(keys: pair.server)
+        let firstByte = datagram.first ?? 0
+        if (20...23).contains(firstByte) {
+            // DTLS record (handshake, CCS, alert, or application data).
+            let wasComplete = await dtls.isHandshakeComplete
+            let outgoing: [Data]
+            do {
+                outgoing = try await dtls.handleDatagram(datagram)
+            } catch {
+                Self.log.error("WebRTC DTLS datagram rejected error=\(String(describing: error), privacy: .public) head=\(head, privacy: .public)")
+                return
             }
+            if wasComplete {
+                // Handshake records retransmitted after completion; the
+                // DTLS layer already answered them.
+                return
+            }
+            for packet in outgoing {
+                sendRaw(packet)
+            }
+            if await dtls.isHandshakeComplete, let pair = await dtls.srtpKeys {
+                Self.log.notice("WebRTC DTLS handshake complete from \(source.address, privacy: .public):\(source.port, privacy: .public)")
+                lock.withLock {
+                    srtpKeys = pair.server
+                    srtpSenders.removeAll()
+                    rtcpReceiver = try? HAPSRTCPGCMReceiver(keys: pair.client)
+                }
+                lock.withLock { keyFrameRequestHandler }?()
+            }
+            return
         }
+        if (firstByte & 0xC0) == 0x80, datagram.count >= 12 {
+            // Raw SRTP/SRTCP (media flows without DTLS record wrapping).
+            handleInboundMedia(datagram)
+            return
+        }
+        Self.log.error("WebRTC datagram rejected: unknown type head=\(head, privacy: .public)")
+    }
+
+    /// Opens inbound SRTCP and requests a keyframe on FIR or PLI. Inbound
+    /// SRTP (the viewer's voice) is ignored: talkback is not supported.
+    private func handleInboundMedia(_ datagram: Data) {
+        let bytes = [UInt8](datagram)
+        guard (200...207).contains(bytes[1]),
+              let receiver = lock.withLock({ rtcpReceiver }),
+              let plain = try? receiver.unprotect(datagram),
+              HAPRTCP.requestsKeyFrame(plain) else { return }
+        Self.log.notice("WebRTC keyframe request from the viewer")
+        lock.withLock { keyFrameRequestHandler }?()
     }
 
     public func send(_ datagram: Data) async {
-        let (fd, destination) = lock.withLock { (socketFD, destination) }
-        guard fd >= 0, let destination else { return }
-        let protected: Data
-        do {
-            protected = try lock.withLock { () throws -> Data in
-                guard var context = srtp else { throw HAPDTLSError.handshakeNotComplete }
-                let out = try context.protect(datagram)
-                srtp = context
-                return out
+        // Media is raw SRTP over UDP: DTLS only negotiates the keys.
+        transmit(datagram) { try $0.protectRTP(datagram) }
+    }
+
+    public func sendRTCP(_ packet: Data) async {
+        transmit(packet) { try $0.protectRTCP(packet) }
+    }
+
+    /// Protects `packet` with the sender of its SSRC and sends it. Packets
+    /// offered before the handshake completes are dropped.
+    private func transmit(_ packet: Data, protect: (inout HAPSRTPGCMSender) throws -> Data) {
+        let bytes = [UInt8](packet.prefix(12))
+        guard bytes.count >= 8 else { return }
+        // RTCP carries its SSRC at offset 4, RTP at offset 8.
+        let offset = (200...207).contains(bytes[1]) ? 4 : 8
+        guard bytes.count >= offset + 4 else { return }
+        let ssrc = bytes[offset..<(offset + 4)].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        let prepared: (data: Data, destination: (address: String, port: UInt16), fd: Int32)? = lock.withLock {
+            guard socketFD >= 0, let destination, let srtpKeys else { return nil }
+            do {
+                var sender = try srtpSenders[ssrc] ?? HAPSRTPGCMSender(keys: srtpKeys)
+                let protected = try protect(&sender)
+                srtpSenders[ssrc] = sender
+                return (protected, destination, socketFD)
+            } catch {
+                Self.log.error("WebRTC SRTP protect failed: \(String(describing: error), privacy: .public)")
+                return nil
             }
-        } catch {
-            return
         }
-        guard let record = try? await dtls.sendApplicationData(protected) else { return }
-        sendRaw(record, to: destination, fd: fd)
+        if let prepared { sendRaw(prepared.data, to: prepared.destination, fd: prepared.fd) }
+    }
+
+    public func setKeyFrameRequestHandler(_ handler: (@Sendable () -> Void)?) {
+        lock.withLock { keyFrameRequestHandler = handler }
     }
 
     public func stop() async {

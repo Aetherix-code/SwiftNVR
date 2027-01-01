@@ -150,11 +150,6 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
 
     // MARK: - WebRTC (00008033) feeds
 
-    nonisolated func feedWebRTCVideo(cameraID: String, frame: EncodedVideoFrame) {
-        guard let handler = webRTCHandlers[cameraID] else { return }
-        Task { await handler.feedVideo(frame) }
-    }
-
     nonisolated func feedWebRTCDecoded(cameraID: String, frame: DecodedVideoFrame) {
         guard let handler = webRTCHandlers[cameraID] else { return }
         Task { await handler.feedDecodedVideo(frame) }
@@ -180,8 +175,6 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 return .success(.tlv8(response.encoded))
             case "8054":
                 let request = try HKSV1799ProvideAnswerRequest(tlv: data)
-                let flatSDP = String(request.sdpAnswer.prefix(900)).replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " | ")
-                homeKitDelegateLog.notice("WebRTC answer SDP camera=\(cameraID, privacy: .public) sdp=\(flatSDP, privacy: .public)")
                 let status = await handler.provideAnswer(sessionID: request.sessionID, sdpAnswer: request.sdpAnswer, candidates: request.candidates)
                 let firstCandidate = request.candidates.first?.candidate ?? request.sdpAnswer.components(separatedBy: .newlines).first { $0.hasPrefix("a=candidate:") } ?? "-"
                 homeKitDelegateLog.notice("WebRTC provideAnswer camera=\(cameraID, privacy: .public) session=\(request.sessionID.uuidString, privacy: .public) status=\(status.status.rawValue, privacy: .public) tlvCandidates=\(request.candidates.count, privacy: .public) first=\(firstCandidate, privacy: .public)")
@@ -202,7 +195,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
                 return .failure(.unableToCommunicate)
             }
         } catch {
-            homeKitDelegateLog.notice("WebRTC write parse failed camera=\(cameraID, privacy: .public) char=\(request.characteristic.type, privacy: .public) hex=\(data.hexString, privacy: .public) error=\(error, privacy: .public)")
+            homeKitDelegateLog.notice("WebRTC write parse failed camera=\(cameraID, privacy: .public) char=\(request.characteristic.type, privacy: .public) bytes=\(data.count, privacy: .public) error=\(error, privacy: .public)")
             return .failure(.invalidValueInRequest)
         }
     }

@@ -296,34 +296,61 @@ public enum HAPWebRTCSDP {
 
     // MARK: Answer to a re-offer
 
-    /// Answers a controller's re-offer, adopting the payload types the offer
-    /// selected for H.264/H.265 video and Opus audio. Throws
+    /// Answers a controller's re-offer section by section: the camera's own
+    /// video and audio sections stay send-only, and sections the controller
+    /// added for its viewers are received (or left inactive). Throws
     /// `HAPWebRTCSDPError.noVideoPayloadType` when the offer has no usable
     /// video `rtpmap`.
     public static func buildAnswer(offer: String, params input: HAPWebRTCVideoOfferParams) throws -> String {
         var params = input
         let parsed = parseAnswer(offer)
         guard let videoPT = parsed.videoPT else { throw HAPWebRTCSDPError.noVideoPayloadType }
-        let audioPT = parsed.audioPT ?? params.audioPT
-        if let offeredCodec = parsed.videoCodec, offeredCodec != params.codec {
-            params.codec = offeredCodec
+        params.codec = parsed.videoCodec ?? params.codec
+        var sections: [[String]] = []
+        for line in offer.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").map(String.init) {
+            if line.hasPrefix("m=") {
+                sections.append([line])
+            } else if !sections.isEmpty {
+                sections[sections.count - 1].append(line)
+            }
         }
-        var lines: [String] = [
+        var mids: [String] = []
+        var media: [String] = []
+        for (index, section) in sections.enumerated() {
+            let mid = section.first { $0.hasPrefix("a=mid:") }.map { String($0.dropFirst(6)) } ?? String(index)
+            mids.append(mid)
+            if mid == videoMid {
+                media.append(contentsOf: videoSection(params: params, payloadType: videoPT, isAnswer: false))
+            } else if mid == audioMid {
+                media.append(contentsOf: audioSection(params: params, payloadType: parsed.audioPT ?? params.audioPT, isAnswer: false))
+            } else {
+                let parts = section[0].split(separator: " ").map(String.init)
+                let payloadTypes = parts.dropFirst(3)
+                media.append(parts.joined(separator: " "))
+                media.append("c=IN IP4 0.0.0.0")
+                media.append("a=mid:\(mid)")
+                media.append(section.contains("a=sendonly") || section.contains("a=sendrecv") ? "a=recvonly" : "a=inactive")
+                media.append("a=rtcp-mux")
+                media.append(contentsOf: section.filter { line in
+                    payloadTypes.contains { line.hasPrefix("a=rtpmap:\($0) ") || line.hasPrefix("a=fmtp:\($0) ") }
+                })
+            }
+        }
+        let header = [
             "v=0",
             "o=- \(HAPCrypto.randomBytes(8).map { String(format: "%02x", $0) }.joined()) 2 IN IP4 127.0.0.1",
             "s=-",
             "t=0 0",
-            "a=group:BUNDLE \(videoMid) \(audioMid)",
+            "a=group:BUNDLE \(mids.joined(separator: " "))",
             "a=ice-lite",
             "a=ice-ufrag:\(params.iceUfrag)",
             "a=ice-pwd:\(params.icePwd)",
             "a=fingerprint:sha-256 \(params.fingerprintSHA256)",
-            "a=setup:active",
+            // The camera stays the DTLS server of the established transport.
+            "a=setup:passive",
+            "a=rtcp-mux",
         ]
-        lines.append(contentsOf: candidateLines(params.candidates))
-        lines.append(contentsOf: videoSection(params: params, payloadType: videoPT, isAnswer: true))
-        lines.append(contentsOf: audioSection(params: params, payloadType: audioPT, isAnswer: true))
-        return lines.joined(separator: "\r\n") + "\r\n"
+        return (header + media).joined(separator: "\r\n") + "\r\n"
     }
 
     // MARK: Parsing
