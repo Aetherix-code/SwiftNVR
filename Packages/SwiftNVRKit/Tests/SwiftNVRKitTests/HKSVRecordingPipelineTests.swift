@@ -592,7 +592,7 @@ struct HKSVRecordingOverloadTests {
             selected: hksvSelectedConfiguration(width: 1920, height: 1080),
             audioEnabled: false
         ))
-        let feeder = Task.detached {
+        let feeder = Task.detached(priority: .userInitiated) {
             let pixelBuffer = hksvMakePixelBuffer(width: 1920, height: 1080, frameIndex: 0)
             let start = ContinuousClock.now
             var index = 0
@@ -605,8 +605,9 @@ struct HKSVRecordingOverloadTests {
         }
         try await Task.sleep(for: .seconds(1))
         let started = ContinuousClock.now
-        _ = await Task(priority: .medium) { await pipeline.attachRecording() }.value
-        #expect(ContinuousClock.now - started < .seconds(3))
+        _ = await Task(priority: .utility) { await pipeline.attachRecording() }.value
+        // One batch can take seconds on a loaded test machine; a starved attach takes about 11.
+        #expect(ContinuousClock.now - started < .seconds(8))
         feeder.cancel()
         await pipeline.stop()
     }

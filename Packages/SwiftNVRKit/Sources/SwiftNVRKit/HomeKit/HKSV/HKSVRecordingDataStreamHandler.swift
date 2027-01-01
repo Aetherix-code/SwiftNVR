@@ -79,17 +79,25 @@ public actor HKSVRecordingDataStreamHandler {
         pendingOpens.insert(cameraID)
         defer { pendingOpens.remove(cameraID) }
 
+        let clock = ContinuousClock()
+        let started = clock.now
         guard let pipeline = await pipelineProvider(cameraID) else {
             hdsHandlerLog.error("HDS open rejected: no HKSV pipeline camera=\(cameraID, privacy: .public)")
             await reject(connection: connection, requestID: requestID, reason: .notAllowed)
             return
         }
+        let found = clock.now
         do {
             try await connection.send(HDSDataSend.openResponse(requestID: requestID))
         } catch {
             return
         }
+        let responded = clock.now
         let attachment = await pipeline.attachRecording()
+        let attached = clock.now
+        if attached - started > .seconds(1) {
+            hdsHandlerLog.notice("HDS open slow camera=\(cameraID, privacy: .public) lookup=\(String(describing: found - started), privacy: .public) send=\(String(describing: responded - found), privacy: .public) attach=\(String(describing: attached - responded), privacy: .public)")
+        }
         hdsHandlerLog.notice("HDS open accepted camera=\(cameraID, privacy: .public) stream=\(open.streamID, privacy: .public) init=\(attachment.initializationSegment?.count ?? 0, privacy: .public) prebuffer=\(attachment.bufferedSegments.count, privacy: .public)")
         activeByCamera[cameraID] = ActiveStream(
             cameraID: cameraID,

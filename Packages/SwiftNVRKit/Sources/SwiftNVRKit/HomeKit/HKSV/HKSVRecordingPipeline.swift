@@ -306,6 +306,11 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
     public private(set) var segments: [HKSVMediaSegment] = []
     public private(set) var streamOrigin: CMTime?
 
+    /// A serial queue of its own: it runs jobs in arrival order, whereas the default executor
+    /// prefers priority and can put off a hub's stream request for as long as frames keep coming.
+    /// It also keeps the blocking encoder calls off the shared cooperative pool.
+    private let queue = DispatchSerialQueue(label: "com.swiftnvr.hksv-recorder", qos: .userInitiated)
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     private let ingress = HKSVRecordingIngress()
     /// Camera frames discarded because encoding could not keep up.
     public nonisolated var droppedVideoFrameCount: Int { ingress.droppedVideoItems }
