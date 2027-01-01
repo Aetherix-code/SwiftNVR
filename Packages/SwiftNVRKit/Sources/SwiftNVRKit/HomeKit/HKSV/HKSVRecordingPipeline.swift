@@ -211,6 +211,13 @@ private final class HKSVRecordingIngress: @unchecked Sendable {
     private var audioQueue: [AudioItem] = []
     private var scheduled = false
     private var accepting = true
+    private var droppedVideo = 0
+
+    var droppedVideoItems: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return droppedVideo
+    }
 
     init(maximumVideoItems: Int = 30, maximumAudioItems: Int = 150) {
         self.maximumVideoItems = max(1, maximumVideoItems)
@@ -223,6 +230,7 @@ private final class HKSVRecordingIngress: @unchecked Sendable {
         guard accepting else { return false }
         if videoQueue.count >= maximumVideoItems {
             videoQueue.removeFirst()
+            droppedVideo += 1
         }
         videoQueue.append(item)
         guard !scheduled else { return false }
@@ -299,6 +307,8 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
     public private(set) var streamOrigin: CMTime?
 
     private let ingress = HKSVRecordingIngress()
+    /// Camera frames discarded because encoding could not keep up.
+    public nonisolated var droppedVideoFrameCount: Int { ingress.droppedVideoItems }
     private var scaler: HKSVFrameScaler
     private var videoEncoder: H264Encoder
     private var audioEncoder: HAPAudioEncoder?
@@ -481,7 +491,9 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
     // MARK: Draining
 
     private func drainPending() {
-        processAllPendingLocked()
+        // One batch per turn: when encoding can't keep up the queue never empties, and looping
+        // on it would keep the hub's stream requests waiting on this actor for minutes.
+        processBatchLocked(ingress.takeBatch(maxVideo: 32, maxAudio: 128))
         if ingress.finishDrain() {
             Task { await self.drainPending() }
         }

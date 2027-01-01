@@ -65,6 +65,7 @@ private struct HomeKitRecordingHandle {
     let configuration: HKSVRecordingPipelineConfiguration
     /// Encoded frame count at the last stall check.
     var checkedFrameCount: Int?
+    var checkedDropCount = 0
 }
 
 /// A recorded MP4 clip on disk.
@@ -1412,6 +1413,11 @@ final class AppModel {
             let error = await handle.pipeline.lastErrorDescription
             // The recorder may have been replaced while we were awaiting it.
             guard homeKitRecordingPipelines[cameraID]?.pipeline === handle.pipeline else { continue }
+            let dropped = handle.pipeline.droppedVideoFrameCount
+            if dropped > handle.checkedDropCount {
+                homeKitLog.notice("HKSV encoder falling behind camera=\(cameraID, privacy: .public) dropped=\(dropped - handle.checkedDropCount, privacy: .public) encoded=\(frames - (handle.checkedFrameCount ?? 0), privacy: .public)")
+                homeKitRecordingPipelines[cameraID]?.checkedDropCount = dropped
+            }
             guard cameraStatus[cameraID]?.isStreaming == true else {
                 homeKitRecordingPipelines[cameraID]?.checkedFrameCount = nil
                 continue

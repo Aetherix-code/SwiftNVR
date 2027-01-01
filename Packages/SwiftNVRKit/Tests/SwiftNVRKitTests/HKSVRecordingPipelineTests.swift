@@ -584,3 +584,30 @@ extension HKSVRecordingTests {
     }
 }
 
+
+@Suite("HKSV recording pipeline under load")
+struct HKSVRecordingOverloadTests {
+    @Test func attachesAStreamWhileFramesArriveFasterThanTheyEncode() async throws {
+        let pipeline = try HKSVRecordingPipeline(configuration: hksvPipelineConfiguration(
+            selected: hksvSelectedConfiguration(width: 1920, height: 1080),
+            audioEnabled: false
+        ))
+        let feeder = Task.detached {
+            let pixelBuffer = hksvMakePixelBuffer(width: 1920, height: 1080, frameIndex: 0)
+            let start = ContinuousClock.now
+            var index = 0
+            // Bounded, so a starved attach fails the test instead of hanging it.
+            while !Task.isCancelled, ContinuousClock.now - start < .seconds(12) {
+                pipeline.feed(pixelBuffer: pixelBuffer, timestamp: CMTime(value: CMTimeValue(index) * 3_000, timescale: 90_000))
+                index += 1
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        try await Task.sleep(for: .seconds(1))
+        let started = ContinuousClock.now
+        _ = await Task(priority: .medium) { await pipeline.attachRecording() }.value
+        #expect(ContinuousClock.now - started < .seconds(3))
+        feeder.cancel()
+        await pipeline.stop()
+    }
+}
