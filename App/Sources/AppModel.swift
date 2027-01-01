@@ -2231,6 +2231,8 @@ final class AppModel {
         pipelines.removeValue(forKey: cameraID)?.task.cancel()
         stopDetectionPipeline(for: cameraID, finalize: false)
         stopONVIFMonitor(for: cameraID)
+        // The restarted monitor does not remember this one reported motion, so end it here.
+        notifyHomeKitMotion(cameraID: cameraID, active: false)
         stopDoorbellMonitor(for: cameraID)
         audioPlayers.removeValue(forKey: cameraID)?.reset()
         finalizeOpenEvents(for: cameraID)
