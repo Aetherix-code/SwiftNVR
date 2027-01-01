@@ -89,6 +89,17 @@ public enum CMAFBoxSplitter {
     }
 }
 
+/// One CMAF clip: the init segment plus the media segments that follow it, in order.
+public struct CMAFClip: Sendable, Equatable {
+    public let initSegment: Data
+    public let mediaSegments: [Data]
+
+    public init(initSegment: Data, mediaSegments: [Data]) {
+        self.initSegment = initSegment
+        self.mediaSegments = mediaSegments
+    }
+}
+
 // MARK: - CMAF chunk builder
 
 /// Builds CMAF media segments from encoded access units on top of

@@ -738,6 +738,9 @@ public struct HKSVMediaSegment: Sendable, Equatable {
     /// True when at least one included track contributed less than the target segment
     /// duration (explicit `flush()`/`finish()` or the hard `maximumSegmentDuration` cap).
     public let isPartial: Bool
+    /// NTP time the segment began. An HDS recording stream puts a `prft` box stating
+    /// it in front of the segment (17.99 only).
+    public var wallClock: UInt64? = nil
 
     public var trackIDs: [UInt32] { trackFragments.map(\.trackID) }
     public var byteCount: Int { data.count }
@@ -746,6 +749,17 @@ public struct HKSVMediaSegment: Sendable, Equatable {
     public var containsAudio: Bool { trackFragments.contains { !$0.isVideo } }
 
     /// Earliest sample presentation timestamp across all tracks in this segment.
+    /// The producer reference time box for this segment, once rebased to `presentationOrigin`.
+    public func producerReferenceTimeBox(presentationOrigin: CMTime) -> Data? {
+        guard let wallClock, let video = trackFragments.first(where: \.isVideo) else { return nil }
+        let mediaTime = CMTimeConvertScale(video.firstPresentationTimeStamp - presentationOrigin, timescale: 90_000, method: .roundTowardZero)
+        return MP4BoxWriter.fullBox("prft", version: 1, flags: 24) { writer in
+            writer.writeUInt32(video.trackID)
+            writer.writeUInt64(wallClock)
+            writer.writeUInt64(UInt64(max(0, mediaTime.value)))
+        }
+    }
+
     public static func earliestPresentationTime(in segment: HKSVMediaSegment) -> CMTime? {
         segment.trackFragments
             .map(\.firstPresentationTimeStamp)

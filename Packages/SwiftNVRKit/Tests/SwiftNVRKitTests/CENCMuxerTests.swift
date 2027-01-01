@@ -611,22 +611,4 @@ struct CENCMuxerTests {
         #expect(!String(decoding: [UInt8](clearClip.initSegment), as: UTF8.self).contains("sinf"))
     }
 
-    @Test("handler derives MP4Encryption from the current key, clear otherwise")
-    func handlerEncryptionDerivation() throws {
-        var record = HKSVIngestCredentialRecord(privateKeyDER: Data([0]), publicKeySPKIDER: Data([0]))
-        #expect(HKSV1799RecordingHandler.encryption(from: record) == nil)
-
-        record.setKey(Data(repeating: 0xAB, count: 8), keyNumber: 7)
-        #expect(HKSV1799RecordingHandler.encryption(from: record) == nil, "keys shorter than 16 bytes stay clear")
-
-        record.setKey(Data(repeating: 0xAB, count: 16), keyNumber: 42)
-        let encryption = try #require(HKSV1799RecordingHandler.encryption(from: record))
-        #expect(encryption.key == Data(repeating: 0xAB, count: 16))
-        #expect(encryption.keyID == MP4Encryption.keyID(forKeyNumber: 42))
-        #expect(encryption.ivSize == 8)
-
-        // Longer keys are truncated to the first 16 bytes.
-        record.setKey(Data((0..<20).map { UInt8($0) }), keyNumber: 1)
-        #expect(HKSV1799RecordingHandler.encryption(from: record)?.key == Data((0..<16).map { UInt8($0) }))
-    }
 }

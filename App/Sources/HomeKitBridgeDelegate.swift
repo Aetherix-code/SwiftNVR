@@ -122,13 +122,11 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     }
 
     nonisolated func feed1799Video(cameraID: String, frame: EncodedVideoFrame) {
-        guard let handler = hksv1799Handlers[cameraID] else { return }
-        Task { await handler.feedVideo(frame) }
+        hksv1799Handlers[cameraID]?.enqueueVideo(frame)
     }
 
     nonisolated func feed1799Audio(cameraID: String, tap: AudioTapChunk) {
-        guard let handler = hksv1799Handlers[cameraID] else { return }
-        Task { await handler.feedAudio(tap) }
+        hksv1799Handlers[cameraID]?.enqueueAudio(tap)
     }
 
     // MARK: - Multi-tier RTP (00008031) feeds
@@ -298,11 +296,19 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
     }
 
     func writeCharacteristic(_ request: HAPCharacteristicWriteRequest) async -> HAPCharacteristicWriteResult {
-        homeKitDelegateLog.notice("HAP write aid=\(request.aid, privacy: .public) iid=\(request.iid, privacy: .public) char=\(request.characteristic.type, privacy: .public) value=\(String(describing: request.value), privacy: .public)")
+        homeKitDelegateLog.notice("HAP write aid=\(request.aid, privacy: .public) iid=\(request.iid, privacy: .public) char=\(request.characteristic.type, privacy: .public)")
         if let cameraID = cameraIDByAID[request.aid], let handler = hksv1799Handlers[cameraID],
            let service = serviceType(aid: request.aid, iid: request.iid) {
             let outcome = await handler.handleWrite(serviceType: service, characteristic: request.characteristic, value: request.value, responseRequested: request.responseRequested)
             if outcome.result.status != .unableToCommunicate {
+                if outcome.result.status != .success {
+                    // Types and lengths only: these writes carry keys.
+                    var layout = "-"
+                    if case .tlv8(let data)? = request.value, let tlv = try? TLV8(data: data) {
+                        layout = tlv.items.map { "\($0.type):\($0.value.count)" }.joined(separator: ",")
+                    }
+                    homeKitDelegateLog.error("1799 write failed camera=\(cameraID, privacy: .public) char=\(request.characteristic.type, privacy: .public) status=\(String(describing: outcome.result.status), privacy: .public) tlv=\(layout, privacy: .public)")
+                }
                 apply1799Notifications(outcome.notifications, aid: request.aid)
                 persist1799Switch(request, cameraID: cameraID, service: service)
                 // Keep the multi-tier handler's StatusActive in sync when the

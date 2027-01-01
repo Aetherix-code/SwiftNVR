@@ -56,7 +56,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version TEXT PRIMARY KEY, applied_at REAL NOT NULL)")
             let applied = try connection.query("SELECT version FROM schema_migrations") { $0.string(0) }
-            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") && applied.contains("v25") && applied.contains("v26") && applied.contains("v27") && applied.contains("v28") { return }
+            if applied.contains("v3") && applied.contains("v4") && applied.contains("v5") && applied.contains("v6") && applied.contains("v7") && applied.contains("v8") && applied.contains("v9") && applied.contains("v10") && applied.contains("v11") && applied.contains("v12") && applied.contains("v13") && applied.contains("v14") && applied.contains("v15") && applied.contains("v16") && applied.contains("v17") && applied.contains("v18") && applied.contains("v19") && applied.contains("v20") && applied.contains("v21") && applied.contains("v22") && applied.contains("v23") && applied.contains("v24") && applied.contains("v25") && applied.contains("v26") && applied.contains("v27") && applied.contains("v28") && applied.contains("v29") { return }
 
             if !applied.contains("v3") {
             try connection.transaction {
@@ -696,6 +696,19 @@ public final class AppDatabase: @unchecked Sendable {
                     )
                 }
             }
+
+            if !applied.contains("v29") {
+                try connection.transaction {
+                    let columns = try connection.query("PRAGMA table_info(hksv_ingest)") { $0.string(1) }
+                    if !columns.contains("sessionNumber") {
+                        try connection.execute("ALTER TABLE hksv_ingest ADD COLUMN sessionNumber INTEGER NOT NULL DEFAULT 0")
+                    }
+                    try connection.run(
+                        "INSERT OR REPLACE INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                        [.text("v29"), .double(Date().timeIntervalSince1970)]
+                    )
+                }
+            }
         }
     }
 
@@ -913,7 +926,7 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             let rows = try connection.query("""
                 SELECT privateKeyDER, publicKeySPKIDER, clientCertificateDER, caDER,
-                       publishingPointURL, publishingPointServerCACertificates, keys, currentKeyID
+                       publishingPointURL, publishingPointServerCACertificates, keys, currentKeyID, sessionNumber
                 FROM hksv_ingest WHERE cameraID = ?
                 """, [.text(cameraID)]) { row in
                 let serverCACertificates: [String] = (try? decode([String].self, from: row.string(5))) ?? []
@@ -922,7 +935,7 @@ public final class AppDatabase: @unchecked Sendable {
                     guard let number = UInt64(entry.key), let data = Data(base64Encoded: entry.value) else { return nil }
                     return (number, data)
                 })
-                return HKSVIngestCredentialRecord(
+                var record = HKSVIngestCredentialRecord(
                     privateKeyDER: row.blob(0),
                     publicKeySPKIDER: row.blob(1),
                     clientCertificateDER: row.optionalBlob(2),
@@ -932,6 +945,8 @@ public final class AppDatabase: @unchecked Sendable {
                     keys: keys,
                     currentKeyID: row.optionalInt(7).flatMap { UInt64(exactly: $0) }
                 )
+                record.sessionNumber = row.optionalInt(8).flatMap { UInt64(exactly: $0) } ?? 0
+                return record
             }
             return rows.first
         }
@@ -941,8 +956,8 @@ public final class AppDatabase: @unchecked Sendable {
         try withLock {
             try connection.run("""
                 INSERT INTO hksv_ingest (cameraID, privateKeyDER, publicKeySPKIDER, clientCertificateDER,
-                    caDER, publishingPointURL, publishingPointServerCACertificates, keys, currentKeyID)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    caDER, publishingPointURL, publishingPointServerCACertificates, keys, currentKeyID, sessionNumber)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cameraID) DO UPDATE SET
                     privateKeyDER = excluded.privateKeyDER,
                     publicKeySPKIDER = excluded.publicKeySPKIDER,
@@ -951,7 +966,8 @@ public final class AppDatabase: @unchecked Sendable {
                     publishingPointURL = excluded.publishingPointURL,
                     publishingPointServerCACertificates = excluded.publishingPointServerCACertificates,
                     keys = excluded.keys,
-                    currentKeyID = excluded.currentKeyID
+                    currentKeyID = excluded.currentKeyID,
+                    sessionNumber = MAX(sessionNumber, excluded.sessionNumber)
                 """, [
                 .text(cameraID),
                 .blob(record.privateKeyDER),
@@ -962,6 +978,7 @@ public final class AppDatabase: @unchecked Sendable {
                 .text((try? encode(record.publishingPointServerCACertificates.map { $0.base64EncodedString() })) ?? "[]"),
                 .text((try? encode(Dictionary(uniqueKeysWithValues: record.keys.map { (String($0.key), $0.value.base64EncodedString()) }))) ?? "{}"),
                 record.currentKeyID.map { .int(Int($0)) } ?? .null,
+                .int(Int(record.sessionNumber)),
             ])
         }
     }

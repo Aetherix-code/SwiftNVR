@@ -5,6 +5,11 @@ import Security
 import Testing
 @testable import SwiftNVRKit
 
+private func verifiesNonce(_ material: HKSVIngestKeyMaterial, _ nonce: Data, _ signature: Data) throws -> Bool {
+    try P256.Signing.PublicKey(derRepresentation: material.publicKeySPKIDER)
+        .isValidSignature(P256.Signing.ECDSASignature(rawRepresentation: signature), for: nonce)
+}
+
 @Suite("HKSV ingest provisioning")
 struct HKSVIngestProvisioningTests {
     // MARK: - Fixture
@@ -78,21 +83,10 @@ struct HKSVIngestProvisioningTests {
         // A signature from the restored key verifies with the original
         // public key, and vice versa (nonce proof = ECDSA-SHA256 over the digest).
         let nonce = Data((0..<32).map { UInt8($0) })
-        let digest = Data(SHA256.hash(data: nonce))
         let signature = try restored.signNonce(nonce)
-        #expect(verifies(
-            material.publicKey,
-            algorithm: .ecdsaSignatureDigestX962SHA256,
-            signedData: digest,
-            signature: signature
-        ))
+        #expect(try verifiesNonce(material, nonce, signature))
         let originalSignature = try material.signNonce(nonce)
-        #expect(verifies(
-            restored.publicKey,
-            algorithm: .ecdsaSignatureDigestX962SHA256,
-            signedData: digest,
-            signature: originalSignature
-        ))
+        #expect(try verifiesNonce(restored, nonce, originalSignature))
         // The same signature must not verify over a different digest.
         let otherDigest = Data(SHA256.hash(data: Data([9, 9, 9])))
         #expect(!verifies(
@@ -166,11 +160,11 @@ struct HKSVIngestProvisioningTests {
         // No basicConstraints (OID 2.5.29.19) anywhere in the CSR.
         #expect(!csr.contains(Data([0x06, 0x03, 0x55, 0x1d, 0x13])))
 
-        // signatureAlgorithm ecdsa-with-SHA256 with NULL parameters.
+        // signatureAlgorithm ecdsa-with-SHA256 without parameters (RFC 5758).
         let algorithm = root.children[1]
         #expect(algorithm.isSequence)
         #expect(try algorithm.children[0].oidArcs() == [1, 2, 840, 10045, 4, 3, 2])
-        #expect(algorithm.children[1].isNull)
+        #expect(algorithm.children.count == 1)
 
         // Signature verifies over the exact TBS bytes.
         let signature = try root.children[2].bitStringBytes()
@@ -202,17 +196,13 @@ struct HKSVIngestProvisioningTests {
 
     // MARK: - Nonce
 
-    @Test("nonce signature verifies over SHA-256(nonce) with the digest algorithm")
+    @Test("nonce signature is a raw ECDSA-SHA256 signature of the nonce")
     func nonceSignature() throws {
         let material = try HKSVIngestKeyMaterial.generate()
         let nonce = Data(repeating: 0x42, count: 32)
         let signature = try material.signNonce(nonce)
-        #expect(verifies(
-            material.publicKey,
-            algorithm: .ecdsaSignatureDigestX962SHA256,
-            signedData: Data(SHA256.hash(data: nonce)),
-            signature: signature
-        ))
+        #expect(signature.count == 64)
+        #expect(try verifiesNonce(material, nonce, signature))
         // The digest-variant algorithm takes its input as a precomputed
         // digest, so feeding it the raw nonce (not SHA-256(nonce)) fails.
         #expect(!verifies(

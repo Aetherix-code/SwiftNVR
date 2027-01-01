@@ -285,7 +285,7 @@ private final class HKSVRecordingIngress: @unchecked Sendable {
 /// `HAPAudioEncoder` (AAC-LC) → `FragmentedMP4Muxer` (`avc1` + `mp4a` tracks) → keyframe-aligned
 /// `moof`+`mdat` fragments kept in a bounded ring buffer and delivered to attached HDS
 /// `dataSend` recording streams together with the initialization segment.
-public actor HKSVRecordingPipeline {
+public actor HKSVRecordingPipeline: HKSVRecordingSource {
     public nonisolated let configuration: HKSVRecordingPipelineConfiguration
     /// True when VideoToolbox created a hardware H.264 encoder for this pipeline. A false value
     /// means it silently fell back to software encoding (much more CPU under 12-camera load).
@@ -462,6 +462,10 @@ public actor HKSVRecordingPipeline {
             bufferedSegments: buffered,
             events: stream
         )
+    }
+
+    public func attachRecording() -> HKSVRecordingStreamAttachment {
+        attachStream(prebufferDuration: configuration.prebufferDuration)
     }
 
     /// Detaches one previously attached HDS recording stream.

@@ -881,6 +881,12 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v15: 17.99 recording was rebuilt; have the hub provision it again.
+            if homeKitBridge.liveProfileVersion < 15 {
+                homeKitBridge.liveProfileVersion = 15
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {
@@ -1041,7 +1047,9 @@ final class AppModel {
                     videoHeight: height,
                     homeKitCameraActive: stored?.homeKitCameraActive ?? true,
                     recordingActive: stored?.recordingActive ?? false,
-                    recordingAudioActive: stored?.recordingAudioActive ?? true
+                    recordingAudioActive: stored?.recordingAudioActive ?? true,
+                    // The firmware field matches the accessory's Firmware Revision.
+                    userAgent: "HKSV/3.0 SwiftNVR-1.0 (SwiftNVR; RTSP Camera; \((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"))"
                 )
                 let spec = HAPCameraAccessorySpec(
                     id: camera.id,
@@ -1072,10 +1080,11 @@ final class AppModel {
                            await !handler.isHomeKitCameraActive { return nil }
                         return await self?.homeKitSnapshotJPEG(cameraID: cameraID, width: width, height: height)
                     }
-                ) { cameraID in
-                    await MainActor.run {
-                        self?.homeKitRecordingPipelines[cameraID]?.pipeline
+                ) { [weak self] cameraID in
+                    if let handler = await self?.hksv1799Handlers[cameraID] {
+                        return await handler.recordingSource()
                     }
+                    return await self?.homeKitRecordingPipelines[cameraID]?.pipeline
                 }
             }
             await hdsServer.setEventHandler(protocolName: HDSProtocolName.dataSend, topic: HDSTopic.close) { connection, message in
@@ -1410,7 +1419,7 @@ final class AppModel {
         let handler1799 = hksv1799Handlers[cameraID]
         if let handler1799 {
             pipeline.setEncodedAudioTap { frame in
-                Task { await handler1799.feedEncodedAudio(frame) }
+                handler1799.enqueueEncodedAudio(frame)
             }
         } else {
             pipeline.setEncodedAudioTap(nil)

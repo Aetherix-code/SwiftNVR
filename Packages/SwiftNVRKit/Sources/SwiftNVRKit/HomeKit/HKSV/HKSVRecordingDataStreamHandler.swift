@@ -2,7 +2,13 @@ import CoreMedia
 import Foundation
 import os
 
-/// Serves classic HomeKit Secure Video recording streams over HomeKit Data Stream (`dataSend`).
+/// A camera's fragmented-MP4 recording feed: the classic pipeline or the 17.99 buffer.
+public protocol HKSVRecordingSource: Actor {
+    func attachRecording() -> HKSVRecordingStreamAttachment
+    func detachStream(id: UUID)
+}
+
+/// Serves HomeKit Secure Video recording streams over HomeKit Data Stream (`dataSend`).
 ///
 /// The home hub opens a `dataSend.open` request (`type: "ipcamera.recording"`) on the HDS
 /// connection whose `Setup Data Stream Transport` session belongs to a camera. This handler
@@ -17,7 +23,7 @@ public actor HKSVRecordingDataStreamHandler {
         let cameraID: String
         let streamID: UInt64
         let connection: HAPDataStreamConnection
-        let pipeline: HKSVRecordingPipeline
+        let pipeline: any HKSVRecordingSource
         let attachmentID: UUID
         var task: Task<Void, Never>?
     }
@@ -45,7 +51,7 @@ public actor HKSVRecordingDataStreamHandler {
         connection: HAPDataStreamConnection,
         message: HDSMessage,
         snapshotProvider: (@Sendable (_ cameraID: String, _ width: Int, _ height: Int) async -> Data?)? = nil,
-        pipelineProvider: @escaping @Sendable (String) async -> HKSVRecordingPipeline?
+        pipelineProvider: @escaping @Sendable (String) async -> (any HKSVRecordingSource)?
     ) async {
         guard let requestID = message.id else { return }
         guard let cameraID = await connection.sessionContext else {
@@ -83,9 +89,7 @@ public actor HKSVRecordingDataStreamHandler {
         } catch {
             return
         }
-        let attachment = await pipeline.attachStream(
-            prebufferDuration: pipeline.configuration.prebufferDuration
-        )
+        let attachment = await pipeline.attachRecording()
         hdsHandlerLog.notice("HDS open accepted camera=\(cameraID, privacy: .public) stream=\(open.streamID, privacy: .public) init=\(attachment.initializationSegment?.count ?? 0, privacy: .public) prebuffer=\(attachment.bufferedSegments.count, privacy: .public)")
         activeByCamera[cameraID] = ActiveStream(
             cameraID: cameraID,
@@ -197,7 +201,7 @@ public actor HKSVRecordingDataStreamHandler {
         cameraID: String,
         connection: HAPDataStreamConnection,
         streamID: UInt64,
-        pipeline: HKSVRecordingPipeline,
+        pipeline: any HKSVRecordingSource,
         attachment: HKSVRecordingStreamAttachment
     ) async {
         var sequenceNumber: UInt64 = 1
@@ -313,7 +317,10 @@ public actor HKSVRecordingDataStreamHandler {
             origin = HKSVMediaSegment.earliestPresentationTime(in: segment) ?? .zero
             timelineOrigin = origin
         }
-        let payload = segment.rebased(sequenceNumber: mfhdSequence, presentationOrigin: origin)
+        var payload = segment.rebased(sequenceNumber: mfhdSequence, presentationOrigin: origin)
+        if let prft = segment.producerReferenceTimeBox(presentationOrigin: origin) {
+            payload = prft + payload
+        }
         mfhdSequence &+= 1
         return payload
     }
@@ -341,7 +348,7 @@ public actor HKSVRecordingDataStreamHandler {
     private func finishActiveStream(
         cameraID: String,
         attachmentID: UUID,
-        pipeline: HKSVRecordingPipeline,
+        pipeline: any HKSVRecordingSource,
         closeReason: HDSCloseReason?,
         connection: HAPDataStreamConnection,
         streamID: UInt64

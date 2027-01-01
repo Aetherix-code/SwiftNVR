@@ -387,7 +387,7 @@ struct HAPDTLSTests {
         #expect(tbs.children.count == 8)
         #expect(tbs.children[0].isContextSpecific && tbs.children[0].tagNumber == 0)
         #expect(try tbs.children[0].children[0].integerValue() == 2) // v3
-        #expect((20...21).contains(tbs.children[1].content.count))
+        #expect((16...21).contains(tbs.children[1].content.count)) // leading zeros are dropped
         #expect(try tbs.children[2].children[0].oidArcs() == [1, 2, 840, 10045, 4, 3, 2])
         #expect(tbs.children[2].children.count == 1) // no parameters for ECDSA (RFC 5480)
 

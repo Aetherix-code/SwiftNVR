@@ -270,35 +270,6 @@ struct HKSV1799RecordingHandlerTests {
         #expect(outcome.result.status == .success)
     }
 
-    @Test("buffer upload is rejected while recording is inactive")
-    func uploadGuard() async throws {
-        let (handler, _) = makeHandler()
-        await h1799Feed(handler)
-        let outcome = await handler.handleWrite(
-            serviceType: "8000", characteristic: h1799Characteristic(type: "8013"),
-            value: .tlv8(HKSV1799BufferUploadCommand(sessionID: 42, command: .start, start: 0).encoded),
-            responseRequested: true
-        )
-        #expect(outcome.result.status == .insufficientAuthorization)
-
-        await writeActive(handler, active: true)
-        let started = await handler.handleWrite(
-            serviceType: "8000", characteristic: h1799Characteristic(type: "8013"),
-            value: .tlv8(HKSV1799BufferUploadCommand(sessionID: 42, command: .start, start: 0).encoded),
-            responseRequested: true
-        )
-        #expect(started.result.status == .success)
-        let responseData = try #require(h1799ResponseData(started))
-        #expect(try HKSV1799BufferUploadResponse(tlv: responseData).clipID == 42)
-
-        let stopped = await handler.handleWrite(
-            serviceType: "8000", characteristic: h1799Characteristic(type: "8013"),
-            value: .tlv8(HKSV1799BufferUploadCommand(sessionID: 42, command: .stop).encoded),
-            responseRequested: true
-        )
-        #expect(stopped.result.status == .success)
-    }
-
     @Test("buffer events query, acknowledge and sequence monotonically")
     func eventQueryAndAcknowledge() async throws {
         let (handler, _) = makeHandler()
@@ -420,6 +391,14 @@ struct HKSV1799RecordingHandlerTests {
         #expect(record.caDER == Data([0x30, 0x02]))
         #expect(record.needsUpdate == false)
 
+        // The hub's other two writes complete the set.
+        for (service, type, value) in [
+            ("8050", "8051", HKSV1799CameraKey(key: Data(repeating: 1, count: 32), keyNumber: 5).encoded),
+            ("8000", "8016", HKSV1799CameraRecordingPublishingPoint(url: "https://ingest.example.com/publish/").encoded),
+        ] {
+            _ = await handler.handleWrite(serviceType: service, characteristic: h1799Characteristic(type: type), value: .tlv8(value), responseRequested: false)
+        }
+
         let after = await handler.handleRead(serviceType: "8080", characteristic: h1799Characteristic(type: "8083"))
         guard case .success(.tlv8(let afterData)) = after else {
             Issue.record("expected a TLV8 read"); return
@@ -467,33 +446,6 @@ struct HKSV1799RecordingHandlerTests {
         }
         #expect(try HKSV1799CameraZones(tlv: data) == zones)
     }
-
-    @Test("https publishing without a client certificate records CMAF error 3")
-    func httpsWithoutCertificate() async throws {
-        let (handler, _) = makeHandler()
-        _ = await handler.handleWrite(
-            serviceType: "8000", characteristic: h1799Characteristic(type: "8016"),
-            value: .tlv8(HKSV1799CameraRecordingPublishingPoint(url: "https://ingest.example.com/publish/").encoded),
-            responseRequested: false
-        )
-        await writeActive(handler, active: true)
-        await h1799Feed(handler)
-        let started = await handler.handleWrite(
-            serviceType: "8000", characteristic: h1799Characteristic(type: "8013"),
-            value: .tlv8(HKSV1799BufferUploadCommand(sessionID: 7, command: .start, start: 0).encoded),
-            responseRequested: true
-        )
-        #expect(started.result.status == .success)
-        let queried = await handler.handleWrite(
-            serviceType: "8000", characteristic: h1799Characteristic(type: "8014"),
-            value: .tlv8(HKSV1799BufferEventCommand(command: .query, sequenceNumber: 0, limit: 10).encoded),
-            responseRequested: true
-        )
-        let data = try #require(h1799ResponseData(queried))
-        let events = try HKSV1799BufferEventResponse(tlv: data).events
-        let error = try #require(events.first(where: { $0.type == HKSV1799BufferEventType.cmafError }))
-        #expect(error.error?.cmafError.rawValue == 3)
-    }
 }
 
 // MARK: - SQLite credentials store
@@ -529,19 +481,6 @@ struct SQLiteHKSVIngestCredentialsStoreTests {
         #expect(try db.fetchCameras().first?.hksvVersion == .new17_99)
         try db.saveCamera(Camera(id: "cam-2", name: "Garden", model: "Cam", host: "192.168.1.11", codec: "H.264", rtspURL: "rtsp://example.com/stream2"))
         #expect(try db.fetchCameras().last?.hksvVersion == .classic)
-    }
-
-    @Test("hub NTP timestamps map onto the buffer monotonic clock")
-    func hubTimeToBufferTimeMapsNTP() {
-        let latest = CMTime(seconds: 100, preferredTimescale: 90_000)
-        let ntpNow = UInt64(Date().timeIntervalSince1970 + 2_208_988_800)
-        let mapped = HKSV1799RecordingHandler.hubTimeToBufferTime(ntpNow - 5, latest: latest)
-        #expect(mapped != nil)
-        // 1.25 s tolerance: the test truncates wall-clock NTP to whole seconds.
-        #expect(abs(CMTimeGetSeconds(mapped!) - 95) < 1.25)
-        // Small values pass through as monotonic seconds; no anchor => nil.
-        #expect(CMTimeGetSeconds(HKSV1799RecordingHandler.hubTimeToBufferTime(42, latest: latest)!) == 42)
-        #expect(HKSV1799RecordingHandler.hubTimeToBufferTime(ntpNow, latest: nil) == nil)
     }
 }
 

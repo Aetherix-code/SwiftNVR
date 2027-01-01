@@ -162,8 +162,9 @@ internal enum HKSVDer {
 
     /// AlgorithmIdentifier with NULL parameters, as required for
     /// ecdsa-with-SHA256 (RFC 5480) and the EC public key algorithm.
+    /// ECDSA algorithm identifiers carry no parameters, not even NULL (RFC 5758).
     static func algorithmIdentifier(oid arcs: [Int], parameters: Data? = nil) throws -> Data {
-        sequence([try oid(arcs), parameters ?? null()])
+        sequence([try oid(arcs)] + (parameters.map { [$0] } ?? []))
     }
 
     private static func appendBase128(_ value: Int, to bytes: inout [UInt8]) {
@@ -514,25 +515,20 @@ public final class HKSVIngestKeyMaterial: @unchecked Sendable {
 
     // MARK: Nonce proof
 
-    /// ECDSA-SHA256 signature over `SHA-256(nonce)`, as the guide requires
-    /// ("elliptic curve signature of the Nonce signed by the same private
-    /// key") and as go2rtc signs it. The digest is hashed once here and
-    /// signed with the digest variant of the algorithm, which takes the
-    /// precomputed digest and does not hash again; verifying uses the same
-    /// digest-variant algorithm over `SHA-256(nonce)`.
+    /// ECDSA-SHA256 signature of the nonce as raw `r || s` (64 bytes), which is what a
+    /// hub accepts; a DER signature is refused.
     public func signNonce(_ nonce: Data) throws -> Data {
         guard !nonce.isEmpty else { throw HKSVIngestError.emptyNonce }
-        let digest = Data(SHA256.hash(data: nonce))
         var error: Unmanaged<CFError>?
         guard let signature = Self.data(from: SecKeyCreateSignature(
             privateKey,
-            .ecdsaSignatureDigestX962SHA256,
-            digest as CFData,
+            .ecdsaSignatureMessageX962SHA256,
+            nonce as CFData,
             &error
         )) else {
             throw HKSVIngestError.signingFailed
         }
-        return signature
+        return try P256.Signing.ECDSASignature(derRepresentation: signature).rawRepresentation
     }
 
     // MARK: Identity assembly
@@ -748,6 +744,8 @@ public struct HKSVIngestCredentialRecord: Codable, Sendable, Equatable {
     public var keys: [UInt64: Data]
     /// Key number selected for use, if any.
     public var currentKeyID: UInt64?
+    /// Number of the last upload folder (`session_<N>/`). It must only climb.
+    public var sessionNumber: UInt64 = 0
 
     public init(
         privateKeyDER: Data,

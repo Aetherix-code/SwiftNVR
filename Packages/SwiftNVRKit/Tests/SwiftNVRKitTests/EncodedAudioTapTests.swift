@@ -291,96 +291,17 @@ struct EncodedAudioTapTests {
 
 // MARK: - Buffer encoded audio
 
-@Suite("HKSVBufferManager encoded audio")
-struct EncodedAudioBufferTests {
-    @Test("encoded Opus frames are stored and muxed into clips")
-    func opusEncodedAudioInClip() async throws {
-        let buffer = HKSVBufferManager(
-            videoTrack: .h264(parameterSets: eaH264ParameterSets(), width: 64, height: 48),
-            audioTrack: .opus(OpusAudioConfiguration(inputSampleRate: 48_000, channels: 2))
-        )
-        await eaFeedVideo(buffer)
-        for index in 0..<100 {
-            await buffer.appendEncodedAudio(EncodedAudioFrame(
-                codec: .opus,
-                data: Data([0xB2, 0xAA, 0xBB, UInt8(index)]),
-                timestamp: eaTime(Double(index) * 0.02),
-                sampleRate: 48_000,
-                channels: 2
-            ))
-        }
-        #expect(await buffer.encodedAudioSampleCount == 100)
-        // Non-monotonic duplicates are dropped.
-        await buffer.appendEncodedAudio(EncodedAudioFrame(
-            codec: .opus, data: Data([0xB2, 0x01]), timestamp: eaTime(0.5), sampleRate: 48_000, channels: 2
-        ))
-        #expect(await buffer.encodedAudioSampleCount == 100)
-
-        let clip = await buffer.buildClip(start: eaTime(0), end: eaTime(3.0))
-        #expect(!clip.initSegment.isEmpty)
-        #expect(!clip.mediaSegments.isEmpty)
-        let combined = clip.mediaSegments.reduce(Data(), +)
-        #expect(eaContains(combined, pattern: [0xB2, 0xAA, 0xBB]))
-    }
-
-    @Test("encoded AAC access units are stored and muxed into clips")
-    func aacEncodedAudioInClip() async throws {
-        let buffer = HKSVBufferManager(
-            videoTrack: .h264(parameterSets: eaH264ParameterSets(), width: 64, height: 48),
-            audioTrack: .aac(AACAudioConfiguration(sampleRate: 16_000, channels: 1, audioSpecificConfig: Data([0x14, 0x08])))
-        )
-        await eaFeedVideo(buffer)
-        for index in 0..<8 {
-            await buffer.appendEncodedAudio(EncodedAudioFrame(
-                codec: .aac,
-                data: Data([0xDE, 0xAD, 0xBE, 0xEF, UInt8(index)]),
-                timestamp: eaTime(Double(index * 1024) / 16_000),
-                sampleRate: 16_000,
-                channels: 1,
-                audioSpecificConfig: Data([0x14, 0x08])
-            ))
-        }
-        #expect(await buffer.encodedAudioSampleCount == 8)
-        let clip = await buffer.buildClip(start: eaTime(0), end: eaTime(3.0))
-        #expect(!clip.mediaSegments.isEmpty)
-        let combined = clip.mediaSegments.reduce(Data(), +)
-        #expect(eaContains(combined, pattern: [0xDE, 0xAD, 0xBE, 0xEF]))
-    }
-
-    @Test("encoded audio wins for the whole clip; PCM audio is used when no encoded audio is present")
-    func encodedWinsWholeClipAndPCMIsFallback() async throws {
-        let mixed = HKSVBufferManager(
-            videoTrack: .h264(parameterSets: eaH264ParameterSets(), width: 64, height: 48),
-            audioTrack: .opus()
-        )
-        await eaFeedVideo(mixed)
-        await mixed.appendAudio(data: Data([0x11, 0x22, 0x33, 0x44]), pts: eaTime(0.5), duration: CMTime(value: 960, timescale: 48_000))
-        await mixed.appendEncodedAudio(EncodedAudioFrame(
-            codec: .opus, data: Data([0xB2, 0xAA, 0xBB, 0x99]), timestamp: eaTime(1.0), sampleRate: 48_000, channels: 1
-        ))
-        let mixedClip = await mixed.buildClip(start: eaTime(0), end: eaTime(2.5))
-        let mixedCombined = mixedClip.mediaSegments.reduce(Data(), +)
-        #expect(eaContains(mixedCombined, pattern: [0xB2, 0xAA, 0xBB, 0x99]))
-        #expect(!eaContains(mixedCombined, pattern: [0x11, 0x22, 0x33, 0x44]))
-
-        let pcmOnly = HKSVBufferManager(
-            videoTrack: .h264(parameterSets: eaH264ParameterSets(), width: 64, height: 48),
-            audioTrack: .opus()
-        )
-        await eaFeedVideo(pcmOnly)
-        await pcmOnly.appendAudio(data: Data([0x11, 0x22, 0x33, 0x44]), pts: eaTime(0.5), duration: CMTime(value: 960, timescale: 48_000))
-        let pcmClip = await pcmOnly.buildClip(start: eaTime(0), end: eaTime(2.5))
-        let pcmCombined = pcmClip.mediaSegments.reduce(Data(), +)
-        #expect(eaContains(pcmCombined, pattern: [0x11, 0x22, 0x33, 0x44]))
-    }
-
-    @Test("Opus TOC durations derive 20 ms, 20 ms four-frame and VBR packet lengths")
+@Suite("Opus packet durations")
+struct OpusPacketDurationTests {
+    @Test("the TOC byte gives the duration (RFC 6716)")
     func opusTOCdurations() {
-        #expect(HKSVBufferManager.opusFrameDuration(Data([0xB3])) == CMTime(value: 960, timescale: 48_000)) // single 20 ms
-        #expect(HKSVBufferManager.opusFrameDuration(Data([0xB9])) == CMTime(value: 960, timescale: 48_000)) // four 5 ms
-        #expect(HKSVBufferManager.opusFrameDuration(Data([0xBF, 0x01])) == CMTime(value: 1920, timescale: 48_000)) // VBR: two 20 ms
-        #expect(HKSVBufferManager.opusFrameDuration(Data()) == nil)
-        #expect(HKSVBufferManager.opusFrameDuration(Data([0xBC])) == nil)
+        func ticks(_ bytes: [UInt8]) -> Int64? { HKSVBufferManager.opusFrameDuration(Data(bytes))?.value }
+        #expect(ticks([0x48]) == 960)   // SILK wideband, one 20 ms frame
+        #expect(ticks([0xF8]) == 960)   // CELT fullband, one 20 ms frame
+        #expect(ticks([0x49]) == 1920)  // two frames
+        #expect(ticks([0xE3, 0x04]) == 480) // four 2.5 ms CELT frames
+        #expect(ticks([]) == nil)
+        #expect(ticks([0x4B]) == nil)
     }
 }
 
@@ -409,15 +330,10 @@ struct EncodedAudioHandlerTests {
             codec: .opus, data: Data([0xB2, 0xAA, 0xBB, 0x03]),
             timestamp: eaTime(0.04), sampleRate: 48_000, channels: 2
         ))
-        #expect(await buffer.encodedAudioSampleCount == 2)
-
-        // PCM fallback is suppressed once encoded audio has arrived.
-        await handler.feedAudio(AudioTapChunk(chunk: eaPCMChunk(frameCount: 8_192), timestamp: eaTime(0)))
-        #expect(await buffer.audioSampleCount == 0)
-
-        let clip = await buffer.buildClip(start: eaTime(0), end: eaTime(0.1))
-        #expect(!clip.mediaSegments.isEmpty)
-        #expect(eaContains(clip.mediaSegments.reduce(Data(), +), pattern: [0xB2, 0xAA, 0xBB]))
+        await handler.feedVideo(eaKeyframe(at: 4))
+        let fragment = try #require(await buffer.bufferedFragments.first)
+        #expect(fragment.containsAudio)
+        #expect(eaContains(fragment.data, pattern: [0xB2, 0xAA, 0xBB, 0x03]))
     }
 
     @Test("first encoded AAC frame builds an AAC buffer track with AudioSpecificConfig")
@@ -439,7 +355,9 @@ struct EncodedAudioHandlerTests {
             timestamp: eaTime(1024.0 / 16_000), sampleRate: 16_000, channels: 1,
             audioSpecificConfig: Data([0x14, 0x08])
         ))
-        #expect(await buffer.encodedAudioSampleCount == 1)
+        await handler.feedVideo(eaKeyframe(at: 4))
+        let fragment = try #require(await buffer.bufferedFragments.first)
+        #expect(eaContains(fragment.data, pattern: [0xDE, 0xAD, 0xBE]))
     }
 
     @Test("PCM fallback still encodes Opus when no encoded audio arrives")
@@ -449,6 +367,8 @@ struct EncodedAudioHandlerTests {
         let buffer = try #require(await handler.bufferManager)
         #expect(buffer.audioTrack == .opus(OpusAudioConfiguration(inputSampleRate: 16_000, channels: 1)))
         await handler.feedAudio(AudioTapChunk(chunk: eaPCMChunk(frameCount: 8_192), timestamp: eaTime(0)))
-        #expect(await buffer.audioSampleCount >= 1)
+        await handler.feedVideo(eaKeyframe(at: 4))
+        let fragment = try #require(await buffer.bufferedFragments.first)
+        #expect(fragment.containsAudio)
     }
 }

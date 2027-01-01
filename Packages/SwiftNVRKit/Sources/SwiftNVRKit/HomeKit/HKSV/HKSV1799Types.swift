@@ -2561,9 +2561,9 @@ public struct HKSV1799WebRTCReofferRequest: Sendable, Equatable {
         self.init(
             sessionID: try HKSV1799TLV.requireUUID(tlv, 0x01, "\(field).Session ID"),
             sdpOffer: try HKSV1799TLV.requireString(tlv, 0x02, "\(field).SDP Offer"),
-            options: try HKSV1799SolicitOfferOptions(
-                tlv: HKSV1799TLV.requireData(tlv, 0x03, "\(field).Options")
-            )
+            // Hubs leave the options out.
+            options: try HKSV1799TLV.optionalData(tlv, 0x03, "\(field).Options")
+                .map { try HKSV1799SolicitOfferOptions(tlv: $0) } ?? HKSV1799SolicitOfferOptions(sframeEnabled: true)
         )
     }
 
