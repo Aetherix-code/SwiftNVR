@@ -566,7 +566,7 @@ public actor HKSV1799RecordingHandler {
         let time = HKSVBufferManager.unixTime(ntp: wallClock)
         if verdicts.contains(where: { $0.record && $0.start > time - 0.5 }) { return true }
         // No verdict at all: do not hold it for ever.
-        let end = time + CMTimeGetSeconds(fragment.presentationEndTime - fragment.presentationStartTime)
+        let end = time + fragment.videoDuration
         return !verdicts.contains { abs($0.start - time) < 0.5 } && Date().timeIntervalSince1970 - end > 8
     }
 
@@ -604,7 +604,7 @@ public actor HKSV1799RecordingHandler {
                         throw CMAFIngestError.invalidInitSegment
                     }
                     origin = first
-                    let seconds = max(0.1, CMTimeGetSeconds(fragment.presentationEndTime - fragment.presentationStartTime))
+                    let seconds = max(0.1, fragment.videoDuration)
                     try await publisher.put(path + "index.m3u8", body: try HKSVClipFormat.multivariantPlaylist(
                         identifier: identifier, key: key,
                         start: Date(timeIntervalSince1970: HKSVBufferManager.unixTime(ntp: wallClock)),
@@ -619,13 +619,13 @@ public actor HKSV1799RecordingHandler {
                 let name = "segment_\(1001 + listed.count).m4s"
                 let body = prft + fragment.rebased(sequenceNumber: UInt32(listed.count + 1), presentationOrigin: origin)
                 try await publisher.put(path + "high/" + name, body: try HKSVClipFormat.seal(body, key: key), contentType: "video/iso.segment")
-                listed.append((name, CMTimeGetSeconds(fragment.presentationEndTime - fragment.presentationStartTime)))
+                listed.append((name, fragment.videoDuration))
                 lastWallClock = wallClock
                 lastProgress = Date()
             }
             if let stop, let last = fragments.last, let wallClock = last.wallClock {
                 // Done once the buffer has passed the Stop.
-                let end = HKSVBufferManager.unixTime(ntp: wallClock) + CMTimeGetSeconds(last.presentationEndTime - last.presentationStartTime)
+                let end = HKSVBufferManager.unixTime(ntp: wallClock) + last.videoDuration
                 if end >= stop - 0.5 { break }
             }
             if let received = clip?.stopReceived, Date().timeIntervalSince(received) > 20 { break }

@@ -125,6 +125,16 @@ struct HKSV1799RecordingTests {
         #expect(try await store.load(cameraID: "clip-cam")?.sessionNumber == 1)
     }
 
+    @Test("parameter sets that are slices of a packet configure the recorder")
+    func slicedParameterSets() async throws {
+        let handler = HKSV1799RecordingHandler(cameraID: "slice-cam", credentials: InMemoryHKSVIngestCredentialsStore(), sensorUUID: UUID())
+        let source = frame(0)
+        let sliced = source.nalUnits.map { (Data([0xFF, 0xFF, 0xFF]) + $0).dropFirst(3) }
+        await handler.feedVideo(EncodedVideoFrame(nalUnits: sliced, timestamp: source.timestamp, isKeyframe: true))
+        let buffer = try #require(await handler.bufferManager)
+        #expect(HKSVClipFormat.codecs(video: buffer.videoTrack, audio: nil) == "avc1.42c01e")
+    }
+
     @Test("an empty write clears a credential")
     func emptyWritesClear() async throws {
         let store = InMemoryHKSVIngestCredentialsStore()

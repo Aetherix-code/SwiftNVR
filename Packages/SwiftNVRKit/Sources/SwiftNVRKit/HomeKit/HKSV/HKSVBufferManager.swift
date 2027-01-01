@@ -27,6 +27,7 @@ public actor HKSVBufferManager: HKSVRecordingSource {
     private var fragmentStartPTS: CMTime?
     private var anchor: (pts: CMTime, unix: TimeInterval)?
     private var lastAudioPTS: CMTime?
+    private var audioEnd: CMTime?
     private var lastEncodedAudio = false
     private var fragments: [HKSVMediaSegment] = []
     private var listeners: [UUID: AsyncStream<HKSVRecordingEvent>.Continuation] = [:]
@@ -128,6 +129,11 @@ public actor HKSVBufferManager: HKSVRecordingSource {
         guard audioTrack != nil, fragmentStartPTS != nil, pts.isValid, pts.isNumeric, !data.isEmpty else { return }
         if let last = lastAudioPTS, CMTimeCompare(pts, last) <= 0 { return }
         lastAudioPTS = pts
+        // Camera timestamps jitter around the packets' real length. Keep the track
+        // continuous, resynchronising only on a real gap, so fragments meet exactly.
+        var pts = pts
+        if let audioEnd, abs(CMTimeGetSeconds(pts - audioEnd)) < 0.15 { pts = audioEnd }
+        audioEnd = pts + duration
         emit(try? muxer?.appendAudio(MP4Sample(data: data, presentationTimeStamp: pts, duration: duration, isSyncSample: true)))
     }
 
@@ -159,6 +165,7 @@ public actor HKSVBufferManager: HKSVRecordingSource {
         fragmentStartPTS = nil
         anchor = nil
         lastAudioPTS = nil
+        audioEnd = nil
         fragments.removeAll()
     }
 
@@ -285,7 +292,7 @@ public actor HKSVBufferManager: HKSVRecordingSource {
         case 1, 2: frameCount = 2
         default: // The count is in the second byte.
             guard data.count >= 2 else { return nil }
-            frameCount = Int(data[1] & 0x3F)
+            frameCount = Int(data[data.startIndex + 1] & 0x3F)
         }
         let ticks = Int64((singleFrameMillis * Double(frameCount) * 48).rounded())
         guard ticks > 0 else { return nil }

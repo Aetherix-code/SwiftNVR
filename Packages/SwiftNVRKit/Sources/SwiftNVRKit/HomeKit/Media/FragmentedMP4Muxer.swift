@@ -143,8 +143,9 @@ public struct H264ParameterSets: Sendable, Equatable {
     public let pps: [Data]
 
     public init(sps: [Data], pps: [Data]) {
-        self.sps = sps
-        self.pps = pps
+        // Depacketized NAL units can be slices; copies are safe to index from zero.
+        self.sps = sps.map { Data($0) }
+        self.pps = pps.map { Data($0) }
     }
 
     public init(sps: Data, pps: Data) {
@@ -747,6 +748,10 @@ public struct HKSVMediaSegment: Sendable, Equatable {
     public var sampleCount: Int { trackFragments.reduce(0) { $0 + $1.sampleCount } }
     public var containsVideo: Bool { trackFragments.contains { $0.isVideo } }
     public var containsAudio: Bool { trackFragments.contains { !$0.isVideo } }
+    /// Length of the picture. Audio may run past it when a camera delivers video late.
+    public var videoDuration: TimeInterval {
+        trackFragments.first(where: \.isVideo).map { CMTimeGetSeconds($0.duration) } ?? 0
+    }
 
     /// Earliest sample presentation timestamp across all tracks in this segment.
     /// The producer reference time box for this segment, once rebased to `presentationOrigin`.

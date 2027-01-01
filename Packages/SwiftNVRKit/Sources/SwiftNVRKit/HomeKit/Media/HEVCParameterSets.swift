@@ -10,9 +10,9 @@ public struct HEVCParameterSets: Sendable, Equatable {
     public let pps: Data
 
     public init(vps: Data, sps: Data, pps: Data) {
-        self.vps = vps
-        self.sps = sps
-        self.pps = pps
+        self.vps = Data(vps)
+        self.sps = Data(sps)
+        self.pps = Data(pps)
     }
 
     /// Collects VPS (type 32), SPS (type 33) and PPS (type 34) NAL units from a list of raw
