@@ -30,8 +30,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.swiftnvr.SwiftNVR
         PRODUCT_NAME: SwiftNVR
-        MARKETING_VERSION: "1.0.0-beta.17"
-        CURRENT_PROJECT_VERSION: "20"
+        MARKETING_VERSION: "1.0.0-beta.18"
+        CURRENT_PROJECT_VERSION: "21"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: SwiftNVR
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.video
