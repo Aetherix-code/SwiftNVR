@@ -817,7 +817,6 @@ public enum HAPCameraAccessoryBuilder {
         }
         services.append(zones)
 
-        // No Camera Recording Management (204): 17.99 recording goes through
         // Camera Buffer Management (8000), and 204's required configuration
         // characteristics are classic-HKSV only. HAP-python likewise omits
         // 204 from HKSV3 cameras.
@@ -883,6 +882,34 @@ public enum HAPCameraAccessoryBuilder {
             }
             services.append(doorbell)
         }
+
+        // Last, so that adding them did not renumber an already paired camera.
+        // Data Stream Transport Management carries recordings and snapshots;
+        // 17.99 Recording Management holds only the two switches.
+        let dataStream = builder.service(HAPServiceType.dataStreamTransportManagement) { node in
+            [
+                node.characteristic(
+                    HAPCharacteristicType.supportedDataStreamTransportConfiguration, [.pairedRead], .tlv8,
+                    value: .string(supportedDataStreamTransportConfiguration().base64EncodedString())
+                ),
+                node.characteristic(HAPCharacteristicType.setupDataStreamTransport, [.pairedRead, .pairedWrite, .writeResponse], .tlv8),
+                node.characteristic(HAPCharacteristicType.version, [.pairedRead], .string, value: .string("1.0")),
+            ]
+        }
+        services.append(dataStream)
+        let recording = builder.service(HAPServiceType.cameraRecordingManagement) { node in
+            [
+                node.characteristic(
+                    HAPCharacteristicType.active, [.pairedRead, .pairedWrite, .notify], .uint8,
+                    value: .int(0), minValue: 0, maxValue: 1, minStep: 1
+                ),
+                node.characteristic(
+                    HAPCharacteristicType.recordingAudioActive, [.pairedRead, .pairedWrite, .notify, .timedWrite], .uint8,
+                    value: .int(1), minValue: 0, maxValue: 1, minStep: 1
+                ),
+            ]
+        }
+        services.append(recording)
 
         return HAPAccessory(aid: aid, services: services)
     }

@@ -304,6 +304,7 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             let outcome = await handler.handleWrite(serviceType: service, characteristic: request.characteristic, value: request.value, responseRequested: request.responseRequested)
             if outcome.result.status != .unableToCommunicate {
                 apply1799Notifications(outcome.notifications, aid: request.aid)
+                persist1799Switch(request, cameraID: cameraID, service: service)
                 // Keep the multi-tier handler's StatusActive in sync when the
                 // recording handler handled a HomeKitCameraActive write.
                 if request.characteristic.type == HAPCharacteristicType.homeKitCameraActive,
@@ -827,6 +828,23 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
         setState(state, cameraID: cameraID)
         overrides[Self.key(aid: request.aid, iid: request.iid)] = .uint(active ? 1 : 0)
         return .success()
+    }
+
+    /// The 17.99 handler keeps these in memory; store them so they survive a restart.
+    private func persist1799Switch(_ request: HAPCharacteristicWriteRequest, cameraID: String, service: String) {
+        guard let enabled = Self.boolValue(request.value) else { return }
+        var state = stateForCamera(cameraID)
+        switch request.characteristic.type {
+        case HAPCharacteristicType.homeKitCameraActive:
+            state.homeKitCameraActive = enabled
+        case HAPCharacteristicType.active where service == HAPServiceType.cameraRecordingManagement:
+            state.recordingActive = enabled
+        case HAPCharacteristicType.recordingAudioActive:
+            state.recordingAudioActive = enabled
+        default:
+            return
+        }
+        setState(state, cameraID: cameraID)
     }
 
     private func handleRecordingAudioActive(_ request: HAPCharacteristicWriteRequest) -> HAPCharacteristicWriteResult {

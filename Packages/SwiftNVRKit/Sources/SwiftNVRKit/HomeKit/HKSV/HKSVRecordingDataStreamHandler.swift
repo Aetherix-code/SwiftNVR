@@ -39,10 +39,12 @@ public actor HKSVRecordingDataStreamHandler {
 
     // MARK: - HDS dataSend handlers
 
-    /// Handles a controller `dataSend.open` request for `ipcamera.recording`.
+    /// Handles a controller `dataSend.open` request for `ipcamera.recording`, and for
+    /// `ipcamera.snapshot`, the only way a 17.99 camera is asked for snapshots.
     public func handleOpenRequest(
         connection: HAPDataStreamConnection,
         message: HDSMessage,
+        snapshotProvider: (@Sendable (_ cameraID: String, _ width: Int, _ height: Int) async -> Data?)? = nil,
         pipelineProvider: @escaping @Sendable (String) async -> HKSVRecordingPipeline?
     ) async {
         guard let requestID = message.id else { return }
@@ -52,7 +54,12 @@ public actor HKSVRecordingDataStreamHandler {
             return
         }
         hdsHandlerLog.notice("HDS open request camera=\(cameraID, privacy: .public) id=\(requestID, privacy: .public)")
-        guard let open = HDSOpenRequest(message: message),
+        let request = HDSOpenRequest(message: message)
+        if let open = request, open.type == HDSOpenRequest.cameraSnapshotType {
+            await sendSnapshot(connection: connection, requestID: requestID, open: open, cameraID: cameraID, provider: snapshotProvider)
+            return
+        }
+        guard let open = request,
               open.target == HDSOpenRequest.controllerTarget || open.target == "home hub",
               open.type == HDSOpenRequest.cameraRecordingType else {
             await reject(connection: connection, requestID: requestID, reason: .unexpectedFailure)
@@ -102,6 +109,31 @@ public actor HKSVRecordingDataStreamHandler {
             activeByCamera[cameraID]?.task = task
         } else {
             task.cancel()
+        }
+    }
+
+    private func sendSnapshot(
+        connection: HAPDataStreamConnection,
+        requestID: UInt64,
+        open: HDSOpenRequest,
+        cameraID: String,
+        provider: (@Sendable (String, Int, Int) async -> Data?)?
+    ) async {
+        let width = open.metadata?["imageWidth"]?.intValue.map(Int.init) ?? 1280
+        let height = open.metadata?["imageHeight"]?.intValue.map(Int.init) ?? 720
+        guard let jpeg = await provider?(cameraID, width, height) else {
+            hdsHandlerLog.error("HDS snapshot unavailable camera=\(cameraID, privacy: .public)")
+            await reject(connection: connection, requestID: requestID, reason: .unexpectedFailure)
+            return
+        }
+        do {
+            try await connection.send(HDSDataSend.openResponse(requestID: requestID))
+            for event in HDSDataSend.snapshotEvents(streamID: open.streamID, jpeg: jpeg) {
+                try await connection.send(event)
+            }
+            hdsHandlerLog.notice("HDS snapshot sent camera=\(cameraID, privacy: .public) requested=\(width, privacy: .public)x\(height, privacy: .public) bytes=\(jpeg.count, privacy: .public)")
+        } catch {
+            hdsHandlerLog.error("HDS snapshot send failed camera=\(cameraID, privacy: .public) error=\(String(describing: error), privacy: .public)")
         }
     }
 

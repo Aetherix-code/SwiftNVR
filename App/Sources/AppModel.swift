@@ -875,6 +875,12 @@ final class AppModel {
                 homeKitBridge.configNumber += 1
                 try database.saveHomeKitBridge(homeKitBridge)
             }
+            // v14: 17.99 cameras gain Data Stream Transport and Recording Management.
+            if homeKitBridge.liveProfileVersion < 14 {
+                homeKitBridge.liveProfileVersion = 14
+                homeKitBridge.configNumber += 1
+                try database.saveHomeKitBridge(homeKitBridge)
+            }
             homeKitPairings = try database.homeKitPairings()
             homeKitHKSVStates = try database.homeKitCameraRecordingStates()
         } catch {
@@ -1026,12 +1032,16 @@ final class AppModel {
                 let width = size?.width ?? 1920
                 let height = size?.height ?? 1080
                 let sensorUUID = HAPCameraAccessoryBuilder.sensorUUID(forCameraID: camera.id)
+                let stored = homeKitHKSVStates[camera.id]
                 hksv1799Handlers[camera.id] = HKSV1799RecordingHandler(
                     cameraID: camera.id,
                     credentials: SQLiteHKSVIngestCredentialsStore(database: database),
                     sensorUUID: sensorUUID,
                     videoWidth: width,
-                    videoHeight: height
+                    videoHeight: height,
+                    homeKitCameraActive: stored?.homeKitCameraActive ?? true,
+                    recordingActive: stored?.recordingActive ?? false,
+                    recordingAudioActive: stored?.recordingAudioActive ?? true
                 )
                 let spec = HAPCameraAccessorySpec(
                     id: camera.id,
@@ -1054,7 +1064,15 @@ final class AppModel {
             let hdsServer = HAPDataStreamServer()
             let dataStreamHandler = HKSVRecordingDataStreamHandler()
             await hdsServer.setRequestHandler(protocolName: HDSProtocolName.dataSend, topic: HDSTopic.open) { [weak self] connection, message in
-                await dataStreamHandler.handleOpenRequest(connection: connection, message: message) { cameraID in
+                await dataStreamHandler.handleOpenRequest(
+                    connection: connection,
+                    message: message,
+                    snapshotProvider: { [weak self] cameraID, width, height in
+                        if let handler = await self?.hksv1799Handlers[cameraID],
+                           await !handler.isHomeKitCameraActive { return nil }
+                        return await self?.homeKitSnapshotJPEG(cameraID: cameraID, width: width, height: height)
+                    }
+                ) { cameraID in
                     await MainActor.run {
                         self?.homeKitRecordingPipelines[cameraID]?.pipeline
                     }

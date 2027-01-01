@@ -252,9 +252,9 @@ private func installRecordingHandlers(
     }
 }
 
-private func performSetup(server: HAPDataStreamServer) async throws -> (port: UInt16, response: HAPDataStreamSetupResponse) {
+private func performSetup(server: HAPDataStreamServer, context: String? = nil) async throws -> (port: UInt16, response: HAPDataStreamSetupResponse) {
     let request = HAPDataStreamSetupRequest(controllerKeySalt: testControllerSalt)
-    let responseData = try await server.handleSetupDataStreamTransportWrite(request.encoded, hapSharedSecret: testSharedSecret)
+    let responseData = try await server.handleSetupDataStreamTransportWrite(request.encoded, hapSharedSecret: testSharedSecret, context: context)
     let response = try HAPDataStreamSetupResponse.decode(responseData)
     guard response.status == .success, let port = response.listeningPort else {
         throw HAPDataStreamError.internalError("setup failed with \(response.status)")
@@ -469,6 +469,44 @@ struct HKSVDataStreamLoopbackTests {
 
         await client.close()
         await expectEventually { await recorder.closedConnectionIDs.count == 1 }
+        await server.stop()
+    }
+
+    @Test("an ipcamera.snapshot open is answered with one JPEG packet")
+    func snapshot() async throws {
+        let server = makeServer()
+        let handler = HKSVRecordingDataStreamHandler()
+        let jpeg = Data([0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9])
+        await server.setRequestHandler(protocolName: HDSProtocolName.dataSend, topic: HDSTopic.open) { connection, message in
+            await handler.handleOpenRequest(
+                connection: connection,
+                message: message,
+                snapshotProvider: { _, width, height in width == 640 && height == 360 ? jpeg : nil }
+            ) { _ in nil }
+        }
+        let (port, response) = try await performSetup(server: server, context: "camera")
+        let client = try await connectClient(port: port, response: response)
+        try await client.send(HDSDataSend.helloRequest(id: 1))
+        _ = try await client.receiveMessage()
+
+        let size = HDSValue.dictionary(["imageWidth": .int(640), "imageHeight": .int(360)])
+        try await client.send(HDSOpenRequest(streamID: 4, type: HDSOpenRequest.cameraSnapshotType, reason: "snapshot", metadata: size).message(id: 5))
+        let open = try await client.receiveMessage()
+        #expect(open.status == .success)
+        #expect(open.body["status"] == .int(0))
+        let event = try #require(HDSDataSend.parseDataEvent(try await client.receiveMessage()))
+        #expect(event.streamID == 4)
+        #expect(event.endOfStream == true)
+        #expect(event.packets.map(\.data) == [jpeg])
+        #expect(event.packets[0].dataType == nil)
+        #expect(event.packets[0].dataSequenceNumber == 1)
+        #expect(event.packets[0].dataChunkSequenceNumber == 1)
+        #expect(event.packets[0].isLastDataChunk)
+        #expect(event.packets[0].dataTotalSize == jpeg.count)
+
+        try await client.send(HDSOpenRequest(streamID: 6, type: HDSOpenRequest.cameraSnapshotType, reason: "snapshot").message(id: 7))
+        #expect(try await client.receiveMessage().status == .protocolSpecificError)
+        await client.close()
         await server.stop()
     }
 

@@ -71,7 +71,7 @@ struct HKSV1799ProfileTests {
         // Multi-tier/WebRTC come first (HAP-python layout): the hub takes the
         // first stream service for live view, so H.265 tiers must precede the
         // classic H.264 slots, which stay for client visibility.
-        #expect(accessory.services.map(\.type) == ["3E", "8031", "8033", "110", "112", "8032", "8010", "85", "8021", "8000", "8050", "8080"])
+        #expect(accessory.services.map(\.type) == ["3E", "8031", "8033", "110", "112", "8032", "8010", "85", "8021", "8000", "8050", "8080", "129", "204"])
     }
 
     @Test("17.99 accessory advertises multi-tier RTP and WebRTC")
@@ -83,7 +83,7 @@ struct HKSV1799ProfileTests {
         #expect(types.contains("8033")) // Camera WebRTC Stream Management
         // Extra RTP slots and the doorbell pair still appear.
         #expect(types.filter { $0 == "110" }.count == 8)
-        #expect(types.last == "121")
+        #expect(types.suffix(3) == ["121", "129", "204"])
     }
 
     @Test("multi-tier and WebRTC services are linked to each other")
@@ -121,7 +121,7 @@ struct HKSV1799ProfileTests {
         #expect(h1799Char(accessory, serviceType: "8080", characteristicType: "8083")?.perms == [.pairedRead, .notify])
     }
 
-    @Test("17.99 admin-only toggles, no classic recording management, zones carry Version")
+    @Test("17.99 admin-only toggles, slim recording management, zones carry Version")
     func adminOnlyToggles() throws {
         let accessory = HAPCameraAccessoryBuilder.cameraAccessory(aid: 2, spec: spec1799())
         #expect(h1799Char(accessory, serviceType: "8032", characteristicType: "21B")?.perms
@@ -131,9 +131,8 @@ struct HKSV1799ProfileTests {
         #expect(h1799Char(accessory, serviceType: "85", characteristicType: "8087")?.perms
                   == [.pairedRead, .pairedWrite, .additionalAuthorization, .timedWrite, .notify])
         #expect(h1799Char(accessory, serviceType: "85", characteristicType: "22")?.perms == [.pairedRead, .notify])
-        // 17.99 recording uses Camera Buffer Management (8000); classic
-        // recording management (204) is not advertised.
-        #expect(!accessory.services.contains { $0.type == "204" })
+        // 17.99 Recording Management holds the two switches and no configuration.
+        #expect(h1799CharTypes(accessory, serviceType: "204") == ["B0", "226"])
         #expect(h1799CharTypes(accessory, serviceType: "8021") == ["37", "B0", "8022"])
         #expect(h1799Char(accessory, serviceType: "8021", characteristicType: "37")?.value == .string(HKSV1799Identifiers.versionString))
         #expect(h1799CharTypes(accessory, serviceType: "8010") == ["8011", "37"])

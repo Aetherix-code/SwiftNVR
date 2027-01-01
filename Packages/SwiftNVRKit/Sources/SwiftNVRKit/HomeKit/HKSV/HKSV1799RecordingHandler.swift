@@ -89,8 +89,14 @@ public actor HKSV1799RecordingHandler {
         credentials: any HKSVIngestCredentialsStore,
         sensorUUID: UUID,
         videoWidth: Int = 1920,
-        videoHeight: Int = 1080
+        videoHeight: Int = 1080,
+        homeKitCameraActive: Bool = true,
+        recordingActive: Bool = false,
+        recordingAudioActive: Bool = true
     ) {
+        self.homeKitCameraActive = homeKitCameraActive
+        self.recordingActive = recordingActive
+        self.recordingAudioActive = recordingAudioActive
         self.cameraID = cameraID
         self.credentials = credentials
         self.sensorUUID = sensorUUID
