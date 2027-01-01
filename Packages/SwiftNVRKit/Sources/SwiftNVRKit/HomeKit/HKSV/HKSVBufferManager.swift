@@ -76,7 +76,7 @@ public actor HKSVBufferManager: HKSVRecordingSource {
     // MARK: - Ingestion
 
     public func appendVideo(_ frame: EncodedVideoFrame) {
-        guard frame.timestamp.isValid, frame.timestamp.isNumeric, !frame.nalUnits.isEmpty else { return }
+        guard frame.timestamp.isValid, frame.timestamp.isNumeric, frame.hasPicture else { return }
         guard let previous = pendingVideo else {
             if frame.isKeyframe {
                 pendingVideo = frame

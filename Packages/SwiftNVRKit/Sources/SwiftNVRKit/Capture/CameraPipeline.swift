@@ -1597,7 +1597,13 @@ public final class CameraPipeline: @unchecked Sendable {
             }
             if let videoTap = videoTapBox.current() {
                 let isKeyframe = streamUnit.contains { EncodedVideoFrame.isKeyframeNal($0, codec: encodedCodec) }
-                videoTap(EncodedVideoFrame(nalUnits: streamUnit, timestamp: presentationTime, isKeyframe: isKeyframe, codec: encodedCodec))
+                // A tap can be installed at any time, so every keyframe must stand alone:
+                // some cameras send parameter sets only in the SDP.
+                var tapUnit = streamUnit
+                if isKeyframe, !tapUnit.contains(where: { EncodedVideoFrame.isParameterSet($0, codec: encodedCodec) }) {
+                    tapUnit = (latestParameterSets.isEmpty ? seedParameterSets : latestParameterSets) + tapUnit
+                }
+                videoTap(EncodedVideoFrame(nalUnits: tapUnit, timestamp: presentationTime, isKeyframe: isKeyframe, codec: encodedCodec))
             }
 
             // Backlog admission treats a parameter-set AU as a resync point (H.264 SPS,

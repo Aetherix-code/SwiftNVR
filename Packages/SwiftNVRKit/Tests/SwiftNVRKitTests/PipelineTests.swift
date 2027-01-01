@@ -392,9 +392,10 @@ struct PipelineTests {
         for (index, accessUnit) in stream.accessUnits.enumerated() {
             let frame = frames[index + 1]
             let expectsKeyframe = accessUnit.contains { ($0.first ?? 0) & 0x1F == 5 }
-            #expect(frame.nalUnits == accessUnit)
+            // Keyframes stand alone: the parameter sets are put in front.
+            #expect(frame.nalUnits == (expectsKeyframe ? [stream.sps, stream.pps] + accessUnit : accessUnit))
             #expect(frame.isKeyframe == expectsKeyframe)
-            #expect(!frame.containsParameterSets)
+            #expect(frame.containsParameterSets == expectsKeyframe)
             #expect(frame.timestamp == CMTime(value: CMTimeValue((index + 1) * 3_000), timescale: 90_000))
             if frame.isKeyframe { keyframes += 1 }
         }

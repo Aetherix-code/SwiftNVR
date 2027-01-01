@@ -372,3 +372,41 @@ struct EncodedAudioHandlerTests {
         #expect(fragment.containsAudio)
     }
 }
+
+private final class VideoTapCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames: [EncodedVideoFrame] = []
+    func append(_ frame: EncodedVideoFrame) { lock.withLock { frames.append(frame) } }
+    var values: [EncodedVideoFrame] { lock.withLock { frames } }
+}
+
+@Suite("Encoded video tap")
+struct EncodedVideoTapTests {
+    @Test("every keyframe carries parameter sets the camera sends only in its SDP")
+    func keyframesCarryParameterSets() async throws {
+        let stream = try H264TestEncoder.makeStream(frameCount: 1)
+        // The same bare IDR twice: consumers may start listening at either one.
+        let idr = try #require(stream.accessUnits.first?.first { ($0[0] & 0x1F) == 5 })
+        var sequence: UInt16 = 100
+        let packets = (0..<2).flatMap { index in
+            RTPTestPacketizer.packets(for: [idr], timestamp: UInt32(index * 3_000), sequenceStart: &sequence)
+        }
+        let camera = try MockRTSPCamera(sps: stream.sps, pps: stream.pps, rtpPackets: packets)
+        let port = try await camera.start()
+        defer { camera.stop() }
+        let pipeline = CameraPipeline(
+            name: "SDP Parameter Set Cam",
+            url: try RTSPURL("rtsp://127.0.0.1:\(port)/cam"),
+            settings: AppSettings(),
+            enableDetection: false,
+            generatePreview: false
+        )
+        let tapped = VideoTapCollector()
+        pipeline.setVideoTap { tapped.append($0) }
+
+        for await _ in pipeline.updates() {}
+
+        #expect(tapped.values.count == 2)
+        #expect(tapped.values.allSatisfy { $0.isKeyframe && $0.containsParameterSets })
+    }
+}
