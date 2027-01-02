@@ -199,9 +199,14 @@ final class HKSVRecordingIngress: @unchecked Sendable {
         let timestamp: CMTime
     }
 
+    struct EncodedAudioItem {
+        let frame: EncodedAudioFrame
+    }
+
     struct Batch {
         let video: [VideoItem]
         let audio: [AudioItem]
+        let encodedAudio: [EncodedAudioItem]
     }
 
     private let lock = NSLock()
@@ -209,6 +214,7 @@ final class HKSVRecordingIngress: @unchecked Sendable {
     private let maximumAudioItems: Int
     private var videoQueue: [VideoItem] = []
     private var audioQueue: [AudioItem] = []
+    private var encodedAudioQueue: [EncodedAudioItem] = []
     private var scheduled = false
     private var accepting = true
     private var droppedVideo = 0
@@ -251,6 +257,19 @@ final class HKSVRecordingIngress: @unchecked Sendable {
         return true
     }
 
+    func enqueueEncodedAudio(_ item: EncodedAudioItem) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard accepting else { return false }
+        if encodedAudioQueue.count >= maximumAudioItems {
+            encodedAudioQueue.removeFirst()
+        }
+        encodedAudioQueue.append(item)
+        guard !scheduled else { return false }
+        scheduled = true
+        return true
+    }
+
     func setAccepting(_ value: Bool) {
         lock.lock()
         accepting = value
@@ -262,18 +281,21 @@ final class HKSVRecordingIngress: @unchecked Sendable {
         defer { lock.unlock() }
         let videoCount = min(maxVideo, videoQueue.count)
         let audioCount = min(maxAudio, audioQueue.count)
+        let encodedAudioCount = min(maxAudio, encodedAudioQueue.count)
         let video = videoCount > 0 ? Array(videoQueue.prefix(videoCount)) : []
         let audio = audioCount > 0 ? Array(audioQueue.prefix(audioCount)) : []
+        let encodedAudio = encodedAudioCount > 0 ? Array(encodedAudioQueue.prefix(encodedAudioCount)) : []
         if videoCount > 0 { videoQueue.removeFirst(videoCount) }
         if audioCount > 0 { audioQueue.removeFirst(audioCount) }
-        return Batch(video: video, audio: audio)
+        if encodedAudioCount > 0 { encodedAudioQueue.removeFirst(encodedAudioCount) }
+        return Batch(video: video, audio: audio, encodedAudio: encodedAudio)
     }
 
     func finishDrain() -> Bool {
         lock.lock()
         defer { lock.unlock() }
         // Stays scheduled when the caller is to continue, so there is only ever one drain.
-        scheduled = accepting && (!videoQueue.isEmpty || !audioQueue.isEmpty)
+        scheduled = accepting && (!videoQueue.isEmpty || !audioQueue.isEmpty || !encodedAudioQueue.isEmpty)
         return scheduled
     }
 
@@ -281,6 +303,7 @@ final class HKSVRecordingIngress: @unchecked Sendable {
         lock.lock()
         videoQueue.removeAll(keepingCapacity: false)
         audioQueue.removeAll(keepingCapacity: false)
+        encodedAudioQueue.removeAll(keepingCapacity: false)
         lock.unlock()
     }
 }
@@ -335,6 +358,8 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
     /// recording at 30 fps).
     private var frameRateGate = FrameRateGate()
     private var lastLoggedError: String?
+    private var audioPassthroughActive = false
+    private var audioPassthroughLogged = false
     private var listeners: [UUID: AsyncStream<HKSVRecordingEvent>.Continuation] = [:]
     private let maxBufferedSegments: Int
     private let maxBufferedBytes: Int
@@ -413,6 +438,49 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
         if ingress.enqueueAudio(item) {
             Task { await self.drainPending() }
         }
+    }
+
+    /// Nonisolated callback suitable for `CameraPipeline.setEncodedAudioTap(_:)`: raw AAC
+    /// access units from a camera whose audio already matches the recording profile are
+    /// muxed without decoding to PCM and re-encoding.
+    public nonisolated func cameraEncodedAudioTap() -> @Sendable (EncodedAudioFrame) -> Void {
+        { [weak self] frame in self?.feed(encodedAudio: frame) }
+    }
+
+    /// Enqueues a raw encoded camera audio frame (safe to call from the camera reader task).
+    public nonisolated func feed(encodedAudio frame: EncodedAudioFrame) {
+        let item = HKSVRecordingIngress.EncodedAudioItem(frame: frame)
+        if ingress.enqueueEncodedAudio(item) {
+            Task { await self.drainPending() }
+        }
+    }
+
+    /// Feeds a raw encoded audio frame inline for tests and direct callers.
+    public func ingest(encodedAudio frame: EncodedAudioFrame) throws {
+        guard state == .running else { throw HKSVRecordingPipelineError.notRunning }
+        processAllPendingLocked()
+        processEncodedAudioLocked(frame)
+    }
+
+    /// True when camera AAC can be written directly into a classic HKSV recording: the hub
+    /// selected AAC-LC at the camera's sample rate and channel layout, and the stream's
+    /// AudioSpecificConfig (if advertised) describes standard AAC-LC at that rate.
+    public static func supportsAACPassThrough(
+        audio: CameraAudioCodecInfo,
+        configuration: HKSVRecordingPipelineConfiguration
+    ) -> Bool {
+        guard configuration.audioEnabled, configuration.audioCodec == .aacLC,
+              audio.codec == .aac,
+              audio.clockRate == configuration.audioSampleRate,
+              audio.channels == configuration.audioChannels,
+              let expected = HAPAudioEncoder.aacLCAudioSpecificConfig(
+                  sampleRate: configuration.audioSampleRate,
+                  channels: configuration.audioChannels
+              ) else { return false }
+        if let supplied = audio.audioSpecificConfig, !supplied.isEmpty {
+            return Data(supplied.prefix(expected.count)) == expected
+        }
+        return true
     }
 
     /// Feeds a decoded frame and encodes it inline (awaiting completion), after draining queued
@@ -518,34 +586,46 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
         let index: Int
         let video: HKSVRecordingIngress.VideoItem?
         let audio: HKSVRecordingIngress.AudioItem?
+        let encodedAudio: EncodedAudioFrame?
     }
 
     private func processBatchLocked(_ batch: HKSVRecordingIngress.Batch) {
         // Fast paths: batches frequently contain only one media type, where timestamp order is
         // already preserved and the allocation + sort can be skipped.
-        if batch.audio.isEmpty {
+        if batch.audio.isEmpty, batch.encodedAudio.isEmpty {
             for item in batch.video {
                 processVideoLocked(item.pixelBuffer, timestamp: item.timestamp)
             }
             return
         }
-        if batch.video.isEmpty {
+        if batch.video.isEmpty, batch.encodedAudio.isEmpty {
             for item in batch.audio {
                 processAudioLocked(item.chunk, timestamp: item.timestamp)
             }
             return
         }
+        if batch.video.isEmpty, batch.audio.isEmpty {
+            for item in batch.encodedAudio {
+                processEncodedAudioLocked(item.frame)
+            }
+            return
+        }
         var items: [OrderedItem] = []
-        items.reserveCapacity(batch.video.count + batch.audio.count)
+        items.reserveCapacity(batch.video.count + batch.audio.count + batch.encodedAudio.count)
         var index = 0
         for item in batch.video {
             let seconds = CMTimeGetSeconds(item.timestamp)
-            items.append(OrderedItem(seconds: seconds.isFinite ? seconds : 0, index: index, video: item, audio: nil))
+            items.append(OrderedItem(seconds: seconds.isFinite ? seconds : 0, index: index, video: item, audio: nil, encodedAudio: nil))
             index += 1
         }
         for item in batch.audio {
             let seconds = CMTimeGetSeconds(item.timestamp)
-            items.append(OrderedItem(seconds: seconds.isFinite ? seconds : 0, index: index, video: nil, audio: item))
+            items.append(OrderedItem(seconds: seconds.isFinite ? seconds : 0, index: index, video: nil, audio: item, encodedAudio: nil))
+            index += 1
+        }
+        for item in batch.encodedAudio {
+            let seconds = CMTimeGetSeconds(item.frame.timestamp)
+            items.append(OrderedItem(seconds: seconds.isFinite ? seconds : 0, index: index, video: nil, audio: nil, encodedAudio: item.frame))
             index += 1
         }
         items.sort { lhs, rhs in
@@ -559,6 +639,8 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
                 processVideoLocked(video.pixelBuffer, timestamp: video.timestamp)
             } else if let audio = item.audio {
                 processAudioLocked(audio.chunk, timestamp: audio.timestamp)
+            } else if let frame = item.encodedAudio {
+                processEncodedAudioLocked(frame)
             }
         }
     }
@@ -746,6 +828,7 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
 
     private func processAudioLocked(_ chunk: AudioChunk, timestamp: CMTime) {
         guard state == .running,
+              !audioPassthroughActive,
               configuration.audioEnabled,
               muxer != nil,
               let audioEncoder,
@@ -760,6 +843,55 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
             }
         } catch {
             recordError("AAC encoding failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Muxes a raw AAC access unit from the camera when it matches the recording profile.
+    private func processEncodedAudioLocked(_ frame: EncodedAudioFrame) {
+        guard state == .running,
+              configuration.audioEnabled,
+              configuration.audioCodec == .aacLC,
+              frame.codec == .aac,
+              !frame.data.isEmpty,
+              frame.sampleRate == configuration.audioSampleRate,
+              frame.channels == configuration.audioChannels,
+              let muxer,
+              let origin = streamOrigin else { return }
+        if let supplied = frame.audioSpecificConfig, !supplied.isEmpty,
+           let expected = HAPAudioEncoder.aacLCAudioSpecificConfig(
+               sampleRate: configuration.audioSampleRate,
+               channels: configuration.audioChannels
+           ),
+           Data(supplied.prefix(expected.count)) != expected {
+            return
+        }
+        let timestamp = frame.timestamp
+        guard timestamp.isValid, timestamp.isNumeric else { return }
+        guard CMTimeCompare(timestamp, origin) >= 0 else { return }
+        if let last = lastAudioPTS, CMTimeCompare(timestamp, last) <= 0 { return }
+        if !audioPassthroughActive {
+            audioPassthroughActive = true
+            if !audioPassthroughLogged {
+                audioPassthroughLogged = true
+                hksvPipelineLog.notice("HKSV audio pass-through \(self.configuration.audioSampleRate, privacy: .public)Hz \(self.configuration.audioChannels, privacy: .public)ch")
+            }
+        }
+        // AAC-LC access units always carry 1024 samples per channel.
+        let duration = CMTime(value: 1024, timescale: CMTimeScale(max(1, configuration.audioSampleRate)))
+        let sample = MP4Sample(
+            data: frame.data,
+            presentationTimeStamp: timestamp,
+            duration: duration,
+            isSyncSample: true
+        )
+        do {
+            if let emitted = try muxer.appendAudio(sample) {
+                emitSegmentLocked(emitted)
+            }
+            lastAudioPTS = timestamp
+            encodedAudioPacketCount += 1
+        } catch {
+            recordError("AAC muxing failed: \(error.localizedDescription)")
         }
     }
 
@@ -866,6 +998,7 @@ public actor HKSVRecordingPipeline: HKSVRecordingSource {
         framesSinceCadenceCheck = 0
         frameRateGate.reset()
         lastAudioPTS = nil
+        audioPassthroughActive = false
         fragmentStartPTS = nil
         fragmentHasVideo = false
         lastKeyFramePTS = nil

@@ -141,6 +141,13 @@ final class HomeKitMediaRouter: @unchecked Sendable {
         pump.enqueue(pixelBuffer: pixelBuffer, timestamp: timestamp, hksv: hksv, sinks: liveSinks)
     }
 
+    /// True while any live HomeKit stream for the camera is active and may consume PCM audio.
+    func hasAudioConsumers(cameraID: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !(sinks[cameraID]?.isEmpty ?? true)
+    }
+
     func handleAudio(cameraID: String, tap: AudioTapChunk) {
         lock.lock()
         guard let cameraSinks = sinks[cameraID] else {

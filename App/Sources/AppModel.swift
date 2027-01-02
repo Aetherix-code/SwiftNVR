@@ -1459,17 +1459,38 @@ final class AppModel {
             pipeline.setDecodedFrameTap(nil)
             pipeline.setAudioTap(nil)
             pipeline.setEncodedAudioTap(nil)
+            pipeline.setDecodedAudioDemand(nil)
             return
         }
-        // 17.99 only: raw Opus/AAC pass-through for the CMAF buffer. Classic
-        // cameras have no retained handler and get no encoded tap.
+        // Raw encoded audio: 17.99 cameras feed their CMAF buffer; classic cameras pass AAC
+        // straight into the classic HKSV recorder when the hub profile matches the camera.
         let handler1799 = hksv1799Handlers[cameraID]
+        let recordingConfiguration = homeKitRecordingPipelines[cameraID]?.configuration
         if let handler1799 {
             pipeline.setEncodedAudioTap { frame in
                 handler1799.enqueueEncodedAudio(frame)
             }
+        } else if let recorder {
+            pipeline.setEncodedAudioTap { frame in
+                recorder.feed(encodedAudio: frame)
+            }
         } else {
             pipeline.setEncodedAudioTap(nil)
+        }
+        // PCM audio is only decoded when a live HomeKit stream, UI audio preview (checked in
+        // the pipeline) or a recorder that must re-encode it needs it. Compatible AAC cameras
+        // go through the encoded tap above instead.
+        let is1799 = handler1799 != nil
+        pipeline.setDecodedAudioDemand { [weak pipeline, weak router] in
+            if is1799 { return true }
+            if router?.hasAudioConsumers(cameraID: cameraID) == true { return true }
+            if let recordingConfiguration, recordingConfiguration.audioEnabled {
+                guard let info = pipeline?.audioCodecInfo,
+                      HKSVRecordingPipeline.supportsAACPassThrough(audio: info, configuration: recordingConfiguration) else {
+                    return true
+                }
+            }
+            return false
         }
         pipeline.setVideoTap { frame in
             router.handleVideo(cameraID: cameraID, frame: frame)

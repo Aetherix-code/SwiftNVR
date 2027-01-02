@@ -223,7 +223,7 @@ public struct HEVCDepacketizer: Sendable {
     /// Splits a unit at Annex B start codes (some cameras pack SPS/SPS/PPS/IDR
     /// into one unit). A valid HEVC NAL unit never contains a start code.
     private static func splitAtStartCodes(_ unit: Data) -> [Data] {
-        guard unit.range(of: startCode) != nil else { return [unit] }
+        guard MP4NALUnits.containsStartCode(unit) else { return [unit] }
         return MP4NALUnits.splitAnnexB(startCode + unit)
     }
 

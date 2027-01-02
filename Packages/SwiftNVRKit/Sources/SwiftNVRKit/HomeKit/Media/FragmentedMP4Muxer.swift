@@ -1,5 +1,6 @@
 import CommonCrypto
 import CoreMedia
+import Darwin
 import Foundation
 
 // MARK: - NAL unit helpers
@@ -51,6 +52,28 @@ public enum MP4NALUnits {
             data.append(nal)
         }
         return data
+    }
+
+    /// True when `data` contains an Annex-B start code (00 00 01).
+    ///
+    /// This runs on every RTP packet, so it scans the bytes directly: `Data.range(of:)`
+    /// goes through Foundation's general-purpose search and was the hottest function in
+    /// camera ingest sampling.
+    static func containsStartCode(_ data: Data) -> Bool {
+        guard data.count >= 3 else { return false }
+        return data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
+            let count = raw.count
+            let rawBase = UnsafeRawPointer(base)
+            var index = 0
+            while index + 2 < count {
+                guard let hit = memchr(base + index, 0, count - index - 2) else { return false }
+                let zero = UnsafeRawPointer(hit) - rawBase
+                if base[zero + 1] == 0, base[zero + 2] == 1 { return true }
+                index = zero + 1
+            }
+            return false
+        }
     }
 
     /// Splits Annex-B byte-stream data (3- or 4-byte start codes) into NAL units, dropping

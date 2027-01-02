@@ -920,6 +920,8 @@ public final class CameraPipeline: @unchecked Sendable {
     private let videoTapBox = TapBox<EncodedVideoFrame>()
     private let audioTapBox = TapBox<AudioTapChunk>()
     private let encodedAudioTapBox = TapBox<EncodedAudioFrame>()
+    private let decodedAudioDemandLock = NSLock()
+    private var decodedAudioDemand: (@Sendable () -> Bool)?
     private let decodedFrameTapBox = TapBox<DecodedVideoFrame>()
     private let clientBox = ClientBox()
     private let audioCodecInfoBox = AudioCodecInfoBox()
@@ -1051,6 +1053,23 @@ public final class CameraPipeline: @unchecked Sendable {
     /// The tap stays installed across stream reconnects. Thread-safe: may be called at any time.
     public func setEncodedAudioTap(_ tap: (@Sendable (EncodedAudioFrame) -> Void)?) {
         encodedAudioTapBox.set(tap)
+    }
+
+    /// Installs a callback consulted on the audio path to decide whether decoded PCM is needed
+    /// at all (live listeners, UI audio preview, a recorder that re-encodes audio). When it
+    /// returns false and nothing else needs PCM, an AAC camera's audio goes only to the
+    /// encoded-audio tap and the decode + AAC re-encode are skipped. `nil` restores the
+    /// default: decode whenever a decoded-audio tap is installed.
+    public func setDecodedAudioDemand(_ demand: (@Sendable () -> Bool)?) {
+        decodedAudioDemandLock.lock()
+        decodedAudioDemand = demand
+        decodedAudioDemandLock.unlock()
+    }
+
+    private func currentDecodedAudioDemand() -> (@Sendable () -> Bool)? {
+        decodedAudioDemandLock.lock()
+        defer { decodedAudioDemandLock.unlock() }
+        return decodedAudioDemand
     }
 
     /// Installs (or removes, with `nil`) a tap that receives every decoded video frame as a
@@ -1418,18 +1437,24 @@ public final class CameraPipeline: @unchecked Sendable {
             }
 
             if media.channel == 2 {
-                // Skip audio entirely when nothing consumes it: no recorder, no HomeKit
-                // audio tap, no encoded-audio tap and no live audio preview (the common
-                // case for cameras with recording off). Depacketizing/decoding 12 idle
-                // audio tracks is pure waste.
-                if recorder == nil && audioTapBox.current() == nil && encodedAudioTapBox.current() == nil && !audioPreviewActive.current {
-                    continue
+                let encodedAudioTap = encodedAudioTapBox.current()
+                // Skip audio entirely when nothing consumes it: no recorder, no PCM demand
+                // and no encoded-audio tap (the common case for cameras with recording off).
+                // Depacketizing/decoding 12 idle audio tracks is pure waste.
+                let wantsPCM: Bool
+                if recorder != nil || audioPreviewActive.current {
+                    wantsPCM = true
+                } else if let demand = currentDecodedAudioDemand() {
+                    wantsPCM = demand()
+                } else {
+                    wantsPCM = audioTapBox.current() != nil || encodedAudioTap != nil
                 }
+                guard wantsPCM || encodedAudioTap != nil else { continue }
                 // Opus has no decoder here: forward the raw RTP payload to the encoded
                 // tap (when set) and skip decoding entirely. Opus is captured for CMAF
                 // pass-through only.
                 if isOpusAudio {
-                    if includeAudio, let audio = info.audio, let encodedTap = encodedAudioTapBox.current(),
+                    if includeAudio, let audio = info.audio, let encodedTap = encodedAudioTap,
                        let rtp = RTPParser.parse(media.payload),
                        Int(rtp.payloadType) == audio.payloadType, !rtp.payload.isEmpty {
                         if audioBaseTime == nil { audioBaseTime = lastVideoPresentationTime }
@@ -1519,7 +1544,7 @@ public final class CameraPipeline: @unchecked Sendable {
                             ))
                         }
                     }
-                    if let audioDecoder {
+                    if let audioDecoder, wantsPCM {
                         var frameOffsetTicks: Int64 = 0
                         for frame in result.frames {
                             if let chunk = audioDecoder.decode(frame), !chunk.isEmpty {

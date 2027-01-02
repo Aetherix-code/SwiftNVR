@@ -156,7 +156,7 @@ public struct H264Depacketizer: Sendable {
     /// start code, IDR. A valid NAL unit never contains a start code, so every other unit is
     /// returned as it is, without a copy.
     private static func splitAtStartCodes(_ unit: Data) -> [Data] {
-        guard unit.range(of: startCode) != nil else { return [unit] }
+        guard MP4NALUnits.containsStartCode(unit) else { return [unit] }
         return MP4NALUnits.splitAnnexB(startCode + unit)
     }
 

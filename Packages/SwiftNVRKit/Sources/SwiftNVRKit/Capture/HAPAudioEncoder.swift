@@ -622,7 +622,7 @@ public final class HAPAudioEncoder: @unchecked Sendable {
     /// 5-bit audioObjectType (2), 4-bit samplingFrequencyIndex, 4-bit channelConfiguration,
     /// GASpecificConfig frameLengthFlag 0 (1024 samples), dependsOnCoreCoder 0, extensionFlag 0
     /// -> 16 bits = 2 bytes.
-    private static func aacLCAudioSpecificConfig(sampleRate: Int, channels: Int) -> Data? {
+    static func aacLCAudioSpecificConfig(sampleRate: Int, channels: Int) -> Data? {
         let frequencyIndex: UInt16
         switch sampleRate {
         case 48_000: frequencyIndex = 3

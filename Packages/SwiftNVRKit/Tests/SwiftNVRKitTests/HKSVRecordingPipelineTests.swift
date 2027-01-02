@@ -633,3 +633,121 @@ struct HKSVRecordingIngressTests {
         #expect(ingress.enqueueVideo(item))
     }
 }
+
+@Suite("HKSV recording AAC pass-through")
+struct HKSVRecordingAACPassThroughTests {
+    @Test func passesMatchingCameraAACThroughWithoutPCM() async throws {
+        let configuration = try hksvPipelineConfiguration(selected: hksvSelectedConfiguration(
+            width: 640,
+            height: 360,
+            bitrateKbps: 800,
+            iframeIntervalMs: 1000,
+            prebufferMs: 1000
+        ))
+        let pipeline = try HKSVRecordingPipeline(configuration: configuration)
+        let audioEncoderConfiguration = try #require(configuration.audioEncoderConfiguration)
+        let encoder = try #require(HAPAudioEncoder(configuration: audioEncoderConfiguration))
+        var encoded: [Data] = []
+        let chunkFrames = 320
+        for index in 0..<170 {
+            let chunk = hksvRecordingSineChunk(
+                sampleIndex: index * chunkFrames,
+                frameCount: chunkFrames,
+                sampleRate: 16_000
+            )
+            let frames = try encoder.encode(
+                chunk,
+                timestamp: CMTime(value: CMTimeValue(index * chunkFrames), timescale: 16_000)
+            )
+            encoded.append(contentsOf: frames.map(\.data))
+        }
+        encoded.append(contentsOf: try encoder.flush().map(\.data))
+        #expect(encoded.count > 40)
+        let audioFrame = CMTime(value: 1024, timescale: 16_000)
+        let audioConfig = HAPAudioEncoder.aacLCAudioSpecificConfig(sampleRate: 16_000, channels: 1)
+        var videoIndex = 0
+        var audioIndex = 0
+        let videoCount = 102
+        while videoIndex < videoCount || audioIndex < encoded.count {
+            let videoTime = CMTime(value: CMTimeValue(videoIndex * 3_000), timescale: 90_000)
+            let audioTime = CMTimeMultiply(audioFrame, multiplier: Int32(audioIndex))
+            if videoIndex < videoCount && (audioIndex >= encoded.count || CMTimeCompare(videoTime, audioTime) <= 0) {
+                try await pipeline.ingest(
+                    pixelBuffer: hksvMakePixelBuffer(width: 640, height: 360, frameIndex: videoIndex),
+                    timestamp: videoTime
+                )
+                videoIndex += 1
+            } else {
+                try await pipeline.ingest(encodedAudio: EncodedAudioFrame(
+                    codec: .aac,
+                    data: encoded[audioIndex],
+                    timestamp: audioTime,
+                    sampleRate: 16_000,
+                    channels: 1,
+                    audioSpecificConfig: audioConfig
+                ))
+                audioIndex += 1
+            }
+        }
+        // Once pass-through is active, PCM from the re-encode path is ignored.
+        let beforePCM = await pipeline.encodedAudioPacketCount
+        try await pipeline.ingest(
+            audio: hksvRecordingSineChunk(sampleIndex: 0, frameCount: 320, sampleRate: 16_000),
+            timestamp: CMTime(value: 0, timescale: 16_000)
+        )
+        #expect(await pipeline.encodedAudioPacketCount == beforePCM)
+        await pipeline.stop()
+        #expect(await pipeline.lastErrorDescription == nil)
+        #expect(await pipeline.encodedAudioPacketCount > 40)
+        let initialization = try #require(await pipeline.initializationSegment)
+        let segments = await pipeline.segments
+        #expect(segments.filter(\.containsAudio).isEmpty == false)
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hksv-passthrough-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var fileData = initialization
+        for segment in segments { fileData.append(segment.data) }
+        try fileData.write(to: url)
+        let asset = AVURLAsset(url: url)
+        let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+        reader.add(output)
+        #expect(reader.startReading())
+        var decodedFrames = 0
+        while reader.status == .reading {
+            if let sample = output.copyNextSampleBuffer() {
+                decodedFrames += CMSampleBufferGetNumSamples(sample)
+            } else {
+                try? await Task.sleep(for: .milliseconds(2))
+            }
+        }
+        #expect(reader.status == .completed)
+        #expect(decodedFrames > 0)
+    }
+
+    @Test func onlyPassesThroughMatchingAACConfigurations() throws {
+        let configuration = try hksvPipelineConfiguration(selected: hksvSelectedConfiguration())
+        let matching = CameraAudioCodecInfo(
+            codec: .aac, payloadType: 97, clockRate: 16_000, channels: 1,
+            audioSpecificConfig: HAPAudioEncoder.aacLCAudioSpecificConfig(sampleRate: 16_000, channels: 1)
+        )
+        #expect(HKSVRecordingPipeline.supportsAACPassThrough(audio: matching, configuration: configuration))
+        let noConfig = CameraAudioCodecInfo(codec: .aac, payloadType: 97, clockRate: 16_000, channels: 1)
+        #expect(HKSVRecordingPipeline.supportsAACPassThrough(audio: noConfig, configuration: configuration))
+        let wrongRate = CameraAudioCodecInfo(codec: .aac, payloadType: 97, clockRate: 48_000, channels: 1)
+        #expect(!HKSVRecordingPipeline.supportsAACPassThrough(audio: wrongRate, configuration: configuration))
+        let stereo = CameraAudioCodecInfo(codec: .aac, payloadType: 97, clockRate: 16_000, channels: 2)
+        #expect(!HKSVRecordingPipeline.supportsAACPassThrough(audio: stereo, configuration: configuration))
+        let opus = CameraAudioCodecInfo(codec: .opus, payloadType: 97, clockRate: 48_000, channels: 2)
+        #expect(!HKSVRecordingPipeline.supportsAACPassThrough(audio: opus, configuration: configuration))
+        let heAAC = CameraAudioCodecInfo(
+            codec: .aac, payloadType: 97, clockRate: 16_000, channels: 1,
+            audioSpecificConfig: Data([0x2B, 0x08])
+        )
+        #expect(!HKSVRecordingPipeline.supportsAACPassThrough(audio: heAAC, configuration: configuration))
+        let videoOnly = try hksvPipelineConfiguration(selected: hksvSelectedConfiguration(), audioEnabled: false)
+        #expect(!HKSVRecordingPipeline.supportsAACPassThrough(audio: matching, configuration: videoOnly))
+    }
+}
