@@ -207,10 +207,19 @@ struct LiveFrameTimestamp: View {
     let store: LiveFrameStore
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { _ in
-            if let frame = store.frame(for: cameraID) {
-                FeedTimestamp(text: model.clockText(for: frame.timestamp))
+        if model.windowOnScreen {
+            TimelineView(.periodic(from: .now, by: 1.0)) { _ in
+                timestamp
             }
+        } else {
+            // Off screen: no per-second invalidation of the retained hidden view graph.
+            timestamp
+        }
+    }
+
+    @ViewBuilder private var timestamp: some View {
+        if let frame = store.frame(for: cameraID) {
+            FeedTimestamp(text: model.clockText(for: frame.timestamp))
         }
     }
 }

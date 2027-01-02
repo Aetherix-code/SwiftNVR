@@ -252,11 +252,20 @@ final class AppModel {
     var recordings: [CameraRecording] = []
     var settings = AppSettings()
 
-    /// Whether the main window is on screen. Closing it keeps cameras, detection and recording
-    /// running, but nothing renders, so previews throttle to one a second.
+    /// Whether the main window is the key (active) window. When it is on screen but the app
+    /// is in the background, previews throttle to one a second instead of stopping.
     var windowVisible = true {
         didSet {
             if oldValue != windowVisible { updatePreviewIntervals() }
+        }
+    }
+
+    /// Whether the main window is actually on screen (not closed, minimised or hidden).
+    /// SwiftUI keeps a closed window's view graph alive, so the UI must stop doing periodic
+    /// work while it is off screen or the hidden view still re-renders every tick.
+    var windowOnScreen = true {
+        didSet {
+            if oldValue != windowOnScreen { updatePreviewIntervals() }
         }
     }
 
@@ -1312,13 +1321,32 @@ final class AppModel {
 
     private func homeKitSnapshotJPEG(cameraID: String, width: Int, height: Int) async -> Data? {
         guard camera(withID: cameraID) != nil else { return nil }
-        guard let frame = frameStore.latestFrame(for: cameraID) else { return nil }
         let requested = max(width, height)
         let maxPixelSize = min(max(requested, 320), 1920)
         if let cached = homeKitSnapshotCache[cameraID]?[maxPixelSize],
            Date().timeIntervalSince(cached.generatedAt) < Self.homeKitSnapshotCacheTTL {
             return cached.data
         }
+        // UI previews are off while the window is closed; ask the camera pipeline for one
+        // fresh frame on demand so HomeKit snapshots still work after a camera reconnect.
+        var frame = frameStore.latestFrame(for: cameraID)
+        if let pipeline = pipelines[cameraID]?.pipeline {
+            let stale = frame.map { Date().timeIntervalSince($0.timestamp) > 2.0 } ?? true
+            if stale {
+                pipeline.requestPreview()
+                let waitStart = Date()
+                for _ in 0..<20 {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if let latest = frameStore.latestFrame(for: cameraID),
+                       latest.timestamp >= waitStart.addingTimeInterval(-0.1) {
+                        frame = latest
+                        break
+                    }
+                    if frame == nil { frame = frameStore.latestFrame(for: cameraID) }
+                }
+            }
+        }
+        guard let frame else { return nil }
         let image = frame.image
         // Resize + JPEG encode can take milliseconds per snapshot; keep it off the main actor
         // so HomeKit snapshot bursts don't stall UI/event updates.
@@ -2318,10 +2346,12 @@ final class AppModel {
         }
         if let frame = update.frame {
             frameStore.setFrame(frame, for: cameraID)
-            let now = Date()
-            if now.timeIntervalSince(lastSidebarFrameUpdate[cameraID] ?? .distantPast) >= 1.0 {
-                lastSidebarFrameUpdate[cameraID] = now
-                frameStore.setSidebarFrame(frame, for: cameraID)
+            if windowOnScreen {
+                let now = Date()
+                if now.timeIntervalSince(lastSidebarFrameUpdate[cameraID] ?? .distantPast) >= 1.0 {
+                    lastSidebarFrameUpdate[cameraID] = now
+                    frameStore.setSidebarFrame(frame, for: cameraID)
+                }
             }
         }
         let separateDetection = separateDetectionCache[cameraID] ?? false
@@ -3532,6 +3562,7 @@ final class AppModel {
     /// Minimum interval between preview frames: 0 = every frame (camera page / fullscreen),
     /// 1/3 s = ~3 fps on the Live wall, 1 s = background sidebar thumbnails.
     private func previewInterval(for cameraID: String) -> TimeInterval {
+        guard windowOnScreen else { return .greatestFiniteMagnitude }
         guard windowVisible else { return 1.0 }
         if let fullscreenCameraID {
             return fullscreenCameraID == cameraID ? 0 : 1.0

@@ -381,8 +381,10 @@ final class HomeKitBridgeDelegate: HAPAccessoryDelegate {
             return HAPCameraSnapshotResource.notFoundResponse
         }
         guard let jpeg = await snapshotProvider(cameraID, snapshot.imageWidth, snapshot.imageHeight) else {
+            homeKitDelegateLog.error("HAP snapshot unavailable camera=\(cameraID, privacy: .public) aid=\(snapshot.aid ?? 0, privacy: .public) size=\(snapshot.imageWidth, privacy: .public)x\(snapshot.imageHeight, privacy: .public)")
             return HAPCameraSnapshotResource.captureFailedResponse
         }
+        homeKitDelegateLog.debug("HAP snapshot camera=\(cameraID, privacy: .public) aid=\(snapshot.aid ?? 0, privacy: .public) bytes=\(jpeg.count, privacy: .public)")
         return HAPCameraSnapshotResource.response(jpeg: jpeg)
     }
 

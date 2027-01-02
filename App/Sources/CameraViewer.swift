@@ -654,8 +654,14 @@ struct CameraTimelinePanel: View {
     private var calendar: Calendar { Calendar.current }
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-            timelineBody(now: context.date)
+        Group {
+            if model.windowOnScreen {
+                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                    timelineBody(now: context.date)
+                }
+            } else {
+                timelineBody(now: Date())
+            }
         }
         .sheet(item: $activeEvent) { event in
             CameraEventModal(event: event)

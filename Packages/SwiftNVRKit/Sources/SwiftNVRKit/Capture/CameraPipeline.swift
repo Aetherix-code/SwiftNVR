@@ -670,6 +670,21 @@ private final class PreviewSettingsBox: @unchecked Sendable {
     private let lock = NSLock()
     private var interval: TimeInterval = 0
     private var maxDimension: Int = CameraPipeline.defaultPreviewMaxDimension
+    private var previewRequested = false
+
+    func requestPreview() {
+        lock.lock()
+        previewRequested = true
+        lock.unlock()
+    }
+
+    func takePreviewRequest() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let requested = previewRequested
+        previewRequested = false
+        return requested
+    }
 
     func setInterval(_ newValue: TimeInterval) {
         lock.lock()
@@ -1002,6 +1017,12 @@ public final class CameraPipeline: @unchecked Sendable {
     /// Minimum wall-clock interval between UI preview images (0 = every decoded frame).
     public func setPreviewInterval(_ interval: TimeInterval) {
         previewSettingsBox.setInterval(interval)
+    }
+
+    /// Requests one preview image on the next decoded frame even if the preview interval has
+    /// not elapsed (used for on-demand HomeKit snapshots while the UI is off screen).
+    public func requestPreview() {
+        previewSettingsBox.requestPreview()
     }
 
     /// Enables or disables live audio preview decoding for this camera. Set by the UI when
@@ -1408,9 +1429,10 @@ public final class CameraPipeline: @unchecked Sendable {
             // Emit preview frames according to the current consumer (every frame on the camera
             // page / fullscreen, ~3 fps on the Live wall, ~1 fps for background thumbnails).
             let previewSettings = self.previewSettingsBox.current
+            let previewRequested = self.previewSettingsBox.takePreviewRequest()
             let previewNow = Date()
             if self.generatePreview,
-               previewSettings.interval == 0 || previewNow.timeIntervalSince(output.lastPreviewDate) >= previewSettings.interval,
+               previewRequested || previewSettings.interval == 0 || previewNow.timeIntervalSince(output.lastPreviewDate) >= previewSettings.interval,
                let preview = Self.makePreview(from: pixelBuffer, maxDimension: previewSettings.maxDimension, scaler: previewFrameScaler) {
                 output.lastPreviewDate = previewNow
                 self.emit(

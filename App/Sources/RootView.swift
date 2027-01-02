@@ -57,9 +57,31 @@ struct RootView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
             model.windowVisible = true
+            model.windowOnScreen = true
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             model.windowVisible = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            guard let window = note.object as? NSWindow, !window.isSheet, window.canBecomeMain else { return }
+            model.windowVisible = false
+            model.windowOnScreen = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMiniaturizeNotification)) { note in
+            guard let window = note.object as? NSWindow, !window.isSheet, window.canBecomeMain else { return }
+            model.windowOnScreen = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didDeminiaturizeNotification)) { note in
+            guard let window = note.object as? NSWindow, !window.isSheet, window.canBecomeMain else { return }
+            model.windowOnScreen = !NSApp.isHidden
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didHideNotification)) { _ in
+            model.windowOnScreen = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didUnhideNotification)) { _ in
+            model.windowOnScreen = NSApp.windows.contains {
+                $0.canBecomeMain && !$0.isSheet && $0.isVisible && !$0.isMiniaturized
+            }
         }
     }
 }

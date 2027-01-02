@@ -182,7 +182,7 @@ struct SidebarStatusCard: View {
         .padding(10)
         .background(Theme.fill(0.035), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.line, lineWidth: 1))
-        .task {
+        .task(id: model.windowOnScreen) {
             await sampleResources()
         }
     }
@@ -207,15 +207,21 @@ struct SidebarStatusCard: View {
         return min(cpuPercent / cores, 100)
     }
 
-    private var cpuText: String {
-        totalCpuPercent < 10
-            ? String(format: "%.1f%%", totalCpuPercent)
-            : String(format: "%.0f%%", totalCpuPercent)
+    private var cpuText: String { cpuText(for: cpuPercent) }
+
+    private func cpuText(for percent: Double) -> String {
+        let cores = Double(max(ProcessInfo.processInfo.activeProcessorCount, 1))
+        let total = min(percent / cores, 100)
+        return total < 10
+            ? String(format: "%.1f%%", total)
+            : String(format: "%.0f%%", total)
     }
 
-    private var memoryText: String {
-        guard memoryBytes > 0 else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: Int64(memoryBytes), countStyle: .memory)
+    private var memoryText: String { memoryText(for: memoryBytes) }
+
+    private func memoryText(for bytes: UInt64) -> String {
+        guard bytes > 0 else { return "—" }
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .memory)
     }
 
     private var diskText: String {
@@ -229,10 +235,12 @@ struct SidebarStatusCard: View {
         let first = await Task.detached(priority: .utility) { ResourceSampler.snapshot() }.value
         var lastCPU = first.cpuSeconds
         var lastDate = Date()
-        memoryBytes = first.memoryBytes
-        helperNames = first.helperNames
-        let recordingsDirectory = model.recordingsDirectory
-        diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes(recordingsDirectory: recordingsDirectory) }.value
+        if model.windowOnScreen {
+            memoryBytes = first.memoryBytes
+            helperNames = first.helperNames
+            let recordingsDirectory = model.recordingsDirectory
+            diskBytes = await Task.detached(priority: .utility) { AppPaths.storageUsageBytes(recordingsDirectory: recordingsDirectory) }.value
+        }
         var tick = 0
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(2.0))
@@ -240,15 +248,19 @@ struct SidebarStatusCard: View {
             let snapshot = await Task.detached(priority: .utility) { ResourceSampler.snapshot() }.value
             let now = Date()
             let elapsed = max(now.timeIntervalSince(lastDate), 0.1)
-            cpuPercent = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
-            memoryBytes = snapshot.memoryBytes
-            helperNames = snapshot.helperNames
-            let cpu = cpuText
-            let memory = memoryText
+            let newCPU = max(0, (snapshot.cpuSeconds - lastCPU) / elapsed * 100)
+            let cpu = cpuText(for: newCPU)
+            let memory = memoryText(for: snapshot.memoryBytes)
             if model.menuBarCPU != cpu { model.menuBarCPU = cpu }
             if model.menuBarMemory != memory { model.menuBarMemory = memory }
             lastCPU = snapshot.cpuSeconds
             lastDate = now
+            // While the window is off screen its view graph is retained but hidden: don't
+            // mutate view state (or walk the disk) until it is visible again.
+            guard model.windowOnScreen else { continue }
+            cpuPercent = newCPU
+            memoryBytes = snapshot.memoryBytes
+            helperNames = snapshot.helperNames
             tick += 1
             // Full storage walk over every recording/snapshot file; once a minute is enough.
             if tick % 30 == 0 {
