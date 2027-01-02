@@ -118,12 +118,12 @@ struct CameraScreen: View {
         if viewer.mode == .playback {
             var parts = ["Playing recording · \(CameraViewerModel.clockString(viewer.playheadDate))"]
             if !camera.resolution.isEmpty { parts.append(camera.resolution) }
-            parts.append("H.264")
+            parts.append(camera.codec.isEmpty ? "H.264" : camera.codec)
             return parts.joined(separator: " · ")
         }
         var parts = [model.statusText(for: camera)]
         if !camera.resolution.isEmpty { parts.append(camera.resolution) }
-        parts.append("H.264")
+        parts.append(camera.codec.isEmpty ? "H.264" : camera.codec)
         if !camera.runsDetection { parts.append("Detection off") }
         return parts.joined(separator: " · ")
     }
@@ -239,7 +239,7 @@ struct CameraScreen: View {
                         FeedPill(text: box.label.replacingOccurrences(of: " ", with: " · "))
                     }
                     if streaming {
-                        FeedPill(text: camera.resolution.isEmpty ? "H.264" : "\(camera.resolution) · H.264")
+                        FeedPill(text: camera.resolution.isEmpty ? (camera.codec.isEmpty ? "H.264" : camera.codec) : "\(camera.resolution) · \(camera.codec.isEmpty ? "H.264" : camera.codec)")
                     }
                     LiveFeedControls(
                         cameraID: camera.id,

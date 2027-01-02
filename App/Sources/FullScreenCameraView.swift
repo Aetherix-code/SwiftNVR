@@ -111,7 +111,7 @@ struct FullScreenCameraView: View {
                         }
                         if streaming {
                             FeedPill(
-                                text: camera.resolution.isEmpty ? "H.264" : "\(camera.resolution) · H.264",
+                                text: camera.resolution.isEmpty ? (camera.codec.isEmpty ? "H.264" : camera.codec) : "\(camera.resolution) · \(camera.codec.isEmpty ? "H.264" : camera.codec)",
                                 mono: true,
                                 foreground: Color(hex: 0xCFE0F6)
                             )

@@ -128,7 +128,7 @@ struct CameraTile: View {
                             Spacer(minLength: 0)
                             if streaming {
                                 FeedPill(
-                                    text: camera.resolution.isEmpty ? "H.264" : camera.resolution,
+                                    text: camera.resolution.isEmpty ? (camera.codec.isEmpty ? "H.264" : camera.codec) : camera.resolution,
                                     mono: true,
                                     foreground: Color(hex: 0xCFE0F6)
                                 )

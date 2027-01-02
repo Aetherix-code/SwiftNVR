@@ -2383,15 +2383,27 @@ final class AppModel {
 
         if statusChanged, case .streaming(let width, let height) = update.status, width > 0, height > 0 {
             let resolution = "\(width)×\(height)"
-            if let index = cameras.firstIndex(where: { $0.id == cameraID }), cameras[index].resolution != resolution {
-                let hadResolution = !cameras[index].resolution.isEmpty
-                let exposed = cameras[index].homeKitEnabled
-                cameras[index].resolution = resolution
+            if let index = cameras.firstIndex(where: { $0.id == cameraID }) {
+                var profileChanged = false
+                if cameras[index].resolution != resolution {
+                    let hadResolution = !cameras[index].resolution.isEmpty
+                    cameras[index].resolution = resolution
+                    if hadResolution { profileChanged = true }
+                }
+                if let detected = pipelines[cameraID]?.pipeline.videoCodecInfo {
+                    let codec = detected == .hevc ? "H.265" : "H.264"
+                    if cameras[index].codec != codec {
+                        cameras[index].codec = codec
+                        // The 17.99 live handlers bake the source codec hint in when the
+                        // bridge starts; a classic live stream reads the pipeline directly.
+                        if cameras[index].hksvVersion == .new17_99 { profileChanged = true }
+                    }
+                }
                 try? database.saveCamera(cameras[index])
-                if hadResolution && exposed {
-                    // A camera reconnect/reconfiguration can report a new resolution. Debounce
-                    // the bridge restart so a burst of changes doesn't tear down HomeKit
-                    // streams and HKSV pipelines once per camera.
+                if profileChanged && cameras[index].homeKitEnabled {
+                    // A camera reconnect/reconfiguration can report a new resolution or codec.
+                    // Debounce the bridge restart so a burst of changes doesn't tear down
+                    // HomeKit streams and HKSV pipelines once per camera.
                     scheduleHomeKitResolutionRestart()
                 }
             }
