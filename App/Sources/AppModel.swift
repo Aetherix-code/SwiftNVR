@@ -1122,8 +1122,13 @@ final class AppModel {
                     guard let self, let camera = self.cameras.first(where: { $0.id == cameraID }) else {
                         return nil
                     }
-                    let codec = camera.codec.lowercased()
-                    if codec.contains("265") || codec.contains("hevc") { return nil }
+                    // Classic HAP live is H.264-only: never pass an HEVC source through as H.264.
+                    if let actual = self.pipelines[cameraID]?.pipeline.videoCodecInfo {
+                        if actual == .hevc { return nil }
+                    } else {
+                        let codec = camera.codec.lowercased()
+                        if codec.contains("265") || codec.contains("hevc") { return nil }
+                    }
                     return HAPLegacyStreamingProfile.parseResolution(camera.resolution)
                 },
                 hksvStates: initialStates,

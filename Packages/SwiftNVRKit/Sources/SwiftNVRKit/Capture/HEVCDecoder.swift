@@ -131,7 +131,7 @@ public final class HEVCDecoder: @unchecked Sendable {
                         parameterSetCount: 3,
                         parameterSetPointers: pointers,
                         parameterSetSizes: sizes,
-                        nalUnitHeaderLength: 2,
+                        nalUnitHeaderLength: 4,
                         extensions: nil,
                         formatDescriptionOut: &format
                     )

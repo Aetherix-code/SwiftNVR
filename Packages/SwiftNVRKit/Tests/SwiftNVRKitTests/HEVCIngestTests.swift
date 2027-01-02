@@ -295,6 +295,34 @@ struct HEVCIngestTests {
         #expect(captured.opusConfiguration == nil)
     }
 
+    @Test("HEVCDecoder decodes frames produced by HEVCEncoder")
+    func hevcDecoderDecodesEncodedFrames() throws {
+        let encoder = try HEVCEncoder(configuration: HEVCEncoderConfiguration(
+            width: 320,
+            height: 180,
+            framesPerSecond: 30,
+            averageBitRate: 300_000,
+            keyFrameInterval: 1,
+            prependParameterSetsToKeyFrames: true
+        ))
+        var encoded: [EncodedHEVCFrame] = []
+        for index in 0..<5 {
+            let buffer = hksvMakePixelBuffer(width: 320, height: 180, frameIndex: index)
+            encoded.append(contentsOf: try encoder.encode(
+                buffer, presentationTimestamp: CMTime(value: CMTimeValue(index), timescale: 30)
+            ))
+        }
+        encoded.append(contentsOf: try encoder.flush())
+        let decoder = HEVCDecoder()
+        var decoded = 0
+        for frame in encoded {
+            decoded += try decoder.decode(accessUnit: frame.nalUnits).count
+        }
+        #expect(decoded > 0)
+        #expect(decoder.dimensions?.width == 320)
+        #expect(decoder.dimensions?.height == 180)
+    }
+
     @Test("HEVCDecoder ignores parameter-set-only and AUD-only access units")
     func hevcDecoderIgnoresMetadataOnlyUnits() throws {
         let decoder = HEVCDecoder()

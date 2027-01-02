@@ -742,6 +742,25 @@ private final class ClientBox: @unchecked Sendable {
     }
 }
 
+/// Thread-safe holder for the video codec of the connected stream, published once `DESCRIBE`
+/// has been parsed. Used to avoid H.264 pass-through of an HEVC source.
+private final class VideoCodecBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var codec: EncodedVideoFrame.Codec?
+
+    func set(_ newCodec: EncodedVideoFrame.Codec) {
+        lock.lock()
+        codec = newCodec
+        lock.unlock()
+    }
+
+    func current() -> EncodedVideoFrame.Codec? {
+        lock.lock()
+        defer { lock.unlock() }
+        return codec
+    }
+}
+
 /// Thread-safe holder for the most recently captured audio pass-through codec info,
 /// published by the reader loop once `DESCRIBE` has been parsed.
 private final class AudioCodecInfoBox: @unchecked Sendable {
@@ -940,6 +959,10 @@ public final class CameraPipeline: @unchecked Sendable {
     private let decodedFrameTapBox = TapBox<DecodedVideoFrame>()
     private let clientBox = ClientBox()
     private let audioCodecInfoBox = AudioCodecInfoBox()
+    private let videoCodecBox = VideoCodecBox()
+
+    /// Video codec of the connected camera stream (`nil` before the first `DESCRIBE`).
+    public var videoCodecInfo: EncodedVideoFrame.Codec? { videoCodecBox.current() }
 
     /// Audio pass-through codec captured from the SDP (Opus/AAC) once the stream has
     /// connected; `nil` before the first `DESCRIBE` or for G.711-only streams. Read it
@@ -1183,6 +1206,7 @@ public final class CameraPipeline: @unchecked Sendable {
         audioCodecInfoBox.set(info.audioCodecInfo)
         let isHEVC = info.codec == .hevc
         let encodedCodec: EncodedVideoFrame.Codec = isHEVC ? .hevc : .h264
+        videoCodecBox.set(encodedCodec)
         let seedParameterSets = isHEVC ? info.vps + info.sps + info.pps : info.sps + info.pps
         if let audio = info.audio, includeAudio, audio.codec != .opus {
             // Opus is captured for CMAF pass-through only; it is not decoded here.
